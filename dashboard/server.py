@@ -51,6 +51,16 @@ API (모두 JSON):
 - ``POST /api/package``            사례 폴더 한 번에 묶기 {"folder": "...", "dry_run": true}
 - ``POST /api/shorts``             9:16 쇼츠 (계획/실행)
 - ``POST /api/photo-dedup``        사진 중복 찾기 (기본 계획만)
+
+5차 (진단·정산대사·일일 리포트):
+
+- ``GET  /api/doctor``             환경 진단 요약 (프로그램·설정·경로·DB·디스크)
+- ``GET  /api/reconcile``          내역서-수금 대사 현황 (``?format=html&partner=…`` 면 인쇄용 정산서)
+- ``POST /api/reconcile/scan``     대사 실행 {"month": "2026-11", "folder": "작업내역서"}
+- ``GET  /api/digest``             일일 리포트 (``?format=md`` 면 Markdown)
+- ``POST /api/digest/generate``    일일 리포트 만들어 저장
+- ``POST /api/kakaobot/sync``      카톡봇 codex_todo.json 양방향 동기화
+- ``POST /api/approvals/batch``    승인 큐 다건 일괄 결정 {"ids": [1, 2], "action": "approve"}
 """
 
 from __future__ import annotations
@@ -64,7 +74,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Mapping
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -75,9 +85,13 @@ from woocheol import (  # noqa: E402
     backup,
     billing_cycle,
     case_generator,
+    daily_digest,
     db,
+    doctor,
     estimate_parser,
     github_sync,
+    invoice_reconciler,
+    kakaobot_bridge,
     one_cycle,
     package_builder,
     photo_dedup,
@@ -85,6 +99,7 @@ from woocheol import (  # noqa: E402
     pipeline,
     publish_queue,
     relay,
+    relay_supervisor,
     report,
     settings,
     shorts_maker,
@@ -338,6 +353,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "done": done,
             })
             return
+        if path == "/api/doctor":
+            report = doctor.run_doctor(
+                self.server.work_root,  # type: ignore[attr-defined]
+                db_path=self.server.db_path,  # type: ignore[attr-defined]
+                probe_versions=False,
+            )
+            self._json(report)
+            return
+        if path == "/api/reconcile":
+            self._with_db(lambda conn: self._reconcile(conn, query))
+            return
+        if path == "/api/digest":
+            self._with_db(lambda conn: self._digest(conn, query))
+            return
         self._error(404, "없는 주소입니다")
 
     def _route_post(self, path: str, payload: Mapping[str, Any]) -> None:
@@ -408,6 +437,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             minutes = _int(payload.get("stale_minutes"), 10, minimum=1, maximum=100000)
             self._with_db(lambda conn: self._json({"ok": True, **relay.recover(conn, stale_minutes=float(minutes))}))
             return
+        if path == "/api/approvals/batch":
+            self._with_db(lambda conn: self._batch_approvals(conn, payload))
+            return
         if path.startswith("/api/approvals/") and path.endswith(("/approve", "/reject")):
             decision = path.rsplit("/", 1)[-1]
             item_id = _int(path.split("/")[3], None)
@@ -442,6 +474,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/photo-dedup":
             self._photo_dedup(payload)
+            return
+        if path == "/api/reconcile/scan":
+            self._with_db(lambda conn: self._reconcile_scan(conn, payload))
+            return
+        if path == "/api/digest/generate":
+            self._with_db(lambda conn: self._digest_generate(conn, payload))
+            return
+        if path == "/api/kakaobot/sync":
+            self._with_db(lambda conn: self._kakaobot_sync(conn, payload))
             return
         self._error(404, "없는 주소입니다")
 
@@ -866,6 +907,171 @@ class DashboardHandler(BaseHTTPRequestHandler):
             conn, month=month, folder=target, config=config, notify=notify,
         )
         self._json({**report, "folder": _display_path(target, root) if target else None, "warnings": warnings})
+
+    # ------------------------------------------------------------ 5차: 진단·정산 대사·리포트
+
+    def _reconcile(self, conn, query: Mapping[str, str]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        report_path = root / "data" / "reconcile.json"
+        data = invoice_reconciler.load_report(report_path)
+        provisional = data is None
+        if data is None:
+            data = invoice_reconciler.summary(conn, month=_text(query.get("month")))
+        month = _text(query.get("month")) or data.get("month")
+        if query.get("format") == "html":
+            partner = _text(query.get("partner"))
+            if not partner:
+                raise DashboardError("partner 가 필요합니다")
+            rows = [row for row in data.get("rows") or [] if str(row.get("partner")) == partner]
+            if not rows:
+                match = next(
+                    (item for item in data.get("partners") or [] if str(item.get("partner")) == partner),
+                    None,
+                )
+                rows = list((match or {}).get("rows") or [])
+            page = invoice_reconciler.render_partner_statement_html(partner, rows, month=month)
+            self._bytes(page.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        html_urls = {
+            str(item.get("partner")): "/api/reconcile?format=html&partner="
+            + quote(str(item.get("partner")))
+            + (f"&month={quote(str(month))}" if month else "")
+            for item in data.get("partners") or []
+        }
+        self._json(
+            {
+                **data,
+                "provisional": provisional,
+                "report": _display_path(report_path, root) if report_path.is_file() else None,
+                "html_urls": html_urls,
+                "now": db.now_iso(),
+            }
+        )
+
+    def _reconcile_scan(self, conn, payload: Mapping[str, Any]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+
+        def resolve(key: str, label: str) -> Path | None:
+            raw = _text(payload.get(key))
+            return resolve_work_path(raw, root, label=label) if raw else None
+
+        result = invoice_reconciler.scan(
+            conn,
+            month=_text(payload.get("month")),
+            folder=resolve("folder", "내역서 폴더"),
+            csv_path=resolve("csv_path", "수금 파일"),
+            field_app=resolve("field_app", "현장 앱 JSON"),
+            out_dir=resolve("out_dir", "리포트 폴더"),
+            notify=bool(payload.get("notify", True)),
+            root=root,
+        )
+        try:
+            invoice_reconciler.save_report(result, root / "data" / "reconcile.json")
+        except OSError:
+            pass
+        self._json({**result, "ok": True})
+
+    def _digest(self, conn, query: Mapping[str, str]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        digest = daily_digest.build(conn, day=_text(query.get("day")), work_root=root)
+        markdown = daily_digest.render_markdown(digest)
+        if query.get("format") == "md":
+            self._bytes(markdown.encode("utf-8"), "text/markdown; charset=utf-8")
+            return
+        self._json(
+            {
+                "ok": True,
+                "day": digest["day"],
+                "headline": digest["headline"],
+                "counts": digest["counts"],
+                "digest": digest,
+                "markdown": markdown,
+            }
+        )
+
+    def _digest_generate(self, conn, payload: Mapping[str, Any]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        out_dir = _text(payload.get("out_dir"))
+        try:
+            result = daily_digest.save(
+                conn,
+                day=_text(payload.get("day")),
+                lookback_h=_int(payload.get("lookback_h"), 24, minimum=1, maximum=720) or 24,
+                work_root=root,
+                out_dir=resolve_work_path(out_dir, root, label="리포트 폴더") if out_dir else None,
+            )
+        except OSError as exc:
+            raise DashboardError(f"리포트를 쓰지 못했습니다: {exc}") from None
+        self._json(
+            {
+                "ok": True,
+                "day": result["day"],
+                "headline": result["headline"],
+                "counts": result["counts"],
+                "markdown": result["markdown"],
+                "md": _display_path(Path(result["md"]), root),
+                "json": _display_path(Path(result["json"]), root),
+            },
+            status=201,
+        )
+
+    def _kakaobot_sync(self, conn, payload: Mapping[str, Any]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        target = resolve_work_path(
+            payload.get("path") or "codex_todo.json", root, label="할 일 파일"
+        )
+        result = kakaobot_bridge.sync(
+            conn, target, dry_run=bool(payload.get("dry_run")),
+            limit=_int(payload.get("limit"), 200, minimum=1, maximum=1000) or 200,
+        )
+        result["path"] = _display_path(target, root)
+        self._json(result)
+
+    def _batch_approvals(self, conn, payload: Mapping[str, Any]) -> None:
+        raw = payload.get("ids")
+        if isinstance(raw, str):
+            values = [part for part in raw.replace(",", " ").split() if part]
+        elif isinstance(raw, list):
+            values = raw
+        else:
+            raise DashboardError("ids 목록이 필요합니다")
+        if not values:
+            raise DashboardError("결정할 승인 항목이 없습니다")
+        if len(values) > 200:
+            raise DashboardError("한 번에 200건까지 결정할 수 있습니다")
+        action = str(payload.get("action") or "approve").strip().lower()
+        if action in ("approve", "approved", "ok", "승인"):
+            approve = True
+        elif action in ("reject", "rejected", "거절"):
+            approve = False
+        else:
+            raise DashboardError(f"알 수 없는 결정입니다: {action!r} (approve · reject)")
+        note = _text(payload.get("note"))
+        changed = skipped = 0
+        items: list[dict[str, Any]] = []
+        for value in values:
+            try:
+                item_id = int(str(value).strip())
+            except (TypeError, ValueError):
+                raise DashboardError(f"승인 id 가 올바르지 않습니다: {value!r}") from None
+            item = approval_queue.decide(conn, item_id, approve=approve, note=note)
+            if item is None:
+                skipped += 1
+                continue
+            if item.get("changed"):
+                changed += 1
+            items.append({"id": item.get("id"), "status": item.get("status"),
+                          "changed": bool(item.get("changed"))})
+        self._json(
+            {
+                "ok": True,
+                "action": "approve" if approve else "reject",
+                "requested": len(values),
+                "changed": changed,
+                "skipped": skipped,
+                "items": items,
+            }
+        )
 
     def _enqueue_publish(self, conn, payload: Mapping[str, Any]) -> None:
         limits, warnings = publish_queue.load_limits(self.server.config_root)  # type: ignore[attr-defined]

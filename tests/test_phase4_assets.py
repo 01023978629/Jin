@@ -22,7 +22,22 @@ class PipelineAssetTests(unittest.TestCase):
         definition = pipeline.load_pipeline(PIPELINES / "24h-autonomous-cycle.json")
         self.assertEqual(definition.max_usage_pct, 70.0)
         ids = [step.id for step in pipeline.topo_order(definition.steps)]
-        self.assertEqual(ids, ["recover", "one_cycle", "billing", "seed", "relay", "approvals", "summary"])
+        self.assertEqual(
+            ids,
+            [
+                "recover",
+                "kakaobot_sync",
+                "one_cycle",
+                "invoice_reconcile",
+                "billing",
+                "seed",
+                "relay",
+                "verify",
+                "approvals",
+                "daily_digest",
+                "summary",
+            ],
+        )
         for step in definition.steps:
             self.assertEqual(step.type, "python")
             self.assertIn(":", step.params["callable"])

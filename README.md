@@ -35,6 +35,23 @@ Claude Code와 Codex가 서로의 계획·코드를 검토하는 흐름(Claudex 
 | 원싸이클 7단계 | `python scripts/run_one_cycle.py --only-open` | 막힌 고리 (출처·내역서·수금·사례) |
 | 사례 한 번에 묶기 | `python scripts/build_case_package.py "사례 작성/2026-11-23_○○아파트_보일러노출밸브"` | 블로그사진·전후 썸네일·9:16 쇼츠·채널별 초안 |
 | 내역서·미수금 점검 | `python scripts/run_pipeline.py run pipelines/24h-autonomous-cycle.json` | 빠진 내역서·남은 돈 알림 |
+| 환경 진단 | `python scripts/doctor.py` | 프로그램·설정·경로·DB·디스크 점검 + 복사할 해결 명령 |
+| 내역서-수금 대사 | 대시보드 [정산·리포트] 또는 `24h-autonomous-cycle` | `data/reconcile.json` · 협력사 정산서 HTML 초안 |
+| 일일 리포트 | 대시보드 [정산·리포트] → **파일로 저장** | `data/daily_digest_YYYY-MM-DD.md` (지난 24시간) |
+| 카톡봇 양방향 | `POST /api/kakaobot/sync` 또는 `codex_todo.json` 동기화 단계 | 미완료 → 일감 큐, 끝난 일 → `done` (백업 후 원자적 교체) |
+| 릴레이 결과 검증 | `24h-autonomous-cycle` 의 `verify` 단계 | `data/relay_verify.json` (바꾼 파일·검사·금지 패턴) |
+
+### 5차 — 진단 · 정산 대사 · 일일 리포트
+
+| 모듈 · 파일 | 역할 | 남는 곳 |
+|---|---|---|
+| `woocheol/doctor.py` · `scripts/doctor.py` | 프로그램·설정 파일·PC 경로·DB 스키마(v4, v1~v3 자동 마이그레이션)·디스크·백업 점검. 항목별 `ok`/`warn`/`fail` 과 복사할 `fix_hint` | `runs`(kind=env) |
+| `woocheol/invoice_reconciler.py` | 작업내역서 금액과 수금(수금이력·payLog)을 현장·협력사로 대사 → 완납·부분입금·미입금·과입금·내역서 누락 + 위험도 | `data/reconcile.json` · `data/reports/정산_*.html` · 승인 큐(billing) |
+| `woocheol/kakaobot_bridge.py` | `codex_todo.json` 미완료 → 일감 큐, 끝난 일 → `done` | `work_queue` · `codex_todo.json`(+`.bak-날짜`) |
+| `woocheol/relay_supervisor.py` · `prompts/` | 역할별 프롬프트 3종, 결과 구조화 파싱(바꾼 파일·검사 통과/실패), 개인정보·금지 패턴 검사, retry/abort 판정 | `data/relay_verify.json` |
+| `woocheol/daily_digest.py` | 지난 24시간 릴레이·일감·승인·막힌 현장·미수금·당근 예약·알림 리포트 | `data/daily_digest_YYYY-MM-DD.md` |
+
+협력사 정산서는 **초안**입니다. 발송·결제는 `approval_queue` 승인 뒤에만 움직입니다.
 
 > **Claude Code / Codex 에 맡길 PC 작업**은 [docs/클로드_코덱스_작업명령.md](docs/클로드_코덱스_작업명령.md)
 > 에 붙여넣기용 프롬프트로 정리했습니다. (운영부 연결, 실제 CLI 스모크 테스트, Playwright 설치,
@@ -60,7 +77,12 @@ woocheol/
 │  ├─ work_queue.py      # 일감 큐 (클로드가 정하고 코덱스가 집어 감)
 │  ├─ approval_queue.py  # 대표 승인 큐 (병합·게시·돈)
 │  ├─ one_cycle.py       # 원싸이클 7단계 판정 (카톡봇·현장앱·만물웹·사례 폴더)
-│  ├─ billing_cycle.py   # 협력사별 빠진 내역서·미수금
+│  ├─ doctor.py          # 환경 진단 (프로그램·설정·경로·DB·디스크·백업)
+│  ├─ invoice_reconciler.py # 내역서-수금 대사 · 협력사 정산서 HTML 초안
+│  ├─ kakaobot_bridge.py # codex_todo.json 양방향 (백업·원자적 교체·안전 중단)
+│  ├─ relay_supervisor.py # 릴레이 프롬프트·구조화 파싱·금지 패턴 검사·재시도/중단
+│  ├─ daily_digest.py    # 지난 24시간 일일 리포트 (Markdown/JSON)
+│  ├─ billing_cycle.py   # 월초 마감 — 협력사별 빠진 내역서·미수금
 │  ├─ photo_dedup.py     # 사진 중복 (SHA-256 + dHash) → photo-dups.csv
 │  ├─ shorts_maker.py    # 9:16 1080x1920 쇼츠 (ffmpeg, 없으면 계획)
 │  ├─ package_builder.py # 사례 폴더 한 번에 묶기 (사진·썸네일·초안)
@@ -77,6 +99,10 @@ woocheol/
 │  ├─ case-publish-prep.json     # 사진 · PII · 초안 검사 → 판정
 │  ├─ github-pr-watch.json       # PR · 실패 CI 확인 → 알림 → 판정
 │  └─ quota-fallback-smoke.json  # 모델 호출 없는 자동 전환 점검
+├─ prompts/              # 역할별 릴레이 프롬프트 (계획·실행·검토)
+│  ├─ claude_planner.md
+│  ├─ codex_worker.md
+│  └─ codex_reviewer.md
 ├─ dashboard/
 │  ├─ server.py          # 표준 라이브러리 HTTP + REST API
 │  └─ index.html         # 한국어 단일 페이지 UI (다크/라이트)
@@ -95,6 +121,7 @@ woocheol/
 │  ├─ parse_estimate.py  # 공사내역서 읽기 → 현장·사례
 │  ├─ verify_page.py     # 한 페이지 검증 (overflow · console 옵션)
 │  ├─ test_alert.py      # 운영부 연결 확인용 테스트 알림
+│  ├─ doctor.py          # 환경 진단 CLI (--json · --fix-hints)
 │  ├─ start_all.ps1 / stop_all.ps1   # Windows 백그라운드 · 작업 스케줄러
 │  ├─ install_skills.ps1 / register_task.ps1 / run_loop.cmd
 │  └─ verify_vendor.py

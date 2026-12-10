@@ -126,6 +126,37 @@
   .channels { display: flex; flex-wrap: wrap; gap: 10px; font-size: 13px; }
   .channels label { display: flex; gap: 5px; align-items: center; }
   .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
+  .health { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+  .health-items { width: 100%; display: grid; gap: 6px; }
+  .health-item { font-size: 13px; padding: 7px 0; border-top: 1px solid var(--line); }
+  .health-item:first-child { border-top: 0; }
+  .health-item code { word-break: break-all; }
+  .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .pick { display: flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--muted); }
+  .pick input { width: 16px; height: 16px; }
+  @media (max-width: 900px) {
+    header { padding: 16px 14px 0; }
+    main { padding: 16px; }
+  }
+  @media (max-width: 720px) {
+    h1 { font-size: 18px; }
+    .actions { width: 100%; }
+    nav.tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    nav.tabs button { padding: 9px 10px; white-space: nowrap; }
+    main { padding: 12px; gap: 12px; }
+    .cards { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+    .card { padding: 12px 14px; }
+    .card .value { font-size: 21px; }
+    .panel { padding: 14px; }
+    .controls select, .controls input[type=text], .controls input[type=number] { width: 100%; }
+    table { font-size: 12.5px; }
+    th, td { padding: 7px 5px; }
+    pre.log { max-height: 260px; padding: 10px; }
+  }
+  @media (max-width: 480px) {
+    .card .value { font-size: 19px; }
+    .brand { gap: 8px; }
+  }
 </style>
 </head>
 <body>
@@ -152,11 +183,24 @@
     <button data-tab="cycle">원싸이클</button>
     <button data-tab="approval">승인 큐</button>
     <button data-tab="publish">게시·개발</button>
+    <button data-tab="report">정산·리포트</button>
     <button data-tab="settings">설정·백업</button>
   </nav>
 </header>
 
 <main>
+  <div class="panel health" id="health">
+    <div class="health-main">
+      <span class="pill" id="health-state">환경 점검 중…</span>
+      <span class="muted" id="health-summary">프로그램·설정·경로·DB·디스크를 확인합니다</span>
+    </div>
+    <div class="controls">
+      <button class="small" id="health-refresh">다시 점검</button>
+      <button class="small" id="health-detail">전체 보기</button>
+    </div>
+    <div class="health-items" id="health-items"></div>
+  </div>
+
   <section class="tab active" id="tab-home">
     <div class="cards">
       <div class="card"><div class="label">전체 실행</div><div class="value" id="c-runs">-</div><div class="hint" id="c-runs-hint">기록 없음</div></div>
@@ -420,6 +464,8 @@
       <div class="controls">
         <span class="pill" id="approval-count">대기 0</span>
         <button id="approval-refresh">새로고침</button>
+        <button id="approval-selected">선택 승인</button>
+        <button id="approval-selected-reject">선택 거절</button>
         <button id="approval-all">모두 승인</button>
         <span class="status" id="approval-status"></span>
       </div>
@@ -467,6 +513,55 @@
         <span class="status" id="package-status"></span>
       </div>
       <div id="package-result"><p class="empty">아직 묶지 않았습니다.</p></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-report">
+    <div class="split">
+      <div class="panel">
+        <h2>내역서-수금 대사 · 협력사 정산서</h2>
+        <p class="muted">작업내역서 금액과 수금 기록(수금이력·현장앱 payLog)을 현장·협력사로 맞춥니다. 정산서는 <code>data/reports/</code> 에 초안으로만 쌓이고, 보내는 일은 승인 큐를 거칩니다.</p>
+        <div class="controls">
+          <label>달 <input id="reconcile-month" type="text" placeholder="2026-11" style="width:110px" /></label>
+          <label>내역서 폴더 <input id="reconcile-folder" type="text" placeholder="작업내역서" style="min-width:170px" /></label>
+          <button class="primary" id="reconcile-run">대사 실행</button>
+          <span class="status" id="reconcile-status"></span>
+        </div>
+        <div class="cards" id="reconcile-cards" style="margin-top:12px"></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>현장</th><th>협력사</th><th>내역서</th><th>입금</th><th>잔액</th><th>판정</th><th>위험</th><th>정산서</th></tr></thead>
+            <tbody id="reconcile-rows"><tr><td colspan="8" class="empty">불러오는 중…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>일일 리포트 — 지난 24시간</h2>
+        <p class="muted">릴레이 · 일감 · 승인 대기 · 막힌 현장 · 미수금 · 당근 예약을 한 장으로 봅니다.</p>
+        <div class="controls">
+          <button class="primary" id="digest-load">오늘 보기</button>
+          <button id="digest-generate">파일로 저장</button>
+          <span class="status" id="digest-status"></span>
+        </div>
+        <div class="cards" id="digest-cards" style="margin-top:12px"></div>
+        <pre class="log" id="digest-body">리포트를 불러오는 중…</pre>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>협력사별 이번 달</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>협력사</th><th>현장</th><th>내역서</th><th>입금</th><th>남은 돈</th><th>미입금</th><th>내역서 누락</th><th>연체</th></tr></thead>
+          <tbody id="reconcile-partners"><tr><td colspan="8" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+      <h3>카톡봇 할 일 동기화</h3>
+      <div class="controls">
+        <label>파일 <input id="kakaobot-path" type="text" value="codex_todo.json" style="min-width:200px" /></label>
+        <button class="primary" id="kakaobot-run">지금 동기화</button>
+        <span class="status" id="kakaobot-status"></span>
+      </div>
+      <p class="muted">미완료 항목은 일감 큐로 가져오고, Jin 에서 끝낸 일은 <code>codex_todo.json</code> 에 완료로만 되짚습니다. 원본은 먼저 <code>.bak-날짜</code> 로 백업합니다.</p>
     </div>
   </section>
 
@@ -672,7 +767,7 @@
       ? cases.map((item) => "<tr><td>" + esc(item.case_key) + "</td><td>" + esc(item.title) + "</td>"
           + "<td>" + esc(item.work_type || "-") + "</td>"
           + '<td><span class="pill ' + esc(item.status) + '">' + esc(item.status) + "</span></td>"
-          + '<td><button class="small" data-draft="' + esc(item.case_key) + '">초안</button></td></tr>").join("")
+          + '<td><button class="small" data-draft="' + esc(item.case_key) + '">초안</button></td></tr>').join("")
       : '<tr><td colspan="5" class="empty">등록된 사례가 없습니다.</td></tr>';
     const select = $("#draft-case");
     const current = select.value;
@@ -1069,7 +1164,7 @@
         const payload = item.payload || {};
         const detail = payload.url || payload.file || payload.note || payload.output || "";
         const draftBody = payload.body || payload.draft || "";
-        return '<div class="draft"><div class="head"><div><span class="pill ' + esc(item.risk) + '">' + esc(item.kind) + '</span> '
+        return '<div class="draft"><div class="head"><div><label class="pick"><input type="checkbox" data-pick="' + esc(item.id) + '" /> <span class="pill ' + esc(item.risk) + '">' + esc(item.kind) + '</span></label> '
           + '<strong>' + esc(item.title) + '</strong></div><div><button data-approve="' + esc(item.id) + '">승인</button> '
           + '<button data-reject="' + esc(item.id) + '">거절</button>'
           + (draftBody ? ' <button data-copy="' + esc(item.id) + '">초안 복사</button>' : "")
@@ -1157,6 +1252,158 @@
     }
   }
 
+  // ------------------------------------------------------------ 시스템 헬스 · 정산 · 리포트
+
+  const HEALTH_LABEL = { ok: "정상", warn: "주의", fail: "실패" };
+  let doctorAll = false;
+
+  async function loadDoctor() {
+    try {
+      const data = await api("/api/doctor");
+      const counts = data.counts || {};
+      const state = $("#health-state");
+      state.textContent = "환경 점검 " + (HEALTH_LABEL[data.status] || data.status || "-");
+      state.className = "pill " + (data.status === "ok" ? "ok" : (data.status === "fail" ? "failed" : "warn"));
+      $("#health-summary").textContent = "정상 " + (counts.ok || 0) + " · 주의 " + (counts.warn || 0)
+        + " · 실패 " + (counts.fail || 0) + " · " + shortTime(data.at);
+      const items = (data.items || []).filter((item) => doctorAll || item.status !== "ok");
+      $("#health-items").innerHTML = items.length ? items.slice(0, 12).map((item) =>
+        '<div class="health-item"><span class="pill ' + (item.status === "fail" ? "failed" : "warning") + '">'
+        + esc(HEALTH_LABEL[item.status] || item.status) + '</span> <strong>' + esc(item.label) + '</strong> '
+        + '<span class="muted">' + esc(item.detail) + '</span>'
+        + (item.fix_hint ? '<div class="muted">→ <code>' + esc(item.fix_hint) + '</code></div>' : "")
+        + "</div>").join("")
+        : '<p class="empty">고칠 것이 없습니다.</p>';
+    } catch (error) {
+      $("#health-state").textContent = "환경 점검 실패";
+      $("#health-state").className = "pill failed";
+      $("#health-summary").textContent = error.message;
+      $("#health-items").innerHTML = "";
+    }
+  }
+
+  function riskClass(risk) {
+    if (risk === "overdue") return "failed";
+    if (risk === "attention") return "warning";
+    return "ok";
+  }
+
+  function statusClass(status) {
+    if (status === "paid") return "ok";
+    if (status === "missing_statement") return "warning";
+    if (status === "overpaid") return "warn";
+    return "failed";
+  }
+
+  async function loadReconcile() {
+    try {
+      const month = $("#reconcile-month").value.trim();
+      const data = await api("/api/reconcile" + (month ? "?month=" + encodeURIComponent(month) : ""));
+      const totals = data.totals || {};
+      const cards = [
+        ["내역서", money(totals.billed)],
+        ["입금", money(totals.paid)],
+        ["남은 돈", money(totals.receivable)],
+        ["연체", (data.overdue || []).length + "곳"],
+        ["내역서 누락", (data.missing || []).length + "곳"],
+        ["현장", (totals.sites || 0) + "곳"]
+      ];
+      $("#reconcile-cards").innerHTML = cards.map(([label, value]) =>
+        '<div class="card"><div class="label">' + esc(label) + '</div><div class="value">' + esc(value) + '</div></div>'
+      ).join("");
+      const rows = data.rows || [];
+      $("#reconcile-rows").innerHTML = rows.length ? rows.map((row) => {
+        const url = (data.html_urls || {})[row.partner];
+        return "<tr><td>" + esc(row.site) + "</td><td>" + esc(row.partner) + "</td><td>" + esc(money(row.billed))
+          + "</td><td>" + esc(money(row.paid)) + "</td><td>" + esc(money(row.balance)) + "</td>"
+          + '<td><span class="pill ' + statusClass(row.status) + '">' + esc(row.status_label || row.status) + "</span></td>"
+          + '<td><span class="pill ' + riskClass(row.risk) + '">' + esc(row.risk_label || row.risk) + "</span></td>"
+          + "<td>" + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">보기</a>' : "-") + "</td></tr>";
+      }).join("") : '<tr><td colspan="8" class="empty">대사 결과가 없습니다 — 대사 실행을 누르세요.</td></tr>';
+      const partners = data.partners || [];
+      $("#reconcile-partners").innerHTML = partners.length ? partners.map((item) =>
+        "<tr><td>" + esc(item.partner) + "</td><td>" + esc(item.sites) + "</td><td>" + esc(money(item.billed))
+        + "</td><td>" + esc(money(item.paid)) + "</td><td>" + esc(money(item.receivable)) + "</td><td>" + esc(item.unpaid)
+        + "</td><td>" + esc(item.missing) + "</td><td>" + esc(item.overdue) + "</td></tr>"
+      ).join("") : '<tr><td colspan="8" class="empty">협력사별 합계가 없습니다.</td></tr>';
+      say("#reconcile-status", data.provisional
+        ? "저장된 대사가 없어 원싸이클 기록으로 임시 표시합니다 (" + shortTime(data.at) + ")"
+        : "대사 " + shortTime(data.at) + " · " + (data.month || ""));
+    } catch (error) { say("#reconcile-status", error.message, true); }
+  }
+
+  async function runReconcile() {
+    $("#reconcile-run").disabled = true;
+    say("#reconcile-status", "내역서와 수금을 맞추는 중…");
+    try {
+      const result = await post("/api/reconcile/scan", {
+        month: $("#reconcile-month").value.trim() || undefined,
+        folder: $("#reconcile-folder").value.trim() || undefined
+      });
+      await loadReconcile();
+      say("#reconcile-status", "현장 " + ((result.totals || {}).sites || 0) + "곳 · 남은 돈 "
+        + money((result.totals || {}).receivable) + " · 연체 " + (result.overdue || []).length + "곳");
+    } catch (error) {
+      say("#reconcile-status", error.message, true);
+    } finally {
+      $("#reconcile-run").disabled = false;
+    }
+  }
+
+  async function loadDigest(generate) {
+    say("#digest-status", generate ? "리포트를 만드는 중…" : "불러오는 중…");
+    try {
+      const data = generate ? await post("/api/digest/generate", {}) : await api("/api/digest");
+      $("#digest-body").textContent = data.markdown || "내용이 없습니다.";
+      const counts = data.counts || {};
+      const cards = [
+        ["릴레이", (counts.relay_runs || 0) + "회"],
+        ["완료 일감", counts.tasks_done || 0],
+        ["실패", counts.tasks_failed || 0],
+        ["승인 대기", counts.approvals || 0],
+        ["막힌 현장", counts.blocked_loops || 0],
+        ["남은 돈", money(counts.receivable)]
+      ];
+      $("#digest-cards").innerHTML = cards.map(([label, value]) =>
+        '<div class="card"><div class="label">' + esc(label) + '</div><div class="value">' + esc(value) + '</div></div>'
+      ).join("");
+      say("#digest-status", generate ? "저장했습니다: " + (data.md || "") : (data.headline || ""));
+    } catch (error) {
+      say("#digest-status", error.message, true);
+    }
+  }
+
+  async function runKakaobotSync() {
+    $("#kakaobot-run").disabled = true;
+    say("#kakaobot-status", "동기화하는 중…");
+    try {
+      const result = await post("/api/kakaobot/sync", { path: $("#kakaobot-path").value.trim() || "codex_todo.json" });
+      say("#kakaobot-status", result.skipped
+        ? (result.warnings || ["건너뛰었습니다"])[0]
+        : "가져온 일 " + (result.absorbed || 0) + "건 · 되짚은 완료 " + (result.reflected || 0) + "건"
+          + (result.backup ? " · 백업 " + result.backup : ""), !result.ok);
+    } catch (error) {
+      say("#kakaobot-status", error.message, true);
+    } finally {
+      $("#kakaobot-run").disabled = false;
+    }
+  }
+
+  function pickedApprovals() {
+    return [...document.querySelectorAll("#approval-items input[data-pick]:checked")].map((node) => node.dataset.pick);
+  }
+
+  async function decideBatch(approve) {
+    const ids = pickedApprovals();
+    if (!ids.length) { say("#approval-status", "먼저 항목을 고르세요", true); return; }
+    try {
+      const result = await post("/api/approvals/batch", { ids: ids, action: approve ? "approve" : "reject" });
+      say("#approval-status", (approve ? "승인 " : "거절 ") + (result.changed || 0) + "건"
+        + (result.skipped ? " · 건너뛴 항목 " + result.skipped + "건" : ""));
+      await loadApprovals();
+    } catch (error) { say("#approval-status", error.message, true); }
+  }
+
   // ------------------------------------------------------------ 이벤트
 
 
@@ -1173,6 +1420,7 @@
       if (button.dataset.tab === "cycle") { await loadCycle(false); }
       if (button.dataset.tab === "approval") { await loadApprovals(); }
       if (button.dataset.tab === "publish") { await loadWebDev(); await loadPublish(); }
+      if (button.dataset.tab === "report") { await loadReconcile(); await loadDigest(false); }
     } catch (error) { say("#status", error.message, true); }
   });
 
@@ -1319,14 +1567,28 @@
     say("#cycle-status", "판정을 새로 했습니다");
   });
   $("#approval-refresh").addEventListener("click", loadApprovals);
+  $("#approval-selected").addEventListener("click", () => decideBatch(true));
+  $("#approval-selected-reject").addEventListener("click", () => decideBatch(false));
   $("#approval-all").addEventListener("click", async () => {
-    const items = [...document.querySelectorAll("#approval-items button[data-approve]")];
-    for (const button of items) {
-      try { await post("/api/approvals/" + button.dataset.approve + "/approve", {}); } catch (error) {}
-    }
-    say("#approval-status", items.length + "건을 승인했습니다");
-    await loadApprovals();
+    const ids = [...document.querySelectorAll("#approval-items input[data-pick]")].map((node) => node.dataset.pick);
+    if (!ids.length) { say("#approval-status", "대기 중인 승인이 없습니다"); return; }
+    try {
+      const result = await post("/api/approvals/batch", { ids: ids, action: "approve" });
+      say("#approval-status", (result.changed || 0) + "건을 승인했습니다"
+        + (result.skipped ? " · 건너뜀 " + result.skipped : ""));
+      await loadApprovals();
+    } catch (error) { say("#approval-status", error.message, true); }
   });
+  $("#health-refresh").addEventListener("click", loadDoctor);
+  $("#health-detail").addEventListener("click", async () => {
+    doctorAll = !doctorAll;
+    $("#health-detail").textContent = doctorAll ? "문제만 보기" : "전체 보기";
+    await loadDoctor();
+  });
+  $("#reconcile-run").addEventListener("click", runReconcile);
+  $("#digest-load").addEventListener("click", () => loadDigest(false));
+  $("#digest-generate").addEventListener("click", () => loadDigest(true));
+  $("#kakaobot-run").addEventListener("click", runKakaobotSync);
   const approvalCache = new Map();
 
   $("#approval-items").addEventListener("click", async (event) => {
@@ -1382,6 +1644,7 @@
       if (active && active.dataset.tab === "relay") await loadRelay();
       if (active && active.dataset.tab === "approval") await loadApprovals();
       if (active && active.dataset.tab === "cycle") await loadCycle(false);
+      if (active && active.dataset.tab === "report") await loadReconcile();
       $("#dot").style.background = "var(--ok)";
     } catch (error) {
       $("#dot").style.background = "var(--bad)";
@@ -1396,6 +1659,7 @@
 
   (async () => {
     await refresh();
+    await loadDoctor();
     try {
       renderRuntimeConfig(await api("/api/config"));
     } catch (error) {

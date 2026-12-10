@@ -1,7 +1,7 @@
 {
   "name": "24h-autonomous-cycle",
   "title": "24시간 원싸이클 자동 운영",
-  "description": "끊긴 실행을 정리하고 → 원싸이클 7단계를 다시 판정하고 → 내역서·미수금을 보고 → 오늘 할 일을 채운 뒤 → 클로드·코덱스1·코덱스2 릴레이로 일을 끝냅니다. 게시·병합·돈은 승인 큐에 올리고 멈춥니다.",
+  "description": "끊긴 실행을 정리하고 → 카톡봇 할 일을 주고받고 → 원싸이클 7단계를 다시 판정하고 → 내역서-수금을 대사해 협력사 정산서 초안을 만들고 → 내역서·미수금을 보고 → 오늘 할 일을 채운 뒤 → 클로드·코덱스1·코덱스2 릴레이로 일을 끝내고 → 결과를 검증하고 → 승인 큐에 올리고 → 일일 리포트를 남깁니다. 게시·병합·돈은 승인 큐에서 멈춥니다.",
   "max_usage_pct": 70,
   "usage_budget_daily": 50,
   "steps": [
@@ -13,19 +13,35 @@
       "stale_minutes": 10
     },
     {
+      "id": "kakaobot_sync",
+      "name": "카톡봇 할 일 양방향 동기화",
+      "type": "python",
+      "callable": "woocheol.kakaobot_bridge:sync_step",
+      "needs": ["recover"],
+      "path": "codex_todo.json"
+    },
+    {
       "id": "one_cycle",
       "name": "원싸이클 7단계 판정",
       "type": "python",
       "callable": "woocheol.one_cycle:refresh_step",
-      "needs": ["recover"],
+      "needs": ["kakaobot_sync"],
       "out": "data/one_cycle.json"
+    },
+    {
+      "id": "invoice_reconcile",
+      "name": "내역서-수금 대사·협력사 정산서",
+      "type": "python",
+      "callable": "woocheol.invoice_reconciler:scan_step",
+      "needs": ["one_cycle"],
+      "out": "data/reconcile.json"
     },
     {
       "id": "billing",
       "name": "내역서·미수금 점검",
       "type": "python",
       "callable": "woocheol.billing_cycle:scan_step",
-      "needs": ["one_cycle"],
+      "needs": ["invoice_reconcile"],
       "out": "data/billing.json"
     },
     {
@@ -46,19 +62,36 @@
       "max_tasks_per_cycle": 3
     },
     {
+      "id": "verify",
+      "name": "릴레이 결과 검증 (바꾼 파일·검사·금지 패턴)",
+      "type": "python",
+      "callable": "woocheol.relay_supervisor:verify_step",
+      "needs": ["relay"],
+      "out": "data/relay_verify.json",
+      "limit": 20
+    },
+    {
       "id": "approvals",
       "name": "승인 큐 정리",
       "type": "python",
       "callable": "woocheol.approval_queue:summary_step",
-      "needs": ["relay"],
+      "needs": ["verify"],
       "expire_hours": 72
+    },
+    {
+      "id": "daily_digest",
+      "name": "일일 리포트",
+      "type": "python",
+      "callable": "woocheol.daily_digest:digest_step",
+      "needs": ["approvals"],
+      "lookback_h": 24
     },
     {
       "id": "summary",
       "name": "운영 요약 남기기",
       "type": "python",
       "callable": "woocheol.relay:status_step",
-      "needs": ["approvals"],
+      "needs": ["daily_digest"],
       "out": "data/relay_status.json"
     }
   ]
