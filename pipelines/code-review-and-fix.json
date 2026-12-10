@@ -1,0 +1,64 @@
+{
+  "name": "code-review-and-fix",
+  "title": "코드 정리 → 구현 → 테스트 → 교차 검토 → 보고서",
+  "description": "PLAN.md 를 기준으로 Claude 가 구현하고, 테스트가 통과하면 Codex 가 다른 시각으로 검토합니다. 한쪽 CLI 가 사용량·한도 오류를 내면 다른 쪽으로 자동 전환합니다. 사용량 상한 70% 에 닿으면 새 모델 단계를 시작하지 않습니다.",
+  "max_usage_pct": 70,
+  "usage_budget_daily": 50,
+  "defaults": {
+    "agents": {
+      "claude": { "command": ["claude", "-p", "{prompt}"] },
+      "codex": { "command": ["codex", "exec", "{prompt}"] }
+    }
+  },
+  "steps": [
+    {
+      "id": "plan",
+      "name": "계획 정리",
+      "type": "agent",
+      "provider": "claude",
+      "fallback": "codex",
+      "timeout_s": 900,
+      "retries": 1,
+      "prompt": "저장소의 PLAN.md 를 읽고, 목표·수용 기준·검증 명령이 눈으로 확인 가능한지 정리해 주세요. 코드는 아직 고치지 말고, 빠진 전제와 위험만 짧게 보고하세요."
+    },
+    {
+      "id": "build",
+      "name": "구현",
+      "type": "agent",
+      "provider": "claude",
+      "fallback": "codex",
+      "needs": ["plan"],
+      "timeout_s": 3600,
+      "retries": 1,
+      "prompt": "PLAN.md 의 '바꿀 것'만 구현하세요. '하지 않을 것'은 건드리지 말고, 기존 테스트를 깨뜨리지 마세요. 마지막에 바꾼 파일과 검증한 명령을 요약하세요."
+    },
+    {
+      "id": "test",
+      "name": "테스트·검증",
+      "type": "command",
+      "needs": ["build"],
+      "timeout_s": 1800,
+      "retries": 1,
+      "run": ["{python}", "-m", "unittest", "discover", "-s", "tests", "-v"]
+    },
+    {
+      "id": "review",
+      "name": "교차 모델 검토",
+      "type": "agent",
+      "provider": "codex",
+      "fallback": "claude",
+      "needs": ["test"],
+      "timeout_s": 1800,
+      "retries": 1,
+      "prompt": "방금 구현된 변경을 다른 모델의 시각으로 검토하세요. `git diff` 와 테스트 결과를 읽고, 실패 시나리오·빠진 검증·되돌리기 어려운 동작만 high/medium/low 로 보고하세요. 코드는 고치지 마세요."
+    },
+    {
+      "id": "report",
+      "name": "보고서",
+      "type": "python",
+      "needs": ["review"],
+      "callable": "woocheol.report:write_pipeline_report",
+      "params": { "out": "data/reports/run-{run_id}.md" }
+    }
+  ]
+}

@@ -1,0 +1,211 @@
+"""대시보드 HTTP API 테스트 — 표준 라이브러리 클라이언트로 실제 서버를 부릅니다."""
+
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from dashboard.server import create_server  # noqa: E402
+from woocheol import db  # noqa: E402
+
+
+class DashboardTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix="woocheol-dash-")
+        cls.db_path = Path(cls.tmp.name) / "loop_runs.db"
+        cls.launched = []
+
+        conn = db.connect(cls.db_path)
+        cls.run_id = db.start_run(
+            conn, kind="pipeline", mode="pipeline",
+            detail={"pipeline": "demo", "pipeline_title": "데모 파이프라인", "max_usage_pct": 70},
+        )
+        db.begin_step(conn, cls.run_id, "one", name="첫 단계", idx=1, kind="command")
+        db.finish_step(conn, cls.run_id, "one", "completed", exit_code=0, output="ok", duration_s=1.2)
+        db.begin_step(conn, cls.run_id, "two", name="둘째 단계", idx=2, kind="agent", provider="claude")
+        db.finish_step(conn, cls.run_id, "two", "completed", duration_s=2.0)
+        db.finish_run(conn, cls.run_id, "completed", exit_code=0, duration_s=3.5, verdict="APPROVED")
+        db.add_findings(
+            conn, cls.run_id,
+            [{"id": "F1", "severity": "high", "path": "a.py", "evidence": "근거", "fix": "고침"}],
+        )
+        db.upsert_site(conn, site_key="s1", name="테스트 현장", address="대전")
+        db.upsert_case(conn, case_key="c1", title="욕실 방수", site_key="s1", work_type="방수")
+        cls.alert_id = db.add_alert(conn, "error", "테스트 알림", message="내용", severity="critical")
+        cls.stale_id = db.start_run(conn, kind="verify", mode="verify")
+        conn.execute("UPDATE runs SET started_epoch = started_epoch - 7200 WHERE id = ?", (cls.stale_id,))
+        conn.commit()
+        conn.close()
+
+        def launcher(path: Path, db_path: Path) -> int:
+            cls.launched.append((path.name, str(db_path)))
+            return 4242
+
+        cls.server = create_server(
+            db_path=cls.db_path, host="127.0.0.1", port=0, launcher=launcher
+        )
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+        cls.tmp.cleanup()
+
+    def request(self, path, method="GET", payload=None, raw=False):
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            response = urllib.request.urlopen(request, timeout=10)
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            return exc.code, dict(exc.headers), body if raw else json.loads(body)
+        body = response.read().decode("utf-8", "replace")
+        return response.status, dict(response.headers), body if raw else json.loads(body)
+
+    def test_index_serves_korean_dashboard(self):
+        status, headers, body = self.request("/", raw=True)
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers["Content-Type"])
+        for label in ("Jin 운영 대시보드", "파이프라인", "현장", "사례", "알림", "사용량"):
+            self.assertIn(label, body)
+
+    def test_health_and_summary(self):
+        status, _, payload = self.request("/api/health")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+
+        status, _, summary = self.request("/api/summary")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(summary["stats"]["total"], 2)
+        self.assertEqual(summary["counts"]["sites"], 1)
+        self.assertEqual(summary["counts"]["cases"], 1)
+        self.assertIn("usage", summary)
+        self.assertEqual(summary["usage"]["max_usage_pct"], 70)
+        self.assertGreaterEqual(len(summary["pipelines"]), 3)
+        self.assertTrue(any(run["id"] == self.run_id for run in summary["runs"]))
+
+    def test_runs_and_detail(self):
+        status, _, payload = self.request("/api/runs?limit=5")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["runs"]), 2)
+
+        status, _, detail = self.request(f"/api/runs/{self.run_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["run"]["status"], "completed")
+        self.assertEqual([step["step_id"] for step in detail["steps"]], ["one", "two"])
+        self.assertEqual(detail["steps"][1]["provider"], "claude")
+        self.assertEqual(detail["findings"][0]["finding_id"], "F1")
+
+        status, _, error = self.request("/api/runs/9999")
+        self.assertEqual(status, 404)
+        self.assertFalse(error["ok"])
+
+    def test_findings_sites_cases(self):
+        status, _, payload = self.request("/api/findings?severity=high")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["findings"])
+        self.assertEqual(payload["findings"][0]["path"], "a.py")
+
+        status, _, payload = self.request("/api/sites")
+        self.assertEqual(payload["sites"][0]["site_key"], "s1")
+        status, _, payload = self.request("/api/cases")
+        self.assertEqual(payload["cases"][0]["title"], "욕실 방수")
+
+    def test_pipelines_listing(self):
+        status, _, payload = self.request("/api/pipelines")
+        self.assertEqual(status, 200)
+        names = {item["name"] for item in payload["pipelines"]}
+        self.assertTrue({"code-review-and-fix", "site-qa-check", "case-publish-prep"} <= names)
+        for item in payload["pipelines"]:
+            self.assertNotIn("error", item)
+            self.assertEqual(item["max_usage_pct"], 70)
+
+    def test_trigger_pipeline_accepts_known_file(self):
+        status, _, payload = self.request("/api/run", method="POST", payload={"pipeline": "site-qa-check.json"})
+        self.assertEqual(status, 202, payload)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["pid"], 4242)
+        self.assertEqual(self.launched[-1][0], "site-qa-check.json")
+
+    def test_trigger_pipeline_rejects_unknown_or_escaping_file(self):
+        before = len(self.launched)
+        for name in ("../secret.json", "nope.json", "run_loop.py", ""):
+            with self.subTest(name=name):
+                status, _, payload = self.request("/api/run", method="POST", payload={"pipeline": name})
+                self.assertEqual(status, 400)
+                self.assertFalse(payload["ok"])
+        self.assertEqual(len(self.launched), before)
+
+    def test_stale_cleanup(self):
+        status, _, payload = self.request("/api/stale", method="POST", payload={"minutes": 60})
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(payload["closed"], 1)
+        conn = db.connect(self.db_path)
+        try:
+            self.assertEqual(db.get_run(conn, self.stale_id)["status"], "abandoned")
+        finally:
+            conn.close()
+
+    def test_alerts_and_ack(self):
+        status, _, payload = self.request("/api/alerts")
+        self.assertEqual(status, 200)
+        self.assertTrue(any(alert["id"] == self.alert_id for alert in payload["alerts"]))
+
+        status, _, result = self.request(f"/api/alerts/{self.alert_id}/ack", method="POST", payload={})
+        self.assertEqual(status, 200)
+        self.assertTrue(result["ok"])
+
+        status, _, payload = self.request("/api/alerts?status=all")
+        acked = [alert for alert in payload["alerts"] if alert["id"] == self.alert_id][0]
+        self.assertEqual(acked["status"], "ack")
+        self.assertTrue(acked["acked_at"])
+
+    def test_report_json_and_markdown(self):
+        status, headers, payload = self.request(f"/api/report?run_id={self.run_id}")
+        self.assertEqual(status, 200)
+        self.assertIn("attachment", headers.get("Content-Disposition", ""))
+        self.assertEqual(payload["run"]["id"], self.run_id)
+
+        status, headers, body = self.request(f"/api/report?run_id={self.run_id}&format=md", raw=True)
+        self.assertEqual(status, 200)
+        self.assertIn("text/markdown", headers["Content-Type"])
+        self.assertIn("실행 보고서", body)
+        self.assertIn("첫 단계", body)
+
+    def test_invalid_json_body(self):
+        request = urllib.request.Request(
+            self.base + "/api/run",
+            data=b"{not json",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=10)
+        self.assertEqual(caught.exception.code, 400)
+        caught.exception.close()
+
+    def test_unknown_api_path(self):
+        status, _, payload = self.request("/api/nope")
+        self.assertEqual(status, 404)
+        self.assertFalse(payload["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

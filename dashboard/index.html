@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Jin 운영 대시보드</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f6f8;
+    --card: #ffffff;
+    --ink: #1c2330;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #2563eb;
+    --ok: #15803d;
+    --warn: #b45309;
+    --bad: #b91c1c;
+    --chip: #eef2f7;
+    --shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 8px 24px rgba(15, 23, 42, .05);
+  }
+  html[data-theme="dark"] {
+    --bg: #0f141c;
+    --card: #171e29;
+    --ink: #e8edf5;
+    --muted: #9aa6b6;
+    --line: #26303f;
+    --accent: #60a5fa;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --chip: #212b3a;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 10px 30px rgba(0, 0, 0, .25);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.55 "Malgun Gothic", "Apple SD Gothic Neo", system-ui, -apple-system, sans-serif;
+  }
+  header {
+    display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between;
+    padding: 22px 28px; border-bottom: 1px solid var(--line); background: var(--card);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(21, 128, 61, .12); }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+  .sub { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  button, .button {
+    font: inherit; padding: 8px 13px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--card); color: var(--ink); cursor: pointer; text-decoration: none;
+  }
+  button:hover, .button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  main { max-width: 1240px; margin: 0 auto; padding: 24px; display: grid; gap: 18px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; }
+  .card, .panel {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: var(--shadow);
+  }
+  .card { padding: 16px 18px; }
+  .card .label { color: var(--muted); font-size: 12.5px; }
+  .card .value { font-size: 26px; font-weight: 700; margin-top: 4px; letter-spacing: -.02em; }
+  .card .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .panel { padding: 18px 20px; }
+  .panel h2 { font-size: 15px; margin: 0 0 12px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .controls select { font: inherit; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--ink); max-width: 420px; }
+  .controls .status { color: var(--muted); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--chip); }
+  tbody tr.selected { background: var(--chip); }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--chip); font-size: 12px; }
+  .pill.completed { color: var(--ok); }
+  .pill.failed, .pill.abandoned { color: var(--bad); }
+  .pill.running { color: var(--accent); }
+  .pill.skipped { color: var(--muted); }
+  .pill.quota { color: var(--warn); }
+  .steps { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 14px; }
+  .step { border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-size: 13px; }
+  .step .top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  .step .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .findings { margin: 0; padding-left: 18px; font-size: 13px; }
+  .findings li { margin-bottom: 6px; }
+  .alerts { list-style: none; margin: 0; padding: 0; }
+  .alerts li { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+  .alerts li:last-child { border-bottom: 0; }
+  .muted { color: var(--muted); }
+  .bar { height: 8px; border-radius: 999px; background: var(--chip); margin-top: 8px; overflow: hidden; position: relative; }
+  .bar span { display: block; height: 100%; background: var(--accent); }
+  .bar.over span { background: var(--warn); }
+  .empty { color: var(--muted); font-size: 13.5px; padding: 8px 0; }
+  code { background: var(--chip); padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="dot" id="dot"></span>
+    <div>
+      <h1>Jin 운영 대시보드</h1>
+      <p class="sub">만물인테리어 현장 · 자동화 실행 기록 <span id="clock" class="muted"></span></p>
+    </div>
+  </div>
+  <div class="actions">
+    <button id="refresh">새로고침</button>
+    <button id="theme">테마</button>
+    <a class="button" id="export" href="#" download>보고서 내보내기</a>
+  </div>
+</header>
+
+<main>
+  <section class="cards">
+    <div class="card"><div class="label">전체 실행</div><div class="value" id="c-runs">-</div><div class="hint" id="c-runs-hint">기록 없음</div></div>
+    <div class="card"><div class="label">성공률</div><div class="value" id="c-rate">-</div><div class="hint" id="c-rate-hint">완료 / 끝난 실행</div></div>
+    <div class="card"><div class="label">열린 알림</div><div class="value" id="c-alerts">-</div><div class="hint">오류 · 한도 · 완료</div></div>
+    <div class="card"><div class="label">오늘 사용량</div><div class="value" id="c-usage">-</div><div class="hint" id="c-usage-hint">한도 70%</div><div class="bar" id="usage-bar"><span style="width:0%"></span></div></div>
+    <div class="card"><div class="label">현장</div><div class="value" id="c-sites">-</div><div class="hint">등록된 현장 수</div></div>
+    <div class="card"><div class="label">사례</div><div class="value" id="c-cases">-</div><div class="hint">시공 사례 수</div></div>
+  </section>
+
+  <section class="panel controls">
+    <label for="pipeline">파이프라인</label>
+    <select id="pipeline"></select>
+    <button class="primary" id="run">실행</button>
+    <button id="stale">오래된 실행 정리</button>
+    <span class="status" id="status"></span>
+  </section>
+
+  <div class="grid">
+    <section class="panel">
+      <h2>실행 기록</h2>
+      <table>
+        <thead><tr><th>#</th><th>시작</th><th>종류</th><th>상태</th><th>판정</th><th>초</th></tr></thead>
+        <tbody id="runs"><tr><td colspan="6" class="empty">불러오는 중…</td></tr></tbody>
+      </table>
+    </section>
+
+    <section class="panel">
+      <h2>선택한 실행</h2>
+      <div id="detail"><p class="empty">실행을 선택하면 단계와 지적 사항이 보입니다.</p></div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>알림</h2>
+    <ul class="alerts" id="alerts"><li class="empty">불러오는 중…</li></ul>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (selector) => document.querySelector(selector);
+  const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[ch]));
+  const shortTime = (value) => value ? String(value).replace("T", " ").slice(5, 19) : "-";
+  let selectedRun = null;
+  let lastSummary = null;
+
+  async function api(path, options) {
+    const response = await fetch(path, options);
+    let data = {};
+    try { data = await response.json(); } catch (error) { data = {}; }
+    if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
+    return data;
+  }
+
+  function say(message, bad) {
+    const node = $("#status");
+    node.textContent = message || "";
+    node.style.color = bad ? "var(--bad)" : "var(--muted)";
+    if (message) {
+      clearTimeout(say.timer);
+      say.timer = setTimeout(() => { node.textContent = ""; }, 6000);
+    }
+  }
+
+  function renderSummary(summary) {
+    lastSummary = summary;
+    const stats = summary.stats || {};
+    const counts = summary.counts || {};
+    const usage = summary.usage || {};
+    $("#c-runs").textContent = stats.total ?? 0;
+    const parts = Object.entries(stats.by_status || {}).map(([key, value]) => key + " " + value);
+    $("#c-runs-hint").textContent = parts.length ? parts.join(" · ") : "기록 없음";
+    $("#c-rate").textContent = summary.success_rate == null ? "-" : summary.success_rate + "%";
+    $("#c-alerts").textContent = counts.open_alerts ?? 0;
+    $("#c-sites").textContent = counts.sites ?? 0;
+    $("#c-cases").textContent = counts.cases ?? 0;
+
+    const pct = usage.pct == null ? 0 : usage.pct;
+    const maxPct = usage.max_usage_pct ?? 70;
+    $("#c-usage").textContent = (usage.calls ?? 0) + " / " + (usage.budget ?? "-") + "회";
+    $("#c-usage").style.color = pct >= maxPct ? "var(--warn)" : "";
+    $("#c-usage-hint").textContent = "상한 " + maxPct + "% · 오늘 " + pct + "%";
+    const bar = $("#usage-bar");
+    bar.classList.toggle("over", pct >= maxPct);
+    bar.querySelector("span").style.width = Math.min(100, pct) + "%";
+
+    const select = $("#pipeline");
+    const current = select.value;
+    const pipelines = summary.pipelines || [];
+    select.innerHTML = pipelines.length
+      ? pipelines.map((item) => '<option value="' + esc(item.file) + '">' + esc(item.title || item.name)
+          + (item.error ? " (오류: " + esc(item.error) + ")" : "") + "</option>").join("")
+      : '<option value="">파이프라인 없음</option>';
+    if (current) select.value = current;
+    $("#run").disabled = !pipelines.length;
+    $("#clock").textContent = "· " + shortTime(summary.now);
+  }
+
+  function renderRuns(runs) {
+    const body = $("#runs");
+    if (!runs || !runs.length) {
+      body.innerHTML = '<tr><td colspan="6" class="empty">아직 실행 기록이 없습니다.</td></tr>';
+      return;
+    }
+    body.innerHTML = runs.map((run) => {
+      const verdict = run.verdict ? '<span class="pill">' + esc(run.verdict) + "</span>" : "-";
+      return '<tr data-id="' + run.id + '" class="' + (selectedRun === run.id ? "selected" : "") + '">'
+        + "<td>" + run.id + "</td>"
+        + "<td>" + esc(shortTime(run.started_at)) + "</td>"
+        + "<td>" + esc(run.kind) + "</td>"
+        + '<td><span class="pill ' + esc(run.status) + '">' + esc(run.status) + "</span></td>"
+        + "<td>" + verdict + "</td>"
+        + "<td>" + (run.duration_s == null ? "-" : Number(run.duration_s).toFixed(1)) + "</td>"
+        + "</tr>";
+    }).join("");
+  }
+
+  async function loadRun(runId) {
+    if (!runId) return;
+    try {
+      const data = await api("/api/runs/" + runId);
+      renderDetail(data);
+    } catch (error) {
+      $("#detail").innerHTML = '<p class="empty">' + esc(error.message) + "</p>";
+    }
+  }
+
+  function renderDetail(data) {
+    const run = data.run || {};
+    const steps = data.steps || [];
+    const findings = data.findings || [];
+    const detail = run.detail || {};
+    let html = "<p><strong>run #" + run.id + "</strong> · " + esc(run.kind)
+      + ' <span class="pill ' + esc(run.status) + '">' + esc(run.status) + "</span></p>";
+    if (detail.pipeline_title || detail.pipeline) {
+      html += '<p class="muted">' + esc(detail.pipeline_title || detail.pipeline) + "</p>";
+    }
+    if (run.error) html += '<p style="color:var(--bad)">' + esc(run.error) + "</p>";
+    html += '<div class="steps">';
+    if (!steps.length) {
+      html += '<p class="empty">단계 기록이 없습니다.</p>';
+    } else {
+      html += steps.map((step) => {
+        const provider = step.provider ? " · " + esc(step.provider) : "";
+        const duration = step.duration_s == null ? "" : " · " + Number(step.duration_s).toFixed(1) + "s";
+        const error = step.error ? '<div class="meta" style="color:var(--bad)">' + esc(step.error) + "</div>" : "";
+        return '<div class="step"><div class="top"><span>' + esc(step.name || step.step_id) + "</span>"
+          + '<span class="pill ' + esc(step.status) + '">' + esc(step.status) + "</span></div>"
+          + '<div class="meta">' + esc(step.kind || "") + provider + duration + "</div>" + error + "</div>";
+      }).join("");
+    }
+    html += "</div>";
+    if (findings.length) {
+      html += "<h2>지적 사항 " + findings.length + "</h2><ul class=\"findings\">"
+        + findings.map((item) => "<li><strong>" + esc(item.severity) + "</strong> "
+          + esc(item.finding_id || "") + " <code>" + esc(item.path || "-") + "</code> "
+          + esc(item.evidence || "") + "</li>").join("") + "</ul>";
+    }
+    $("#detail").innerHTML = html;
+    const exportLink = $("#export");
+    exportLink.href = "/api/report?run_id=" + run.id;
+    exportLink.download = "run-" + String(run.id).padStart(4, "0") + ".json";
+  }
+
+  async function loadAlerts() {
+    try {
+      const data = await api("/api/alerts?limit=20");
+      const alerts = data.alerts || [];
+      const list = $("#alerts");
+      if (!alerts.length) {
+        list.innerHTML = '<li class="empty">열린 알림이 없습니다.</li>';
+        return;
+      }
+      list.innerHTML = alerts.map((alert) => {
+        const when = shortTime(alert.created_at);
+        return "<li><div><span class=\"pill " + esc(alert.kind) + "\">" + esc(alert.kind) + "</span> "
+          + esc(alert.title) + '<div class="muted">' + when + (alert.message ? " · " + esc(alert.message) : "") + "</div></div>"
+          + '<button data-ack="' + alert.id + '">확인</button></li>';
+      }).join("");
+    } catch (error) {
+      $("#alerts").innerHTML = '<li class="empty">' + esc(error.message) + "</li>";
+    }
+  }
+
+  async function refresh() {
+    try {
+      const summary = await api("/api/summary");
+      renderSummary(summary);
+      renderRuns(summary.runs);
+      if (selectedRun) await loadRun(selectedRun);
+      await loadAlerts();
+      $("#dot").style.background = "var(--ok)";
+    } catch (error) {
+      $("#dot").style.background = "var(--bad)";
+      say("대시보드 서버 응답 없음: " + error.message, true);
+    }
+  }
+
+  $("#runs").addEventListener("click", (event) => {
+    const row = event.target.closest("tr[data-id]");
+    if (!row) return;
+    selectedRun = Number(row.dataset.id);
+    document.querySelectorAll("#runs tr").forEach((item) => item.classList.toggle("selected", item === row));
+    loadRun(selectedRun);
+  });
+
+  $("#alerts").addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-ack]");
+    if (!button) return;
+    button.disabled = true;
+    try {
+      await api("/api/alerts/" + button.dataset.ack + "/ack", { method: "POST", body: "{}" });
+      await refresh();
+      say("알림을 확인 처리했습니다.");
+    } catch (error) {
+      button.disabled = false;
+      say(error.message, true);
+    }
+  });
+
+  $("#run").addEventListener("click", async () => {
+    const select = $("#pipeline");
+    if (!select.value) return;
+    $("#run").disabled = true;
+    try {
+      const result = await api("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pipeline: select.value })
+      });
+      say("실행을 시작했습니다: " + result.pipeline + " (PID " + result.pid + ")");
+      setTimeout(refresh, 1200);
+    } catch (error) {
+      say(error.message, true);
+    } finally {
+      $("#run").disabled = false;
+    }
+  });
+
+  $("#stale").addEventListener("click", async () => {
+    try {
+      const result = await api("/api/stale", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ minutes: 180 })
+      });
+      say("오래된 실행 " + result.closed + "건을 정리했습니다.");
+      await refresh();
+    } catch (error) {
+      say(error.message, true);
+    }
+  });
+
+  $("#refresh").addEventListener("click", () => refresh());
+
+  $("#theme").addEventListener("click", () => {
+    const root = document.documentElement;
+    const next = root.dataset.theme === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    try { localStorage.setItem("woocheol-theme", next); } catch (error) {}
+  });
+
+  try {
+    const saved = localStorage.getItem("woocheol-theme");
+    if (saved) document.documentElement.dataset.theme = saved;
+  } catch (error) {}
+
+  refresh();
+  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+})();
+</script>
+</body>
+</html>

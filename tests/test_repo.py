@@ -23,14 +23,38 @@ REQUIRED = [
     ".gitignore",
     "PLAN.example.md",
     "docs/운영부_연동.md",
+    "docs/아키텍처.md",
+    "docs/파이프라인_작성.md",
+    "docs/대시보드.md",
+    "docs/모듈_삭제_가이드.md",
+    "docs/클로드_코덱스_작업명령.md",
     "scripts/run_loop.py",
     "scripts/run_loop.cmd",
     "scripts/install_skills.ps1",
     "scripts/register_task.ps1",
     "scripts/verify_page.py",
     "scripts/verify_vendor.py",
+    "scripts/run_pipeline.py",
+    "scripts/run_dashboard.py",
+    "scripts/qa_batch.py",
+    "scripts/sync_cases.py",
+    "scripts/test_alert.py",
+    "scripts/start_all.ps1",
+    "scripts/stop_all.ps1",
     "woocheol/__init__.py",
     "woocheol/db.py",
+    "woocheol/pipeline.py",
+    "woocheol/checks.py",
+    "woocheol/report.py",
+    "dashboard/__init__.py",
+    "dashboard/server.py",
+    "dashboard/index.html",
+    "pipelines/code-review-and-fix.json",
+    "pipelines/site-qa-check.json",
+    "pipelines/case-publish-prep.json",
+    "pipelines/quota-fallback-smoke.json",
+    "tests/fixtures/pipeline_steps.py",
+    "tests/fixtures/fake_agent.py",
     "vendor/claudex-loop/LICENSE",
     "vendor/claudex-loop/CHECKSUMS.json",
     "vendor/claudex-loop/skills/claudex-loop/scripts/runner.py",
@@ -74,7 +98,7 @@ class RepositoryTests(unittest.TestCase):
         for path in (ROOT / "scripts").glob("*.py"):
             with self.subTest(path=path.name):
                 compile(path.read_text(encoding="utf-8"), str(path), "exec")
-        for folder in ("woocheol", "tests"):
+        for folder in ("woocheol", "tests", "dashboard"):
             for path in (ROOT / folder).rglob("*.py"):
                 with self.subTest(path=str(path.relative_to(ROOT))):
                     compile(path.read_text(encoding="utf-8"), str(path), "exec")
@@ -142,9 +166,28 @@ class RepositoryTests(unittest.TestCase):
 
     def test_readme_documents_quick_start(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        for needle in ("install_skills.ps1", "run_loop.py doctor", "register_task.ps1", "loop_runs.db"):
+        for needle in (
+            "install_skills.ps1","run_loop.py doctor","register_task.ps1","loop_runs.db",
+            "run_pipeline.py","run_dashboard.py","qa_batch.py","sync_cases.py",
+            "max_usage_pct","70%","클로드_코덱스_작업명령",
+        ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, readme)
+
+    def test_gitignore_keeps_customer_data_out(self):
+        ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        for pattern in ("data/*.json", "data/pipeline_logs/", "data/logs/", "현장데이터*.json"):
+            with self.subTest(pattern=pattern):
+                self.assertIn(pattern, ignore)
+
+    def test_pipeline_templates_within_public_rules(self):
+        for path in sorted((ROOT / "pipelines").glob("*.json")):
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn('"max_usage_pct": 70', text)
+                data = json.loads(text)
+                self.assertEqual(data.get("max_usage_pct"), 70)
+                self.assertTrue(data.get("steps"))
 
 
 if __name__ == "__main__":

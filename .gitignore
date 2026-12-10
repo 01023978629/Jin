@@ -3,8 +3,18 @@ data/*.db
 data/*.db-*
 data/artifacts/
 data/screenshots/
+data/reports/
+data/pipeline_logs/
+data/logs/
+data/*.json
+data/*.pid
+data/qa_urls.txt
 runs/
 artifacts/
+
+# 현장 자료 (공개 저장소에 올리지 않음)
+현장데이터*.json
+현장사진/
 
 # 비밀값
 .env

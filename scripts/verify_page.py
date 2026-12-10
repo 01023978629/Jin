@@ -43,6 +43,14 @@ def _load_sync_playwright():
     return sync_playwright
 
 
+def overflow_px(scroll_width: float, inner_width: float, tolerance: int = 1) -> int:
+    """가로 스크롤이 생기는 픽셀 수. 0 이면 정상입니다."""
+    try:
+        return max(0, int(round(float(scroll_width) - float(inner_width) - tolerance)))
+    except (TypeError, ValueError):
+        return 0
+
+
 def check_page(
     url: str,
     *,
@@ -53,15 +61,28 @@ def check_page(
     screenshot: Path | None = None,
     width: int = 1280,
     height: int = 900,
+    check_overflow: bool = False,
+    collect_console: bool = False,
 ) -> dict[str, Any]:
     """페이지를 열고 조건을 확인합니다. 실패해도 예외 대신 결과를 돌려줍니다."""
     sync_playwright = _load_sync_playwright()
-    result: dict[str, Any] = {"url": url, "ok": False, "title": None, "http_status": None,
-                              "screenshot": None, "error": None}
+    result: dict[str, Any] = {
+        "url": url, "ok": False, "title": None, "http_status": None,
+        "screenshot": None, "error": None, "overflow_px": None, "console_errors": [],
+    }
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:
             page = browser.new_page(viewport={"width": width, "height": height})
+            errors: list[str] = []
+            if collect_console:
+                page.on(
+                    "console",
+                    lambda msg, bucket=errors: bucket.append(f"console.{msg.type}: {msg.text}")
+                    if msg.type == "error"
+                    else None,
+                )
+                page.on("pageerror", lambda exc, bucket=errors: bucket.append(f"pageerror: {exc}"))
             response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             result["http_status"] = response.status if response is not None else None
             if settle_ms:
@@ -73,6 +94,14 @@ def check_page(
                     state="visible", timeout=timeout_ms
                 )
             result["title"] = page.title()
+            if check_overflow:
+                metrics = page.evaluate(
+                    "() => ({scrollWidth: document.documentElement.scrollWidth,"
+                    " innerWidth: window.innerWidth})"
+                )
+                result["overflow_px"] = overflow_px(
+                    metrics.get("scrollWidth") or 0, metrics.get("innerWidth") or width
+                )
             if screenshot is not None:
                 screenshot.parent.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(screenshot), full_page=True)
@@ -81,7 +110,14 @@ def check_page(
         except Exception as exc:  # playwright.TimeoutError, 브라우저 오류 등
             result["error"] = f"{type(exc).__name__}: {exc}".strip()
         finally:
+            result["console_errors"] = errors if collect_console else []
             browser.close()
+    if result["ok"] and check_overflow and (result.get("overflow_px") or 0) > 0:
+        result["ok"] = False
+        result["error"] = f"가로 넘침 {result['overflow_px']}px (폭 {width})"
+    if result["ok"] and collect_console and result.get("console_errors"):
+        result["ok"] = False
+        result["error"] = f"콘솔 오류 {len(result['console_errors'])}건: {result['console_errors'][0]}"
     return result
 
 
@@ -100,6 +136,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--selector", help="기다릴 CSS 선택자")
     parser.add_argument("--timeout-ms", type=int, default=15000, help="대기 시간 (기본 15000)")
     parser.add_argument("--settle-ms", type=int, default=0, help="페이지 로드 뒤 추가 대기")
+    parser.add_argument("--width", type=int, default=1280, help="화면 폭 (기본 1280, 모바일은 320)")
+    parser.add_argument("--height", type=int, default=900, help="화면 높이 (기본 900)")
+    parser.add_argument("--mobile", action="store_true", help="--width 320 --height 800 과 같습니다")
+    parser.add_argument("--check-overflow", action="store_true", help="가로 넘침이 있으면 실패")
+    parser.add_argument("--console-errors", action="store_true", help="콘솔 오류가 있으면 실패")
     parser.add_argument("--shot-dir", default=None, help="스크린샷 폴더 (기본 data/screenshots)")
     parser.add_argument("--no-shot", action="store_true", help="스크린샷을 찍지 않습니다")
     parser.add_argument("--db", help="SQLite 파일 경로 (기본 data/loop_runs.db)")
@@ -110,6 +151,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--expect 또는 --selector 중 하나는 있어야 합니다")
     if args.timeout_ms < 1:
         parser.error("--timeout-ms 는 1 이상이어야 합니다")
+    width, height = (320, 800) if args.mobile else (args.width, args.height)
+    if width < 100 or height < 100:
+        parser.error("--width/--height 는 100 이상이어야 합니다")
 
     shot = None
     if not args.no_shot:
@@ -126,6 +170,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "expect": args.expect,
             "selector": args.selector,
             "timeout_ms": args.timeout_ms,
+            "width": width,
+            "height": height,
+            "check_overflow": args.check_overflow,
+            "console_errors": args.console_errors,
             "screenshot": str(shot) if shot else None,
         },
     )
@@ -138,6 +186,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             timeout_ms=args.timeout_ms,
             settle_ms=args.settle_ms,
             screenshot=shot,
+            width=width,
+            height=height,
+            check_overflow=args.check_overflow,
+            collect_console=args.console_errors,
         )
     except MissingDependency as exc:
         db.finish_run(conn, run_id, "failed", exit_code=3, error=str(exc))
@@ -152,6 +204,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False))
     elif result["ok"]:
         print(f"✔ {result['url']} · HTTP {result['http_status']} · {result['title']}")
+        if result.get("overflow_px"):
+            print(f"  가로 넘침: {result['overflow_px']}px")
         if result.get("screenshot"):
             print(f"  스크린샷: {result['screenshot']}")
     else:

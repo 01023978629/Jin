@@ -1,0 +1,36 @@
+{
+  "name": "quota-fallback-smoke",
+  "title": "자동 전환 점검 (모델 호출 없음)",
+  "description": "claude 차례에 가짜 사용량 한도 오류를 내고 codex 로 자동 전환되는지 확인합니다. tests/fixtures/fake_agent.py 만 부르므로 구독 한도를 쓰지 않습니다.",
+  "max_usage_pct": 70,
+  "usage_budget_daily": 50,
+  "defaults": {
+    "agents": {
+      "claude": {
+        "command": ["{python}", "tests/fixtures/fake_agent.py", "claude", "{workdir}/data/fallback-smoke.log"]
+      },
+      "codex": {
+        "command": ["{python}", "tests/fixtures/fake_agent.py", "codex", "{workdir}/data/fallback-smoke.log"]
+      }
+    }
+  },
+  "steps": [
+    {
+      "id": "switch",
+      "name": "claude → codex 전환",
+      "type": "agent",
+      "provider": "claude",
+      "fallback": "codex",
+      "prompt": "이 프롬프트는 가짜 에이전트가 무시합니다.",
+      "timeout_s": 60
+    },
+    {
+      "id": "report",
+      "name": "보고서",
+      "type": "python",
+      "needs": ["switch"],
+      "callable": "woocheol.report:write_pipeline_report",
+      "params": { "out": "data/reports/run-{run_id}.md" }
+    }
+  ]
+}

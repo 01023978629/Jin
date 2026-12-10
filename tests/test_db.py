@@ -146,5 +146,140 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(failed["error"], "x")
 
 
+class ExtendedSchemaTests(unittest.TestCase):
+    """v2 표 — 파이프라인 체크포인트·현장·사례·알림·사용량."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="woocheol-db2-")
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "loop_runs.db"
+        self.conn = db.connect(self.path)
+        self.addCleanup(self.conn.close)
+
+    def test_new_tables_and_version(self):
+        tables = {
+            row["name"]
+            for row in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        self.assertTrue(
+            {"runs", "findings", "meta", "pipeline_steps", "sites", "cases", "alerts", "usage"}
+            <= tables
+        )
+        self.assertEqual(db.schema_version(self.conn), "2")
+
+    def test_v1_database_migrates_without_losing_rows(self):
+        run_id = db.start_run(self.conn, kind="review", mode="review")
+        db.finish_run(self.conn, run_id, "completed", verdict="APPROVED")
+        self.conn.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+        self.conn.commit()
+        db.ensure_schema(self.conn)
+        self.assertEqual(db.schema_version(self.conn), "2")
+        self.assertEqual(db.get_run(self.conn, run_id)["verdict"], "APPROVED")
+        # v2 표도 새로 생깁니다.
+        self.conn.execute("SELECT COUNT(*) FROM pipeline_steps").fetchone()
+
+    def test_step_checkpoints_and_resume_set(self):
+        run_id = db.start_run(self.conn, kind="pipeline", mode="pipeline")
+        db.begin_step(self.conn, run_id, "build", name="구현", idx=1, kind="agent", provider="claude", attempt=1)
+        db.finish_step(
+            self.conn, run_id, "build", "completed", exit_code=0, output="ok",
+            checkpoint={"files": ["a.py"]}, duration_s=1.5,
+        )
+        db.begin_step(self.conn, run_id, "review", name="검토", idx=2, kind="agent", attempt=1)
+        db.finish_step(self.conn, run_id, "review", "failed", exit_code=1, error="한도", duration_s=0.5)
+
+        rows = db.step_rows(self.conn, run_id)
+        self.assertEqual([row["step_id"] for row in rows], ["build", "review"])
+        self.assertEqual(rows[0]["checkpoint"], {"files": ["a.py"]})
+        self.assertEqual(rows[0]["idx"], 1)
+        self.assertEqual(rows[1]["status"], "failed")
+        self.assertEqual(db.completed_step_ids(self.conn, run_id), {"build"})
+
+        # 다시 시작하면 같은 행을 갱신합니다 (중복 없음).
+        db.begin_step(self.conn, run_id, "review", name="검토", idx=2, kind="agent", provider="codex", attempt=2)
+        db.finish_step(self.conn, run_id, "review", "completed", output="다시", duration_s=0.2)
+        rows = db.step_rows(self.conn, run_id)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]["attempt"], 2)
+        self.assertEqual(rows[1]["provider"], "codex")
+        self.assertEqual(db.completed_step_ids(self.conn, run_id), {"build", "review"})
+
+    def test_sites_upsert_keeps_old_values(self):
+        site_id = db.upsert_site(
+            self.conn, site_key="s1", name="첫 이름", address="대전 서구", contact="010", status="active"
+        )
+        same = db.upsert_site(self.conn, site_key="s1", name="바뀐 이름", status="paused")
+        self.assertEqual(site_id, same)
+        site = db.get_site(self.conn, "s1")
+        self.assertEqual(site["name"], "바뀐 이름")
+        self.assertEqual(site["address"], "대전 서구")
+        self.assertEqual(site["status"], "paused")
+        self.assertEqual(len(db.list_sites(self.conn)), 1)
+        self.assertEqual(len(db.list_sites(self.conn, status="paused")), 1)
+        with self.assertRaises(ValueError):
+            db.upsert_site(self.conn, site_key="", name="x")
+        with self.assertRaises(ValueError):
+            db.upsert_site(self.conn, site_key="s2", name="x", status="nope")
+
+    def test_cases_upsert_and_filter(self):
+        db.upsert_site(self.conn, site_key="s1", name="현장")
+        db.upsert_case(
+            self.conn, case_key="c1", title="욕실 방수", site_key="s1",
+            work_type="방수", work_date="2026-11-20", status="draft", photo_count=2,
+            data={"memo": "x"},
+        )
+        db.upsert_case(self.conn, case_key="c1", title="욕실 방수 (수정)", status="ready")
+        case = db.list_cases(self.conn)[0]
+        self.assertEqual(case["title"], "욕실 방수 (수정)")
+        self.assertEqual(case["status"], "ready")
+        self.assertEqual(case["photo_count"], 2)
+        self.assertEqual(case["data"], {"memo": "x"})
+        self.assertEqual(len(db.list_cases(self.conn, site_key="s1")), 1)
+        self.assertEqual(len(db.list_cases(self.conn, status="draft")), 0)
+        with self.assertRaises(ValueError):
+            db.upsert_case(self.conn, case_key="c2", title="x", status="nope")
+
+    def test_alerts_queue_and_ack(self):
+        first = db.add_alert(
+            self.conn, "quota", "한도 도달", message="70%", severity="warning", source="pipeline:x", run_id=None
+        )
+        db.add_alert(self.conn, "completed", "완료")
+        self.assertEqual(len(db.list_alerts(self.conn)), 2)
+        self.assertEqual(len(db.list_alerts(self.conn, kind="quota")), 1)
+        self.assertTrue(db.ack_alert(self.conn, first))
+        self.assertFalse(db.ack_alert(self.conn, first))
+        open_alerts = db.list_alerts(self.conn)
+        self.assertEqual([alert["title"] for alert in open_alerts], ["완료"])
+        all_alerts = db.list_alerts(self.conn, status=None)
+        acked = [alert for alert in all_alerts if alert["id"] == first][0]
+        self.assertEqual(acked["status"], "ack")
+        self.assertTrue(acked["acked_at"])
+        with self.assertRaises(ValueError):
+            db.add_alert(self.conn, "nope", "x")
+
+    def test_usage_today_and_counts(self):
+        db.record_usage(self.conn, provider="claude", kind="agent")
+        db.record_usage(self.conn, provider="claude", kind="agent")
+        db.record_usage(self.conn, provider="codex", kind="loop")
+        usage = db.usage_today(self.conn, budget=10)
+        self.assertEqual(usage["calls"], 3)
+        self.assertEqual(usage["units"], 3)
+        self.assertEqual(usage["pct"], 30.0)
+        self.assertEqual(usage["by_provider"], {"claude": 2, "codex": 1})
+        self.assertIsNone(db.usage_today(self.conn)["pct"])
+
+        run_id = db.start_run(self.conn, kind="pipeline", mode="pipeline")
+        db.upsert_site(self.conn, site_key="s1", name="현장")
+        db.upsert_case(self.conn, case_key="c1", title="사례")
+        db.add_alert(self.conn, "error", "오류")
+        db.add_findings(self.conn, run_id, [{"id": "F1", "severity": "high"}])
+        counts = db.counts(self.conn)
+        self.assertEqual(counts["runs"], 1)
+        self.assertEqual(counts["findings"], 1)
+        self.assertEqual(counts["sites"], 1)
+        self.assertEqual(counts["cases"], 1)
+        self.assertEqual(counts["open_alerts"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
