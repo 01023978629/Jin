@@ -38,8 +38,7 @@ woocheol/
 ├─ vendor/claudex-loop/    # 원본 사본 (MIT, 수정 금지) — LICENSE·NOTICE·UPSTREAM·CHECKSUMS
 ├─ docs/운영부_연동.md      # 표 구조, SQL 예시, 스케줄러 설정
 ├─ data/                   # loop_runs.db · artifacts · screenshots (git 제외)
-├─ PLAN.example.md         # 계획서 예시
-└─ .github/workflows/      # Windows·Linux 테스트
+└─ PLAN.example.md         # 계획서 예시
 ```
 
 ## 준비물
@@ -179,7 +178,8 @@ python .\scripts\verify_vendor.py
 ```
 
 테스트는 가짜 러너와 임시 저장소만 씁니다. 모델을 호출하지 않으므로 구독 한도를 쓰지 않습니다.
-GitHub Actions 에서 Windows·Linux, Python 3.10·3.12 로 같은 테스트를 돌립니다.
+GitHub Actions 로 돌리려면 `.github/workflows/tests.yml` 을 추가하면 됩니다
+(Windows·Linux, Python 3.10·3.12 에서 같은 테스트를 돌리는 워크플로).
 
 ## 공개 저장소 주의
 
