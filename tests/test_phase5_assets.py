@@ -122,8 +122,8 @@ class PipelineTests(unittest.TestCase):
         ids = [step.id for step in pipeline.topo_order(definition.steps)]
         self.assertEqual(
             ids,
-            ["recover", "kakaobot_sync", "one_cycle", "invoice_reconcile", "billing", "seed",
-             "relay", "verify", "approvals", "daily_digest", "summary"],
+            ["recover", "kakaobot_sync", "one_cycle", "invoice_reconcile", "billing", "warranty_scan",
+             "seed", "relay", "verify", "approvals", "alerts_collect", "daily_digest", "summary"],
         )
         for step in definition.steps:
             with self.subTest(step=step.id):
@@ -165,8 +165,8 @@ class PipelineTests(unittest.TestCase):
                 log=lambda message: None,
             )
             self.assertEqual(result["status"], "completed", result)
-            for name in ("one_cycle.json", "reconcile.json", "billing.json", "approvals.json",
-                         "relay_verify.json", "relay_status.json"):
+            for name in ("one_cycle.json", "reconcile.json", "billing.json", "warranty.json",
+                         "approvals.json", "alerts.json", "relay_verify.json", "relay_status.json"):
                 with self.subTest(name=name):
                     self.assertTrue((base / "data" / name).is_file(), name)
             digests = list((base / "data").glob("daily_digest_*.md"))
@@ -177,7 +177,7 @@ class PipelineTests(unittest.TestCase):
             try:
                 steps = db.step_rows(conn, result["run_id"])
                 self.assertEqual({step["status"] for step in steps}, {"completed"})
-                self.assertEqual(len(steps), 11)
+                self.assertEqual(len(steps), 13)
             finally:
                 conn.close()
 

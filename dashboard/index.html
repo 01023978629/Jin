@@ -134,6 +134,26 @@
   .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .pick { display: flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--muted); }
   .pick input { width: 16px; height: 16px; }
+  .bell-wrap { position: relative; }
+  .bell { position: relative; }
+  .bell-badge {
+    display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 999px;
+    background: var(--bad); color: #fff; font-size: 11.5px; line-height: 18px; text-align: center;
+  }
+  .bell-drop {
+    display: none; position: absolute; right: 0; top: 46px; width: min(430px, 92vw); z-index: 30;
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: var(--shadow); padding: 14px; max-height: 62vh; overflow: auto;
+  }
+  .bell-drop.open { display: block; }
+  .bell-drop .alerts li { align-items: flex-start; }
+  .hub-item { display: flex; gap: 8px; justify-content: space-between; align-items: flex-start; }
+  .feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 10px; }
+  .feature { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 13px; }
+  .feature.on { border-color: var(--accent); background: var(--chip); }
+  .feature .top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  .profile-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .profile-row button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
   @media (max-width: 900px) {
     header { padding: 16px 14px 0; }
     main { padding: 16px; }
@@ -169,6 +189,17 @@
     </div>
   </div>
   <div class="actions">
+    <div class="bell-wrap">
+      <button id="bell" class="bell">🔔 알림<span class="bell-badge" id="bell-count">0</span></button>
+      <div class="bell-drop" id="bell-panel">
+        <div class="muted" id="bell-summary">불러오는 중…</div>
+        <ul class="alerts" id="hub-list"><li class="empty">알림을 불러오는 중…</li></ul>
+        <div class="controls" style="margin-top:8px">
+          <button class="small" id="hub-ack-all">모두 확인</button>
+          <span class="status" id="hub-status"></span>
+        </div>
+      </div>
+    </div>
     <button id="refresh">새로고침</button>
     <button id="theme">테마</button>
     <a class="button" id="export" href="#" download>보고서 내보내기</a>
@@ -184,6 +215,7 @@
     <button data-tab="approval">승인 큐</button>
     <button data-tab="publish">게시·개발</button>
     <button data-tab="report">정산·리포트</button>
+    <button data-tab="warranty">AS·보증</button>
     <button data-tab="settings">설정·백업</button>
   </nav>
 </header>
@@ -396,7 +428,35 @@
         </table>
       </div>
     </div>
+    <div class="panel">
+      <h2>모듈 설정 — 프로필 · 개별 토글</h2>
+      <p class="muted">쓰지 않는 기능은 끄면 파이프라인 단계를 건너뛰고 탭을 숨깁니다. 설정은 이 PC 의 <code>config/features.local.json</code> 에만 저장됩니다.</p>
+      <div class="profile-row" id="profile-row"></div>
+      <div class="feature-grid" id="feature-grid"></div>
+      <p class="muted" id="profile-note">불러오는 중…</p>
+    </div>
   </section>
+
+  <section class="tab" id="tab-warranty">
+    <div class="cards" id="warranty-cards"></div>
+    <div class="panel">
+      <h2>AS·보증 — 만료 임박 · 무상점검 · 후기 후보</h2>
+      <p class="muted">완료 현장에 공정별 보증기간(방수 24개월·배관 12개월 등)을 적용해 D-30·D-7·무상점검·후기 후보를 찾습니다. 기준은 <code>config/warranty.json</code> 입니다.</p>
+      <div class="controls">
+        <button class="primary" id="warranty-scan">보증 다시 계산</button>
+        <span class="status" id="warranty-status"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>현장</th><th>시공일</th><th>공정</th><th>보증 끝</th><th>남은 날</th><th>상태</th><th>후기</th></tr></thead>
+          <tbody id="warranty-rows"><tr><td colspan="7" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+      <h3>무상점검 · 후기 후보</h3>
+      <ul class="alerts" id="warranty-followups"><li class="empty">불러오는 중…</li></ul>
+    </div>
+  </section>
+
   <section class="tab" id="tab-relay">
     <div class="cards" id="relay-cards">
       <div class="card"><div class="label">릴레이 상태</div><div class="value" id="relay-state">-</div><div class="hint" id="relay-state-hint">기록 없음</div></div>
@@ -483,6 +543,13 @@
         <thead><tr><th>날</th><th>채널</th><th>제목</th><th>상태</th><th></th></tr></thead>
         <tbody id="publish-rows"><tr><td colspan="5" class="empty">불러오는 중…</td></tr></tbody>
       </table>
+      <h3>승인된 글만 채널 패키지로</h3>
+      <p class="muted">승인 큐에서 <b>approved</b> 된 게시 건만 만물웹 MD/JSON 번들·채널 글 패키지로 준비합니다. 대기·거절 건은 만들지 않습니다.</p>
+      <div class="controls">
+        <button class="primary" id="prepare-approved">승인분 준비</button>
+        <span class="status" id="prepare-status"></span>
+      </div>
+      <div id="prepare-result"><p class="empty">아직 준비하지 않았습니다.</p></div>
     </div>
   </section>
 
@@ -1404,6 +1471,151 @@
     } catch (error) { say("#approval-status", error.message, true); }
   }
 
+  // ------------------------------------------------------------ 6·7차: 알림 허브·보증·모듈 설정
+
+  const PROFILE_NAMES = { minimal: "최소", field_ops: "현장 운영", marketing: "마케팅", full: "전체 기능" };
+
+  async function loadHub() {
+    try {
+      const data = await api("/api/alerts?limit=5");
+      const hub = data.hub || {};
+      const counts = hub.counts || {};
+      const unread = Number(counts.unread || 0);
+      const badge = $("#bell-count");
+      badge.textContent = String(unread);
+      badge.style.display = unread ? "inline-block" : "none";
+      $("#bell-summary").textContent = "미확인 " + unread + "건 · 확인 " + Number(counts.ack || 0)
+        + "건 · 정리됨 " + Number(counts.resolved || 0) + "건"
+        + (hub.updated_at ? " · " + shortTime(hub.updated_at) : "");
+      const items = hub.open || [];
+      $("#hub-list").innerHTML = items.length ? items.map((item) =>
+        '<li><div><span class="pill ' + esc(item.severity) + '">' + esc(item.kind_label || item.kind) + "</span> "
+        + esc(item.title) + '<div class="muted">' + esc(item.message || "") + " · " + shortTime(item.last_seen) + "</div></div>"
+        + '<button class="small" data-hub-key="' + esc(item.key) + '">확인</button></li>').join("")
+        : '<li class="empty">새 알림이 없습니다.</li>';
+    } catch (error) {
+      $("#bell-summary").textContent = "알림을 불러오지 못했습니다: " + error.message;
+    }
+  }
+
+  async function ackHub(key) {
+    try {
+      const result = await post("/api/alerts/ack", key ? { keys: [key] } : { all: true });
+      say("#hub-status", "확인 " + (result.changed || 0) + "건");
+      await loadHub();
+    } catch (error) { say("#hub-status", error.message, true); }
+  }
+
+  async function loadProfile() {
+    try {
+      const data = await api("/api/profile");
+      renderProfile(data);
+      applyProfile(data);
+    } catch (error) {
+      say("#profile-note", "모듈 설정을 불러오지 못했습니다: " + error.message, true);
+    }
+  }
+
+  function renderProfile(data) {
+    const current = data.profile;
+    $("#profile-row").innerHTML = (data.available_profiles || []).map((name) =>
+      '<button data-profile="' + esc(name) + '" class="' + (name === current ? "active" : "") + '">'
+      + esc(PROFILE_NAMES[name] || name) + "</button>").join("")
+      + '<button data-profile-reset="1">토글 초기화</button>';
+    $("#feature-grid").innerHTML = (data.features || []).map((feature) =>
+      '<div class="feature ' + (feature.enabled ? "on" : "") + '"><div class="top"><b>' + esc(feature.label) + "</b>"
+      + '<label class="pick"><input type="checkbox" data-feature="' + esc(feature.key) + '"'
+      + (feature.enabled ? " checked" : "") + " /> 사용</label></div>"
+      + '<div class="muted">' + esc(feature.description || "") + "</div></div>").join("");
+    $("#profile-note").textContent = "지금 프로필: " + esc(data.profile_label || current)
+      + " · 꺼진 기능: " + ((data.disabled || []).length ? esc((data.disabled || []).join(", ")) : "없음")
+      + " · 건너뛸 단계: " + ((data.steps_disabled || []).length ? esc((data.steps_disabled || []).join(", ")) : "없음")
+      + ((data.warnings || []).length ? " · " + esc((data.warnings || []).join(" / ")) : "");
+  }
+
+  function applyProfile(data) {
+    const tabs = data.tabs || {};
+    document.querySelectorAll("#tabs button[data-tab]").forEach((button) => {
+      const visible = tabs[button.dataset.tab] !== false;
+      button.style.display = visible ? "" : "none";
+      if (!visible && button.classList.contains("active")) {
+        const home = document.querySelector('#tabs button[data-tab="home"]');
+        if (home) home.click();
+      }
+    });
+  }
+
+  async function saveProfile(payload) {
+    try {
+      const data = await post("/api/profile", payload);
+      renderProfile(data);
+      applyProfile(data);
+      say("#profile-note", "저장했습니다 · 프로필 " + (data.profile_label || data.profile));
+    } catch (error) { say("#profile-note", error.message, true); }
+  }
+
+  async function loadWarranty() {
+    try {
+      const data = await api("/api/warranty");
+      const counts = data.counts || {};
+      $("#warranty-cards").innerHTML = [
+        ["현장", counts.sites || 0, data.provisional ? "임시 계산" : "저장된 판"],
+        ["만료 임박", counts.expiring || 0, "D-30 / D-7"],
+        ["보증 끝남", counts.expired || 0, "지난 보증"],
+        ["무상점검", counts.free_check || 0, "시기 도래"],
+        ["후기 후보", counts.review_candidates || 0, "직접 고객"]
+      ].map((item) => '<div class="card"><div class="label">' + esc(item[0]) + "</div><div class=\"value\">"
+        + esc(String(item[1])) + '</div><div class="hint">' + esc(item[2]) + "</div></div>").join("");
+      const rows = data.sites || [];
+      $("#warranty-rows").innerHTML = rows.length ? rows.map((row) => {
+        const trades = (row.trades || []).join(" · ");
+        const review = row.review || {};
+        return "<tr><td>" + esc(row.name) + "</td><td>" + esc(row.work_date || "-") + "</td><td>" + esc(trades || "-")
+          + "</td><td>" + esc(row.warranty_end || "-") + "</td><td>" + esc(String(row.nearest_days_left ?? "-"))
+          + '</td><td><span class="pill ' + esc(row.overall_status) + '">' + esc(row.overall_status) + "</span></td><td>"
+          + esc(review.status || "-") + "</td></tr>";
+      }).join("") : '<tr><td colspan="7" class="empty">완료 현장이 없습니다. 자료원 경로를 확인하세요.</td></tr>';
+      const follow = [];
+      (data.free_checks || []).forEach((row) => follow.push(["무상점검", row.name, (row.free_check || {}).due]));
+      (data.review_candidates || []).forEach((row) => follow.push(["후기", row.name, (row.review || {}).reason]));
+      $("#warranty-followups").innerHTML = follow.length ? follow.map((item) =>
+        '<li><div><span class="pill warn">' + esc(item[0]) + "</span> " + esc(item[1])
+        + '<div class="muted">' + esc(item[2] || "") + "</div></div></li>").join("")
+        : '<li class="empty">지금 챙길 무상점검·후기가 없습니다.</li>';
+      say("#warranty-status", (data.provisional ? "저장된 판이 없어 지금 계산했습니다." : "저장된 판 " + shortTime(data.at)));
+    } catch (error) {
+      say("#warranty-status", error.message, true);
+    }
+  }
+
+  async function scanWarranty() {
+    const button = $("#warranty-scan");
+    button.disabled = true;
+    try {
+      const data = await post("/api/warranty/scan", {});
+      say("#warranty-status", "다시 계산했습니다 · 만료 임박 " + (data.counts || {}).expiring + "건");
+      await loadWarranty();
+    } catch (error) { say("#warranty-status", error.message, true); }
+    finally { button.disabled = false; }
+  }
+
+  async function prepareApproved() {
+    const button = $("#prepare-approved");
+    button.disabled = true;
+    try {
+      const data = await post("/api/publish-queue/prepare-approved", {});
+      const items = data.items || [];
+      $("#prepare-result").innerHTML = items.length
+        ? '<ul class="alerts">' + items.map((item) =>
+            '<li><div><b>' + esc(item.channel_label || item.channel) + "</b> " + esc(item.title)
+            + '<div class="muted">' + esc((item.package || {}).dir || "") + " · " + esc(item.status) + "</div></div></li>").join("") + "</ul>"
+        : '<p class="empty">승인된 게시 건이 없습니다. 승인 큐에서 먼저 승인하세요.</p>'
+          + ((data.blocked || []).length ? '<p class="muted">승인 없음 ' + data.blocked.length + "건은 만들지 않았습니다.</p>" : "");
+      say("#prepare-status", "준비 " + (data.prepared || 0) + "건 · 건너뜀 " + (data.skipped || 0) + "건");
+    } catch (error) { say("#prepare-status", error.message, true); }
+    finally { button.disabled = false; }
+  }
+
   // ------------------------------------------------------------ 이벤트
 
 
@@ -1421,6 +1633,7 @@
       if (button.dataset.tab === "approval") { await loadApprovals(); }
       if (button.dataset.tab === "publish") { await loadWebDev(); await loadPublish(); }
       if (button.dataset.tab === "report") { await loadReconcile(); await loadDigest(false); }
+      if (button.dataset.tab === "warranty") { await loadWarranty(); }
     } catch (error) { say("#status", error.message, true); }
   });
 
@@ -1623,6 +1836,33 @@
   });
   $("#package-run").addEventListener("click", runPackage);
 
+  $("#bell").addEventListener("click", () => {
+    $("#bell-panel").classList.toggle("open");
+    loadHub();
+  });
+  $("#hub-list").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-hub-key]");
+    if (!button) return;
+    ackHub(button.dataset.hubKey);
+  });
+  $("#hub-ack-all").addEventListener("click", () => ackHub(null));
+  $("#warranty-scan").addEventListener("click", scanWarranty);
+  $("#prepare-approved").addEventListener("click", prepareApproved);
+  $("#profile-row").addEventListener("click", (event) => {
+    const reset = event.target.closest("button[data-profile-reset]");
+    if (reset) { saveProfile({ reset: true }); return; }
+    const button = event.target.closest("button[data-profile]");
+    if (!button) return;
+    saveProfile({ profile: button.dataset.profile });
+  });
+  $("#feature-grid").addEventListener("change", (event) => {
+    const box = event.target.closest("input[data-feature]");
+    if (!box) return;
+    const features = {};
+    features[box.dataset.feature] = box.checked;
+    saveProfile({ features: features });
+  });
+
   $("#backup-refresh").addEventListener("click", loadBackups);
   $("#refresh").addEventListener("click", () => refresh());
 
@@ -1640,11 +1880,13 @@
       renderRuns(summary.runs);
       if (selectedRun) await loadRun(selectedRun);
       await loadAlerts();
+      await loadHub();
       const active = document.querySelector("#tabs button.active");
       if (active && active.dataset.tab === "relay") await loadRelay();
       if (active && active.dataset.tab === "approval") await loadApprovals();
       if (active && active.dataset.tab === "cycle") await loadCycle(false);
       if (active && active.dataset.tab === "report") await loadReconcile();
+      if (active && active.dataset.tab === "warranty") await loadWarranty();
       $("#dot").style.background = "var(--ok)";
     } catch (error) {
       $("#dot").style.background = "var(--bad)";
@@ -1658,6 +1900,7 @@
   } catch (error) {}
 
   (async () => {
+    await loadProfile();
     await refresh();
     await loadDoctor();
     try {

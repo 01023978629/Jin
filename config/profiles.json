@@ -1,0 +1,54 @@
+{
+  "default_profile": "full",
+  "profiles": {
+    "minimal": {
+      "field_ops": true,
+      "photos": false,
+      "github": false,
+      "automation": false,
+      "accounting": false,
+      "reports": false,
+      "warranty": false,
+      "marketing": false,
+      "alerts": false,
+      "logs": true
+    },
+    "field_ops": {
+      "field_ops": true,
+      "photos": true,
+      "github": false,
+      "automation": true,
+      "accounting": false,
+      "reports": false,
+      "warranty": true,
+      "marketing": false,
+      "alerts": true,
+      "logs": true
+    },
+    "marketing": {
+      "field_ops": true,
+      "photos": true,
+      "github": false,
+      "automation": true,
+      "accounting": false,
+      "reports": true,
+      "warranty": false,
+      "marketing": true,
+      "alerts": true,
+      "logs": true
+    },
+    "full": {
+      "field_ops": true,
+      "photos": true,
+      "github": true,
+      "automation": true,
+      "accounting": true,
+      "reports": true,
+      "warranty": true,
+      "marketing": true,
+      "alerts": true,
+      "logs": true
+    }
+  },
+  "_note": "모듈 경량화 프로필. 이 PC 에서만 바꾸려면 config/features.local.json 에 {\"profile\": \"field_ops\", \"features\": {\"marketing\": false}} 처럼 적으세요(gitignore). 꺼진 기능의 파이프라인 단계는 건너뛰고 대시보드 탭은 숨깁니다."
+}

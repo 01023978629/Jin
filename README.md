@@ -40,6 +40,12 @@ Claude Code와 Codex가 서로의 계획·코드를 검토하는 흐름(Claudex 
 | 일일 리포트 | 대시보드 [정산·리포트] → **파일로 저장** | `data/daily_digest_YYYY-MM-DD.md` (지난 24시간) |
 | 카톡봇 양방향 | `POST /api/kakaobot/sync` 또는 `codex_todo.json` 동기화 단계 | 미완료 → 일감 큐, 끝난 일 → `done` (백업 후 원자적 교체) |
 | 릴레이 결과 검증 | `24h-autonomous-cycle` 의 `verify` 단계 | `data/relay_verify.json` (바꾼 파일·검사·금지 패턴) |
+| AS·보증 추적 | `24h-autonomous-cycle` 의 `warranty_scan` 단계 또는 [AS·보증] 탭 | `data/warranty.json` (D-30·D-7·무상점검·후기 후보) |
+| 승인 게시 준비 | 대시보드 [승인 큐] → **승인분 준비** | `data/publish_packages/` · `data/publish_dispatch.json` (`ready`→`dispatched`→`posted`) |
+| 알림 허브 | `24h-autonomous-cycle` 의 `alerts_collect` 단계 또는 🔔 | `data/alerts.json` · `data/alerts.log` (중복 억제·쿨다운·읽음/확인) |
+| 모듈 프로필 | `python scripts/run_pipeline.py run pipelines/24h-autonomous-cycle.json --profile minimal` | 꺼진 단계는 `skipped`, 대시보드 탭 숨김 |
+| PC 세팅 마법사 | `python scripts/setup_wizard.py` | `config/*.local.json` 초안 (기존 파일은 `--force` 없이는 안 건드림) |
+| E2E 스모크 | `python scripts/smoke_e2e.py` | 임시 폴더에서 원싸이클→대사→보증→패키지→승인→리포트→API 한 번에 |
 
 ### 5차 — 진단 · 정산 대사 · 일일 리포트
 
@@ -52,6 +58,24 @@ Claude Code와 Codex가 서로의 계획·코드를 검토하는 흐름(Claudex 
 | `woocheol/daily_digest.py` | 지난 24시간 릴레이·일감·승인·막힌 현장·미수금·당근 예약·알림 리포트 | `data/daily_digest_YYYY-MM-DD.md` |
 
 협력사 정산서는 **초안**입니다. 발송·결제는 `approval_queue` 승인 뒤에만 움직입니다.
+
+### 6차 — AS·보증 · 승인 게시 · 알림 허브
+
+| 모듈 · 파일 | 역할 | 남는 곳 |
+|---|---|---|
+| `woocheol/warranty_tracker.py` · `config/warranty.json` | 완료 현장(현장 앱 `projects`·`asLog`, 만물웹 사례, 사례 폴더)에 공정별 보증기간(방수 24개월·배관 12개월 등)을 적용. **D-30·D-7·만료**, 무상점검 시기, 직접 고객 후기 후보 | `data/warranty.json` · 원싸이클 7단계 보강 |
+| `woocheol/auto_publisher.py` | `approval_queue` 에서 **`approved` 된 게시 건만** 만물웹 MD/JSON 번들·당근/카카오맵/메타/스레드 글 패키지로 준비. `ready`→`dispatched`→`posted` 이력 | `data/publish_packages/` · `data/publish_dispatch.json` |
+| `woocheol/notifier.py` · `config/alerts.local.json`(선택) | 미수금 연체 · PR/CI 실패 · 릴레이 연속 실패/양쪽 한도 쿨다운 · 보증 임박 · 승인 대기 초과를 한 파일로. 같은 알림은 키로 묶어 쿨다운, 읽음/확인 지원. 웹훅 URL 은 `.local.json` 에서만 | `data/alerts.json` · `data/alerts.log` |
+
+승인되지 않은 게시 건은 **파일조차 만들지 않습니다**(대기·거절·만료 모두). 실제 채널 발행은 사람이 합니다.
+
+### 7차 — 모듈 경량화 프로필 · PC 세팅 마법사 · 최종 통합 관제
+
+| 모듈 · 파일 | 역할 |
+|---|---|
+| `woocheol/profile_manager.py` · `config/profiles.json` | `minimal` / `field_ops` / `marketing` / `full` 프리셋 + `config/features.local.json` 개별 토글. 꺼진 기능의 파이프라인 단계는 건너뛰고, 대시보드 탭은 숨김 |
+| `scripts/setup_wizard.py` | `config/sources.local.json` · `relay.local.json` · `features.local.json` 초안을 대화형/`--non-interactive` 로 생성. 기존 파일 덮어쓰기 방지(`--force`), `--dry-run` |
+| `scripts/smoke_e2e.py` | 임시 폴더 + 가상 현장으로 원싸이클→대사→보증→패키지→승인→게시 준비→알림→일일 리포트→대시보드 API 를 한 번에 검증 (모델 호출 없음) |
 
 > **Claude Code / Codex 에 맡길 PC 작업**은 [docs/클로드_코덱스_작업명령.md](docs/클로드_코덱스_작업명령.md)
 > 에 붙여넣기용 프롬프트로 정리했습니다. (운영부 연결, 실제 CLI 스모크 테스트, Playwright 설치,
@@ -87,9 +111,15 @@ woocheol/
 │  ├─ shorts_maker.py    # 9:16 1080x1920 쇼츠 (ffmpeg, 없으면 계획)
 │  ├─ package_builder.py # 사례 폴더 한 번에 묶기 (사진·썸네일·초안)
 │  ├─ publish_queue.py   # 채널 게시 큐·당근 하루 5건·코덱스 할 일
+│  ├─ warranty_tracker.py # AS·보증기간·D-30/D-7·무상점검·후기 후보
+│  ├─ auto_publisher.py  # 승인된 게시만 채널 패키지 (ready→dispatched→posted)
+│  ├─ notifier.py        # 알림 허브 (미수금·CI·릴레이·보증·승인 대기, 중복 억제)
+│  ├─ profile_manager.py # 모듈 프로필·기능 토글·탭/단계 숨김
 │  └─ settings.py        # config/*.json 읽기·쓰기 (예산·가드·감시·저장소)
 ├─ config/
 │  ├─ budget.json        # 하루 사용량 예산 · 상한(70%)
+│  ├─ profiles.json      # 모듈 프로필 프리셋 (minimal·field_ops·marketing·full)
+│  ├─ warranty.json      # 공정별 보증 개월 수 · 알림 창
 │  ├─ guard_rules.json   # 금지 문구 · 개인정보 차단 규칙
 │  ├─ watch_dirs.json    # 감시 폴더와 할 일
 │  └─ repos.json         # 감시할 GitHub 저장소
@@ -122,6 +152,8 @@ woocheol/
 │  ├─ verify_page.py     # 한 페이지 검증 (overflow · console 옵션)
 │  ├─ test_alert.py      # 운영부 연결 확인용 테스트 알림
 │  ├─ doctor.py          # 환경 진단 CLI (--json · --fix-hints)
+│  ├─ setup_wizard.py    # PC 세팅 마법사 (config/*.local.json 초안)
+│  ├─ smoke_e2e.py       # 원클릭 E2E 스모크 (임시 폴더, 모델 호출 없음)
 │  ├─ start_all.ps1 / stop_all.ps1   # Windows 백그라운드 · 작업 스케줄러
 │  ├─ install_skills.ps1 / register_task.ps1 / run_loop.cmd
 │  └─ verify_vendor.py
@@ -224,7 +256,7 @@ python .\scripts\run_dashboard.py                 # http://127.0.0.1:8787
 python .\scripts\run_dashboard.py --port 8788 --open
 ```
 
-탭 여섯 개입니다.
+탭은 프로필에 따라 달라집니다(기본 `full` 은 열두 개).
 
 | 탭 | 보이는 것 |
 |---|---|
@@ -234,6 +266,9 @@ python .\scripts\run_dashboard.py --port 8788 --open
 | 파이프라인 로그 | 실행을 고르면 단계별 출력과 `data/pipeline_logs/...` 산출물 로그를 브라우저에서 보기 |
 | GitHub·워처 | 감시 폴더 설정 확인, **워처 1회 실행/미리보기**, **GitHub 검사**, 결과 목록 |
 | 설정·백업 | 하루 예산·상한 저장, **지금 백업**, 백업 목록·크기 |
+| AS·보증 | 보증 카드(현장·만료 임박·보증 끝남·무상점검·후기 후보), 현장별 보증 표, **보증 다시 계산** |
+| 승인 큐 | 게시 큐 아래 **승인분 준비** — approved 만 만물웹 번들·채널 글 패키지로 (나머지는 만들지 않음) |
+| 모듈 설정 | [설정·백업] 안에서 프로필 전환·기능별 사용 토글. 꺼진 탭은 자동으로 숨겨짐 |
 
 - 5초 자동 새로고침, 다크/라이트 테마, 보고서 내보내기
 - 자세한 API: [docs/대시보드.md](docs/대시보드.md)
@@ -477,6 +512,10 @@ Playwright 브라우저가 없으면 브라우저 테스트만 건너뜁니다.
 일단 필요한 만큼 만들고, 써 보면서 필요 없는 기능은 **한 덩어리씩** 뺄 수 있습니다.
 모듈별 삭제 순서와 확인 명령은 [docs/모듈_삭제_가이드.md](docs/모듈_삭제_가이드.md) 에 있습니다.
 Claude/Codex 에 맡길 감사 프롬프트는 [docs/클로드_코덱스_작업명령.md](docs/클로드_코덱스_작업명령.md) 5절에 있습니다.
+
+지우기 전에 **프로필로 먼저 꺼 보세요.** `config/features.local.json` 에
+`{"profile": "field_ops"}` 처럼 적거나 대시보드 [모듈 설정] 에서 토글하면,
+파이프라인은 꺼진 단계를 건너뛰고 탭은 숨깁니다. 정말 필요 없을 때만 모듈을 지웁니다.
 
 ## 공개 저장소 주의
 

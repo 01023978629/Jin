@@ -61,6 +61,15 @@ API (모두 JSON):
 - ``POST /api/digest/generate``    일일 리포트 만들어 저장
 - ``POST /api/kakaobot/sync``      카톡봇 codex_todo.json 양방향 동기화
 - ``POST /api/approvals/batch``    승인 큐 다건 일괄 결정 {"ids": [1, 2], "action": "approve"}
+
+6·7차::
+
+- ``GET  /api/warranty``           AS·보증 판 (``?refresh=1`` 로 다시 계산)
+- ``POST /api/warranty/scan``      보증 판 다시 계산
+- ``GET  /api/alerts``             알림 큐 + 알림 허브(중복 억제·읽음/확인)
+- ``POST /api/alerts/ack``         알림 허브 확인 {"keys": ["warranty:…"], "mode": "ack"}
+- ``GET/POST /api/profile``        모듈 프로필·기능 토글
+- ``POST /api/publish-queue/prepare-approved``  승인된 게시 건만 채널 패키지로 준비
 """
 
 from __future__ import annotations
@@ -82,6 +91,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from woocheol import (  # noqa: E402
     approval_queue,
+    auto_publisher,
     backup,
     billing_cycle,
     case_generator,
@@ -92,17 +102,20 @@ from woocheol import (  # noqa: E402
     github_sync,
     invoice_reconciler,
     kakaobot_bridge,
+    notifier,
     one_cycle,
     package_builder,
     photo_dedup,
     photo_sanitizer,
     pipeline,
+    profile_manager,
     publish_queue,
     relay,
     relay_supervisor,
     report,
     settings,
     shorts_maker,
+    warranty_tracker,
     watcher,
     work_queue,
 )
@@ -264,9 +277,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/alerts":
             status = None if query.get("status") == "all" else (query.get("status") or "open")
             limit = _int(query.get("limit"), 50, minimum=1, maximum=500)
+            self._with_db(lambda conn: self._json({
+                "alerts": db.list_alerts(conn, limit=limit, status=status),
+                "hub": notifier.summary(self.server.work_root),  # type: ignore[attr-defined]
+            }))
+            return
+        if path == "/api/warranty":
+            refresh = query.get("refresh") in ("1", "true", "yes")
             self._with_db(lambda conn: self._json(
-                {"alerts": db.list_alerts(conn, limit=limit, status=status)}
+                warranty_tracker.summary(
+                    conn, root=self.server.work_root, refresh=refresh,  # type: ignore[attr-defined]
+                )
             ))
+            return
+        if path == "/api/profile":
+            self._json(profile_manager.summary(self.server.config_root))  # type: ignore[attr-defined]
             return
         if path == "/api/pipelines":
             self._json({"pipelines": pipeline.list_pipelines(self.server.pipelines_dir)})  # type: ignore[attr-defined]
@@ -419,6 +444,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise DashboardError(str(exc)) from None
             self._json(result)
             return
+        if path == "/api/alerts/ack":
+            keys = payload.get("keys") if isinstance(payload.get("keys"), list) else []
+            ids = payload.get("ids") if isinstance(payload.get("ids"), list) else []
+            mode = _text(payload.get("mode")) or "ack"
+            try:
+                result = notifier.ack(
+                    root=self.server.work_root,  # type: ignore[attr-defined]
+                    keys=[str(item) for item in keys],
+                    ids=[str(item) for item in ids],
+                    mode=mode,
+                    by=_text(payload.get("by")) or "owner",
+                    note=_text(payload.get("note")) or "",
+                    all_open=bool(payload.get("all")),
+                )
+            except notifier.NotifierError as exc:
+                raise DashboardError(str(exc)) from None
+            self._json(result)
+            return
         if path.startswith("/api/alerts/") and path.endswith("/ack"):
             alert_id = _int(path.split("/")[3], None)
             if alert_id is None:
@@ -457,6 +500,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/publish-queue":
             self._with_db(lambda conn: self._enqueue_publish(conn, payload))
+            return
+        if path == "/api/publish-queue/prepare-approved":
+            self._with_db(lambda conn: self._json(
+                auto_publisher.prepare(
+                    conn,
+                    root=self.server.work_root,  # type: ignore[attr-defined]
+                    out_dir=_text(payload.get("out_dir")),
+                    day=_text(payload.get("day")),
+                )
+            ))
+            return
+        if path == "/api/warranty/scan":
+            self._with_db(lambda conn: self._warranty_scan(conn, payload))
+            return
+        if path == "/api/profile":
+            try:
+                result = profile_manager.apply(
+                    self.server.config_root,  # type: ignore[attr-defined]
+                    profile=_text(payload.get("profile")),
+                    features=payload.get("features") if isinstance(payload.get("features"), Mapping) else None,
+                )
+                if payload.get("reset"):
+                    result = profile_manager.reset(self.server.config_root)  # type: ignore[attr-defined]
+            except profile_manager.ProfileError as exc:
+                raise DashboardError(str(exc)) from None
+            self._json(result)
             return
         if path.startswith("/api/publish-queue/") and path.endswith("/posted"):
             item_id = _int(path.split("/")[3], None)
@@ -907,6 +976,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
             conn, month=month, folder=target, config=config, notify=notify,
         )
         self._json({**report, "folder": _display_path(target, root) if target else None, "warnings": warnings})
+
+    # ------------------------------------------------------------ 6차: 보증
+
+    def _warranty_scan(self, conn, payload: Mapping[str, Any]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        report = warranty_tracker.build(conn=conn, root=root, today=_text(payload.get("today")))
+        path = warranty_tracker.default_report_path(root)
+        try:
+            warranty_tracker.save(report, path)
+        except OSError:
+            path = None  # type: ignore[assignment]
+        self._json({**report, "provisional": False, "report": _display_path(path, root) if path else None})
 
     # ------------------------------------------------------------ 5차: 진단·정산 대사·리포트
 

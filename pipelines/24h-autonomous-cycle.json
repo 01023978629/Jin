@@ -1,7 +1,7 @@
 {
   "name": "24h-autonomous-cycle",
   "title": "24시간 원싸이클 자동 운영",
-  "description": "끊긴 실행을 정리하고 → 카톡봇 할 일을 주고받고 → 원싸이클 7단계를 다시 판정하고 → 내역서-수금을 대사해 협력사 정산서 초안을 만들고 → 내역서·미수금을 보고 → 오늘 할 일을 채운 뒤 → 클로드·코덱스1·코덱스2 릴레이로 일을 끝내고 → 결과를 검증하고 → 승인 큐에 올리고 → 일일 리포트를 남깁니다. 게시·병합·돈은 승인 큐에서 멈춥니다.",
+  "description": "끊긴 실행을 정리하고 → 카톡봇 할 일을 주고받고 → 원싸이클 7단계를 다시 판정하고 → 내역서-수금을 대사해 협력사 정산서 초안을 만들고 → 내역서·미수금을 보고 → 보증·AS를 다시 계산하고 → 오늘 할 일을 채운 뒤 → 클로드·코덱스1·코덱스2 릴레이로 일을 끝내고 → 결과를 검증하고 → 승인 큐에 올리고 → 알림을 모으고 → 일일 리포트를 남깁니다. 게시·병합·돈은 승인 큐에서 멈춥니다. 꺼 둔 모듈(프로필)의 단계는 안전하게 건너뜁니다.",
   "max_usage_pct": 70,
   "usage_budget_daily": 50,
   "steps": [
@@ -45,11 +45,19 @@
       "out": "data/billing.json"
     },
     {
+      "id": "warranty_scan",
+      "name": "AS·보증 만료·무상점검·후기 후보",
+      "type": "python",
+      "callable": "woocheol.warranty_tracker:scan_step",
+      "needs": ["billing"],
+      "out": "data/warranty.json"
+    },
+    {
       "id": "seed",
       "name": "오늘 할 일 채우기",
       "type": "python",
       "callable": "woocheol.work_queue:seed_step",
-      "needs": ["billing"]
+      "needs": ["warranty_scan"]
     },
     {
       "id": "relay",
@@ -79,11 +87,18 @@
       "expire_hours": 72
     },
     {
+      "id": "alerts_collect",
+      "name": "알림 허브 (미수금·CI·릴레이·보증·승인 대기)",
+      "type": "python",
+      "callable": "woocheol.notifier:collect_step",
+      "needs": ["approvals"]
+    },
+    {
       "id": "daily_digest",
       "name": "일일 리포트",
       "type": "python",
       "callable": "woocheol.daily_digest:digest_step",
-      "needs": ["approvals"],
+      "needs": ["alerts_collect"],
       "lookback_h": 24
     },
     {

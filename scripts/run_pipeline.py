@@ -24,7 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from woocheol import db, pipeline  # noqa: E402
+from woocheol import db, pipeline, profile_manager  # noqa: E402
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -73,12 +73,16 @@ def _parser() -> argparse.ArgumentParser:
     _common_db(run)
     run.add_argument("--cwd", help="단계를 실행할 작업 폴더 (기본: 파이프라인 파일 위치 기준)")
     run.add_argument("--dry-run", action="store_true", help="실행 순서만 확인하고 끝냅니다")
+    run.add_argument("--profile", help="이번 실행에 쓸 모듈 프로필 (minimal·field_ops·marketing·full)")
+    run.add_argument("--no-profile", action="store_true", help="프로필을 무시하고 모든 단계를 실행")
     run.add_argument("--json", action="store_true", help="결과 요약을 JSON 으로 출력")
 
     resume = sub.add_parser("resume", help="끊긴 실행을 완료된 단계는 건너뛰고 이어서 실행")
     resume.add_argument("run_id", type=int)
     _common_db(resume)
     resume.add_argument("--force", action="store_true", help="파이프라인 정의가 바뀌었어도 이어서 실행")
+    resume.add_argument("--profile", help="이번 실행에 쓸 모듈 프로필")
+    resume.add_argument("--no-profile", action="store_true", help="프로필을 무시하고 모든 단계를 실행")
     resume.add_argument("--json", action="store_true")
 
     usage = sub.add_parser("usage", help="오늘 모델 호출 사용량과 상한 확인")
@@ -132,6 +136,28 @@ def cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _profile_skip(args: argparse.Namespace, file: str) -> dict[str, str]:
+    """프로필에서 꺼진 단계 → {단계: 이유}. ``--no-profile`` 이면 아무것도 끄지 않습니다."""
+    if getattr(args, "no_profile", False):
+        return {}
+    info = profile_manager.resolve(profile=getattr(args, "profile", None))
+    definition = pipeline.load_pipeline(file)
+    reasons = {
+        feature["key"]: f"모듈 프로필 '{info['profile']}' 에서 '{feature['label']}' 기능이 꺼짐"
+        for feature in info.get("features") or []
+        if not feature.get("enabled")
+    }
+    steps = {step.id for step in definition.steps}
+    skip: dict[str, str] = {}
+    for feature in info.get("features") or []:
+        if feature.get("enabled"):
+            continue
+        for step in feature.get("steps") or []:
+            if step in steps:
+                skip[step] = reasons.get(feature["key"], "모듈 프로필에서 꺼진 단계")
+    return skip
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     summary = pipeline.run_pipeline(
         args.file,
@@ -139,6 +165,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         workdir=args.cwd,
         dry_run=args.dry_run,
         log=None if not args.json else (lambda message: print(message, file=sys.stderr, flush=True)),
+        disabled_steps=_profile_skip(args, args.file),
     )
     if args.json:
         print(json.dumps(_json_summary(summary), ensure_ascii=False, indent=2))
@@ -165,6 +192,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
         resume=args.run_id,
         force=args.force,
         log=None if not args.json else (lambda message: print(message, file=sys.stderr, flush=True)),
+        disabled_steps=_profile_skip(args, path),
     )
     if args.json:
         print(json.dumps(_json_summary(summary), ensure_ascii=False, indent=2))

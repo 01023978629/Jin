@@ -35,7 +35,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from woocheol import db
 
@@ -210,7 +210,18 @@ def list_pipelines(directory: str | os.PathLike[str] | None = None) -> list[dict
     return items
 
 
-def describe(pipeline: Pipeline) -> dict[str, Any]:
+def _skip_map(value: Iterable[str] | Mapping[str, str] | None) -> dict[str, str]:
+    """꺼진 단계 목록 → {단계 id: 이유}."""
+    if value is None:
+        return {}
+    if isinstance(value, Mapping):
+        return {str(key): str(reason or "") for key, reason in value.items()}
+    reason = "모듈 프로필에서 꺼진 단계 — 건너뜀"
+    return {str(item): reason for item in value}
+
+
+def describe(pipeline: Pipeline, *, disabled_steps: Iterable[str] | Mapping[str, str] | None = None) -> dict[str, Any]:
+    skip_map = _skip_map(disabled_steps)
     return {
         "name": pipeline.name,
         "title": pipeline.title,
@@ -229,9 +240,12 @@ def describe(pipeline: Pipeline) -> dict[str, Any]:
                 "provider": step.provider,
                 "fallback": step.fallback,
                 "retries": step.retries,
+                "disabled": step.id in skip_map,
+                "disabled_reason": skip_map.get(step.id, ""),
             }
             for step in topo_order(pipeline.steps)
         ],
+        "disabled_steps": sorted(skip_map),
     }
 
 
@@ -396,9 +410,15 @@ def run_pipeline(
     force: bool = False,
     dry_run: bool = False,
     log: Callable[[str], None] | None = None,
+    disabled_steps: Iterable[str] | Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """파이프라인을 실행(또는 재개)하고 결과 요약을 돌려줍니다."""
+    """파이프라인을 실행(또는 재개)하고 결과 요약을 돌려줍니다.
+
+    ``disabled_steps`` 는 꺼진 모듈(프로필)에 속한 단계입니다. 그 단계는 실행하지 않고
+    ``skipped`` 로 남기되, 뒤 단계가 막히지 않도록 완료로도 쳐 줍니다.
+    """
     say = log or (lambda message: print(message, flush=True))
+    skip_map = _skip_map(disabled_steps)
     target_db = Path(db_path).expanduser() if db_path else db.default_db_path()
 
     if dry_run:
@@ -408,8 +428,14 @@ def run_pipeline(
         for index, step in enumerate(topo_order(definition.steps), 1):
             needs = f" ← {', '.join(step.needs)}" if step.needs else ""
             model = f" [{step.provider or '-'}→{step.fallback}]" if step.type in MODEL_STEP_TYPES else ""
-            say(f"  {index}. {step.id} · {step.name} ({step.type}){model}{needs}")
-        return {"status": "dry-run", "pipeline": definition.name, "steps": describe(definition)["steps"]}
+            mark = " ⏭ 꺼짐" if step.id in skip_map else ""
+            say(f"  {index}. {step.id} · {step.name} ({step.type}){model}{needs}{mark}")
+        return {
+            "status": "dry-run",
+            "pipeline": definition.name,
+            "steps": describe(definition, disabled_steps=skip_map)["steps"],
+            "disabled_steps": sorted(skip_map),
+        }
 
     conn = db.connect(target_db)
     try:
@@ -452,6 +478,12 @@ def run_pipeline(
             if unmet:
                 _mark_skipped(conn, run_id, step, "선행 단계 미완료: " + ", ".join(unmet), idx=index)
                 say(f"↷ {label} — 선행 단계 미완료 ({', '.join(unmet)})")
+                continue
+            if step.id in skip_map:
+                reason = skip_map[step.id] or "모듈 프로필에서 꺼진 단계 — 건너뜀"
+                _mark_skipped(conn, run_id, step, reason, idx=index)
+                done.add(step.id)
+                say(f"⏭ {label} — {reason}")
                 continue
 
             if step.type in MODEL_STEP_TYPES:
