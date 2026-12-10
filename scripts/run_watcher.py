@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         "dry_run": bool(args.dry_run),
     }
     try:
-        if args.once or args.cycles:
+        if args.once:
             conn = db.connect(args.db)
             try:
                 summary = watcher.run_once(conn, **options)
@@ -65,10 +65,19 @@ def main(argv: list[str] | None = None) -> int:
                 conn.close()
         else:
             config, _ = watcher.load_config(args.config, args.root)
-            interval = int(args.interval or config.get("interval_sec") or watcher.DEFAULT_INTERVAL_S)
-            summary = watcher.watch_forever(interval=interval, max_cycles=None, **options)
+            interval = (
+                int(args.interval)
+                if args.interval is not None
+                else int(config.get("interval_sec") or watcher.DEFAULT_INTERVAL_S)
+            )
+            interval = max(1, interval)
+            loop = watcher.watch_forever(interval=interval, max_cycles=args.cycles, **options)
+            summary = loop.get("last") or loop
     except ValueError as exc:
         print(f"run_watcher: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"run_watcher: DB 를 열지 못했습니다 — {exc}", file=sys.stderr)
         return 2
 
     if args.json:
