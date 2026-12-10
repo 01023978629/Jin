@@ -7,6 +7,7 @@
 검증 순서::
 
     원싸이클 → 내역서-수금 대사 → AS·보증 → 사례 패키지 → 승인 → 게시 패키지
+      → 견적·마진 → 체크리스트·안내문 → 검색·월간 리포트
       → 알림 허브 → 일일 리포트 → 대시보드 API
 
     python scripts/smoke_e2e.py
@@ -25,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Sequence
@@ -36,13 +38,18 @@ if str(REPO_ROOT) not in sys.path:
 from woocheol import (  # noqa: E402
     approval_queue,
     auto_publisher,
+    customer_templates,
     daily_digest,
     db,
+    global_search,
     invoice_reconciler,
+    monthly_report,
     notifier,
     one_cycle,
     package_builder,
     publish_queue,
+    quote_engine,
+    site_checklist,
     warranty_tracker,
 )
 
@@ -245,6 +252,55 @@ def run_smoke(*, keep: bool = False, verbose: bool = True) -> dict[str, Any]:
                 raise SmokeError("게시 패키지: 승인된 게시 건이 빠졌습니다")
             say(f"  · 준비 {prepared['prepared']}건 · 승인 없음 {len(prepared['blocked'])}건")
 
+            def quotes() -> dict[str, Any]:
+                calc = quote_engine.calc(
+                    [{"trade": "욕실 방수", "qty": 12}, {"trade": "배관", "qty": 8}],
+                    config=quote_engine.load_config(base)[0],
+                )
+                margin = quote_engine.margin_report(conn, root=base, reconcile=reconcile,
+                                                    config=quote_engine.load_config(base)[0])
+                quote_engine.save({"calc": calc, "margin": margin}, base / "data" / "quotes.json")
+                return {"calc": calc, "margin": margin}
+
+            quote_data = _timed(steps, "견적·마진", quotes)
+            if quote_data["calc"]["totals"]["recommended"] <= 0:
+                raise SmokeError("견적: 권장 견적이 0원입니다")
+            if not quote_data["margin"]["sites"]:
+                raise SmokeError("마진: 현장별 분석이 비었습니다")
+
+            def checklists_templates() -> dict[str, Any]:
+                site_checklist.update(
+                    SITE, "방수", kind="task", item_id="dry", done=True, root=base,
+                )
+                board = site_checklist.update(
+                    SITE, "방수", kind="shot", item_id="before_all", done=True,
+                    photos={"before": 2, "during": 1, "after": 0}, root=base,
+                )
+                template = customer_templates.render(
+                    "after_work", {"site": SITE, "work": "욕실 방수", "trades": ["방수", "배관"]},
+                    root=base,
+                )
+                if not template["body"] or not template["safe"]:
+                    raise SmokeError("안내문: 본문이 비었거나 가드에 걸렸습니다")
+                return {"board": board, "template": template}
+
+            check_data = _timed(steps, "체크리스트·안내문", checklists_templates)
+            if not any(issue["code"] == "photo_missing" for issue in check_data["board"]["warnings"]):
+                raise SmokeError("체크리스트: 사진 누락 경고가 없습니다")
+
+            def search_and_monthly() -> dict[str, Any]:
+                found = global_search.search(conn, SITE, root=base)
+                if found["total"] < 1:
+                    raise SmokeError("검색: 현장이 검색되지 않았습니다")
+                report = monthly_report.build(conn, month="2025-09", root=base)
+                saved = monthly_report.save(report, root=base)
+                if not Path(saved["md"]).is_file() or not Path(saved["html"]).is_file():
+                    raise SmokeError("월간 리포트: 파일이 만들어지지 않았습니다")
+                return {"search": found, "monthly": report, "saved": saved}
+
+            month_data = _timed(steps, "검색·월간 리포트", search_and_monthly)
+            say(f"  · 검색 {month_data['search']['total']}건 · 월간 {month_data['monthly']['month']}")
+
             _timed(steps, "알림 허브", lambda: notifier.collect_and_save(conn, root=base, notify=False))
 
             digest = _timed(steps, "일일 리포트", lambda: daily_digest.build(conn, work_root=base))
@@ -274,6 +330,14 @@ def run_smoke(*, keep: bool = False, verbose: bool = True) -> dict[str, Any]:
                     "alerts": _get(url + "/api/alerts"),
                     "profile": _get(url + "/api/profile"),
                     "prepare": _post(url + "/api/publish-queue/prepare-approved"),
+                    "quotes": _get(url + "/api/quotes"),
+                    "quote_calc": _post(url + "/api/quotes/calc", {"items": [{"trade": "방수", "qty": 4}]}),
+                    "checklists": _get(url + "/api/checklists?site=" + urllib.parse.quote(SITE) + "&trade=" + urllib.parse.quote("방수")),
+                    "search": _get(url + "/api/search?q=" + urllib.parse.quote(SITE)),
+                    "monthly": _get(url + "/api/monthly-report?month=2025-09"),
+                    "template": _post(url + "/api/templates/render",
+                                      {"kind": "booking_confirmed",
+                                       "values": {"site": SITE, "date": "2026-12-20", "time": "09:00"}}),
                 }
                 if not results["summary"].get("stats"):
                     raise SmokeError("대시보드 /api/summary 응답이 비었습니다")
@@ -283,6 +347,18 @@ def run_smoke(*, keep: bool = False, verbose: bool = True) -> dict[str, Any]:
                     raise SmokeError("대시보드 /api/alerts 에 알림 허브가 없습니다")
                 if not results["profile"].get("features"):
                     raise SmokeError("대시보드 /api/profile 에 기능 목록이 없습니다")
+                if results["quotes"].get("prices") is None:
+                    raise SmokeError("대시보드 /api/quotes 에 단가표가 없습니다")
+                if (results["quote_calc"].get("totals") or {}).get("recommended", 0) <= 0:
+                    raise SmokeError("대시보드 /api/quotes/calc 결과가 비었습니다")
+                if not results["checklists"].get("tasks"):
+                    raise SmokeError("대시보드 /api/checklists 에 항목이 없습니다")
+                if results["search"].get("total", 0) < 1:
+                    raise SmokeError("대시보드 /api/search 결과가 비었습니다")
+                if not results["monthly"].get("month"):
+                    raise SmokeError("대시보드 /api/monthly-report 응답이 비었습니다")
+                if not results["template"].get("body"):
+                    raise SmokeError("대시보드 /api/templates/render 본문이 비었습니다")
                 return results
 
             apis = _timed(steps, "대시보드 API", api_checks)

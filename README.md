@@ -46,6 +46,13 @@ Claude Code와 Codex가 서로의 계획·코드를 검토하는 흐름(Claudex 
 | 모듈 프로필 | `python scripts/run_pipeline.py run pipelines/24h-autonomous-cycle.json --profile minimal` | 꺼진 단계는 `skipped`, 대시보드 탭 숨김 |
 | PC 세팅 마법사 | `python scripts/setup_wizard.py` | `config/*.local.json` 초안 (기존 파일은 `--force` 없이는 안 건드림) |
 | E2E 스모크 | `python scripts/smoke_e2e.py` | 임시 폴더에서 원싸이클→대사→보증→패키지→승인→리포트→API 한 번에 |
+| 공정 단가·견적 | 대시보드 [경영·검색] → **계산** 또는 `POST /api/quotes/calc` | 자재·인건·권장 견적·마진 (`config/unit_prices.json`) |
+| 현장 마진 | `GET /api/quotes` | 실수입 대비 예상 마진율 (단가표/비율 추정 구분) |
+| 현장 체크리스트 | `GET/POST /api/checklists` | 공정별 필수 작업·전/중/후 사진 컷 누락 경고 |
+| 고객 안내문 | `POST /api/templates/render` | 예약·시공 전·완료/보증·정산·후기 초안 (자동 발송 없음) |
+| 통합 검색 | `GET /api/search?q=…` | 현장·사례·수금·보증·일감·게시·알림 한 번에 |
+| 월간 경영 리포트 | `POST /api/monthly-report/generate` | `data/monthly_report_YYYY-MM.md` · `.html` |
+| DB 안전 복구 | `python scripts/restore_db.py restore latest --yes` | 복구 전 현재 DB 자동 스냅샷 + 무결성 확인 |
 
 ### 5차 — 진단 · 정산 대사 · 일일 리포트
 
@@ -68,6 +75,20 @@ Claude Code와 Codex가 서로의 계획·코드를 검토하는 흐름(Claudex 
 | `woocheol/notifier.py` · `config/alerts.local.json`(선택) | 미수금 연체 · PR/CI 실패 · 릴레이 연속 실패/양쪽 한도 쿨다운 · 보증 임박 · 승인 대기 초과를 한 파일로. 같은 알림은 키로 묶어 쿨다운, 읽음/확인 지원. 웹훅 URL 은 `.local.json` 에서만 | `data/alerts.json` · `data/alerts.log` |
 
 승인되지 않은 게시 건은 **파일조차 만들지 않습니다**(대기·거절·만료 모두). 실제 채널 발행은 사람이 합니다.
+
+### 8·9·10차 — 견적·체크리스트·검색·월간 리포트
+
+| 모듈 · 파일 | 역할 | 남는 곳 |
+|---|---|---|
+| `woocheol/quote_engine.py` · `config/unit_prices.json` | 공정별 자재·인건 단가(방수·배관·미장·단열·수전 등)로 빠른 견적. 내역서 품목과 실수입을 붙여 현장별 예상 마진율 (단가표/비율 추정 구분) | `data/quotes.json` · [경영·검색] 탭 |
+| `woocheol/customer_templates.py` | 예약 확정·시공 전 안내(단수·소음·주차)·완료/보증·정산·후기 문구 초안. 개인정보·동호수 가드, `allow_contact` 로 본인 연락처만 경고로 낮춤. **자동 발송 없음** · 승인 큐(`other`) 후보만 | `data/` (파일 안 씀) · 승인 큐 |
+| `woocheol/site_checklist.py` | 공정별 필수 작업과 사진 컷(전/중/후). 사진 장수를 받아 누락 컷 경고 | `data/checklists.json` |
+| `woocheol/global_search.py` | 현장·사례·원싸이클·내역서·보증·일감·승인·게시·알림 통합 검색 (LIKE escape) | 응답만 |
+| `woocheol/monthly_report.py` | 월 매출·수금·미수금·공정 분포·마진·홍보·릴레이·승인·보증·알림 8절 리포트 | `data/monthly_report_YYYY-MM.md` · `.html` · `.json` |
+| `scripts/restore_db.py` | 백업 사전 점검(무결성·Jin 표) → 현재 DB 스냅샷 → 복구 → 재확인. `--yes` 없이는 안 함 | `data/backups/` |
+
+월간 리포트의 마진은 내역서 품목이 있으면 단가표로, 없으면 `fallback_cost_ratio_pct`(기본 65%)로 **추정**합니다.
+추정은 리포트에 `비율 추정`으로 표시됩니다.
 
 ### 7차 — 모듈 경량화 프로필 · PC 세팅 마법사 · 최종 통합 관제
 
@@ -115,11 +136,17 @@ woocheol/
 │  ├─ auto_publisher.py  # 승인된 게시만 채널 패키지 (ready→dispatched→posted)
 │  ├─ notifier.py        # 알림 허브 (미수금·CI·릴레이·보증·승인 대기, 중복 억제)
 │  ├─ profile_manager.py # 모듈 프로필·기능 토글·탭/단계 숨김
+│  ├─ quote_engine.py    # 공정 단가·빠른 견적·현장 마진
+│  ├─ customer_templates.py # 예약·시공 전·완료/보증·정산·후기 안내문 (발송 없음)
+│  ├─ site_checklist.py  # 공정별 필수 작업·사진 컷 체크리스트
+│  ├─ global_search.py   # 현장·사례·수금·보증·일감·게시·알림 통합 검색
+│  ├─ monthly_report.py  # 월간 경영 리포트 (MD·HTML·JSON)
 │  └─ settings.py        # config/*.json 읽기·쓰기 (예산·가드·감시·저장소)
 ├─ config/
 │  ├─ budget.json        # 하루 사용량 예산 · 상한(70%)
 │  ├─ profiles.json      # 모듈 프로필 프리셋 (minimal·field_ops·marketing·full)
 │  ├─ warranty.json      # 공정별 보증 개월 수 · 알림 창
+│  ├─ unit_prices.json   # 공정별 자재비·인건비·기본 마진
 │  ├─ guard_rules.json   # 금지 문구 · 개인정보 차단 규칙
 │  ├─ watch_dirs.json    # 감시 폴더와 할 일
 │  └─ repos.json         # 감시할 GitHub 저장소
@@ -154,6 +181,7 @@ woocheol/
 │  ├─ doctor.py          # 환경 진단 CLI (--json · --fix-hints)
 │  ├─ setup_wizard.py    # PC 세팅 마법사 (config/*.local.json 초안)
 │  ├─ smoke_e2e.py       # 원클릭 E2E 스모크 (임시 폴더, 모델 호출 없음)
+│  ├─ restore_db.py      # DB 안전 복구 (스냅샷 먼저 · --yes 확인)
 │  ├─ start_all.ps1 / stop_all.ps1   # Windows 백그라운드 · 작업 스케줄러
 │  ├─ install_skills.ps1 / register_task.ps1 / run_loop.cmd
 │  └─ verify_vendor.py
@@ -269,6 +297,7 @@ python .\scripts\run_dashboard.py --port 8788 --open
 | AS·보증 | 보증 카드(현장·만료 임박·보증 끝남·무상점검·후기 후보), 현장별 보증 표, **보증 다시 계산** |
 | 승인 큐 | 게시 큐 아래 **승인분 준비** — approved 만 만물웹 번들·채널 글 패키지로 (나머지는 만들지 않음) |
 | 모듈 설정 | [설정·백업] 안에서 프로필 전환·기능별 사용 토글. 꺼진 탭은 자동으로 숨겨짐 |
+| 경영·검색 | 통합 검색 · 빠른 견적 · 현장별 마진 · 공정별 체크리스트(사진 컷 경고) · 고객 안내문 초안(복사/승인 후보) · 월간 리포트(보기/파일 저장) |
 
 - 5초 자동 새로고침, 다크/라이트 테마, 보고서 내보내기
 - 자세한 API: [docs/대시보드.md](docs/대시보드.md)

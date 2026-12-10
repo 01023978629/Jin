@@ -212,6 +212,7 @@
     <button data-tab="watch">GitHub·워처</button>
     <button data-tab="relay">24시간 릴레이</button>
     <button data-tab="cycle">원싸이클</button>
+    <button data-tab="business">경영·검색</button>
     <button data-tab="approval">승인 큐</button>
     <button data-tab="publish">게시·개발</button>
     <button data-tab="report">정산·리포트</button>
@@ -515,6 +516,99 @@
           <tbody id="cycle-matrix"><tr><td colspan="8" class="empty">불러오는 중…</td></tr></tbody>
         </table>
       </div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-business">
+    <div class="panel">
+      <h2>통합 검색 — 현장·사례·수금·보증·일감</h2>
+      <div class="controls">
+        <input id="search-q" type="text" placeholder="현장 이름·금액·보증·사례…" style="min-width:260px" />
+        <button class="primary" id="search-run">검색</button>
+        <span class="status" id="search-status"></span>
+      </div>
+      <div id="search-results"><p class="empty">두 글자 이상 입력하세요.</p></div>
+    </div>
+    <div class="split">
+      <div class="panel">
+        <h2>빠른 견적</h2>
+        <p class="muted">한 줄에 공정과 수량을 적습니다 (예: <code>욕실 방수 12</code>). 단가는 <code>config/unit_prices.json</code>.</p>
+        <textarea id="quote-items" rows="5" style="width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--ink)">욕실 방수 12
+배관 8
+수전 2</textarea>
+        <div class="controls" style="margin-top:8px">
+          <label>마진% <input id="quote-margin" type="number" min="0" max="500" value="30" style="width:80px" /></label>
+          <label class="pick"><input id="quote-vat" type="checkbox" checked /> 부가세</label>
+          <button class="primary" id="quote-run">계산</button>
+          <span class="status" id="quote-status"></span>
+        </div>
+        <div class="cards" id="quote-cards" style="margin-top:12px"></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>공정</th><th>수량</th><th>자재</th><th>인건</th><th>원가</th><th>권장</th></tr></thead>
+            <tbody id="quote-lines"><tr><td colspan="6" class="empty">계산하면 품목별로 보입니다.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>현장별 예상 마진</h2>
+        <div class="controls">
+          <label>달 <input id="margin-month" type="text" placeholder="2026-11" style="width:110px" /></label>
+          <label>내역서 폴더 <input id="margin-folder" type="text" placeholder="작업내역서" style="min-width:150px" /></label>
+          <button id="margin-run">불러오기</button>
+          <span class="status" id="margin-status"></span>
+        </div>
+        <div class="cards" id="margin-cards" style="margin-top:12px"></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>현장</th><th>매출</th><th>원가</th><th>마진</th><th>마진율</th><th>근거</th></tr></thead>
+            <tbody id="margin-rows"><tr><td colspan="6" class="empty">불러오는 중…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="split">
+      <div class="panel">
+        <h2>현장 체크리스트 — 필수 작업·사진 컷</h2>
+        <div class="controls">
+          <input id="check-site" type="text" placeholder="예시현장A" style="min-width:130px" />
+          <select id="check-trade"><option value="방수">방수</option><option value="배관">배관</option><option value="미장">미장</option><option value="도배">도배</option><option value="장판">장판</option><option value="타일">타일</option><option value="단열">단열</option><option value="수전">수전</option></select>
+          <button id="check-load">불러오기</button>
+          <span class="status" id="check-status"></span>
+        </div>
+        <div id="check-body"><p class="empty">현장 이름을 넣고 불러오세요.</p></div>
+      </div>
+      <div class="panel">
+        <h2>고객 안내문 초안</h2>
+        <p class="muted">자동 발송하지 않습니다. 복사해서 직접 보내거나 승인 큐에 후보로만 올립니다.</p>
+        <div class="controls">
+          <select id="tpl-kind"><option value="booking_confirmed">예약 확정</option><option value="before_work">시공 전 안내</option><option value="after_work">시공 완료·보증</option><option value="warranty">보증 안내</option><option value="payment_request">정산·입금 요청</option><option value="review_request">후기 요청</option></select>
+        </div>
+        <div class="form" style="margin-top:8px">
+          <label>현장 <input id="tpl-site" /></label>
+          <label>날짜 <input id="tpl-date" type="date" /></label>
+          <label>시간 <input id="tpl-time" type="time" /></label>
+          <label>금액 <input id="tpl-amount" placeholder="예: 350000" /></label>
+          <div class="wide"><label class="pick"><input id="tpl-approval" type="checkbox" /> 승인 큐에 후보로 올리기</label></div>
+          <div class="wide controls">
+            <button class="primary" id="tpl-run">문구 만들기</button>
+            <button id="tpl-copy">복사</button>
+            <span class="status" id="tpl-status"></span>
+          </div>
+        </div>
+        <div id="tpl-result"><p class="empty">아직 만들지 않았습니다.</p></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>월간 경영 리포트</h2>
+      <div class="controls">
+        <label>달 <input id="monthly-month" type="text" placeholder="2026-11" style="width:110px" /></label>
+        <button id="monthly-load">보기</button>
+        <button class="primary" id="monthly-generate">파일로 저장</button>
+        <span class="status" id="monthly-status"></span>
+      </div>
+      <div class="cards" id="monthly-cards" style="margin-top:12px"></div>
+      <pre class="log" id="monthly-body">리포트를 불러오는 중…</pre>
     </div>
   </section>
 
@@ -1616,6 +1710,211 @@
     finally { button.disabled = false; }
   }
 
+  // ------------------------------------------------------------ 8·9·10차: 견적·검색·체크리스트·월간
+
+  let lastTemplateBody = "";
+
+  function parseQuoteItems(text) {
+    const items = [];
+    String(text || "").split("\n").forEach((line) => {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 2) return;
+      const qty = Number(parts[parts.length - 1]);
+      if (!isFinite(qty) || qty <= 0) return;
+      items.push({ trade: parts.slice(0, -1).join(" "), qty: qty });
+    });
+    return items;
+  }
+
+  function won(value) {
+    const number = Number(value || 0);
+    return number.toLocaleString("ko-KR") + "원";
+  }
+
+  async function runQuote() {
+    const items = parseQuoteItems($("#quote-items").value);
+    if (!items.length) { say("#quote-status", "공정과 수량을 한 줄에 적어 주세요 (예: 욕실 방수 12)", true); return; }
+    try {
+      const data = await post("/api/quotes/calc", {
+        items: items,
+        margin_pct: Number($("#quote-margin").value || 30),
+        vat: $("#quote-vat").checked
+      });
+      const totals = data.totals || {};
+      $("#quote-cards").innerHTML = [
+        ["원가", won(totals.cost)],
+        ["권장 견적", won(totals.recommended)],
+        ["마진", won(totals.margin) + " (" + totals.margin_pct + "%)"],
+        ["부가세 포함", won(totals.total_with_vat)]
+      ].map((item) => '<div class="card"><div class="label">' + esc(item[0]) + '</div><div class="value" style="font-size:19px">' + esc(item[1]) + "</div></div>").join("");
+      $("#quote-lines").innerHTML = (data.lines || []).map((line) =>
+        "<tr><td>" + esc(line.label) + (line.known ? "" : ' <span class="pill warn">단가 없음</span>') + "</td><td>"
+        + esc(String(line.qty)) + " " + esc(line.unit) + "</td><td>" + won(line.material) + "</td><td>" + won(line.labor)
+        + "</td><td>" + won(line.cost) + "</td><td>" + won(line.recommended) + "</td></tr>").join("");
+      say("#quote-status", (data.unknown_trades || []).length ? "단가표에 없는 공정: " + data.unknown_trades.join(", ") : "계산했습니다");
+    } catch (error) { say("#quote-status", error.message, true); }
+  }
+
+  async function loadMargin() {
+    const month = $("#margin-month").value.trim();
+    const folder = $("#margin-folder").value.trim();
+    const query = "/api/quotes?" + (month ? "month=" + encodeURIComponent(month) + "&" : "")
+      + (folder ? "folder=" + encodeURIComponent(folder) : "");
+    try {
+      const data = await api(query);
+      const totals = data.totals || {};
+      $("#margin-cards").innerHTML = [
+        ["매출", won(totals.revenue)],
+        ["원가", won(totals.cost)],
+        ["마진", won(totals.margin) + " (" + totals.margin_pct + "%)"],
+        ["미수금", won(totals.receivable)]
+      ].map((item) => '<div class="card"><div class="label">' + esc(item[0]) + '</div><div class="value" style="font-size:19px">' + esc(item[1]) + "</div></div>").join("");
+      const rows = data.sites || [];
+      $("#margin-rows").innerHTML = rows.length ? rows.map((row) =>
+        "<tr><td>" + esc(row.site) + "</td><td>" + won(row.revenue) + "</td><td>" + won(row.cost)
+        + "</td><td>" + won(row.margin) + "</td><td>" + esc(String(row.margin_pct)) + "%</td><td>"
+        + (row.cost_source === "unit_prices" ? "단가표" : '<span class="pill warn">비율 추정</span>') + "</td></tr>").join("")
+        : '<tr><td colspan="6" class="empty">대사 결과가 없습니다. [정산·리포트]에서 먼저 대사하세요.</td></tr>';
+      say("#margin-status", "현장 " + (totals.revenue !== undefined ? rows.length : 0) + "곳 · " + (data.counts || {}).ratio + "곳은 비율 추정");
+    } catch (error) { say("#margin-status", error.message, true); }
+  }
+
+  async function runSearch() {
+    const q = $("#search-q").value.trim();
+    if (q.length < 2) { say("#search-status", "두 글자 이상 입력하세요", true); return; }
+    try {
+      const data = await api("/api/search?q=" + encodeURIComponent(q) + "&limit=10");
+      const groups = data.groups || [];
+      $("#search-results").innerHTML = groups.length ? groups.map((group) =>
+        '<div style="margin-top:10px"><h3>' + esc(group.label) + " (" + group.count + ')</h3><ul class="alerts">'
+        + group.items.map((item) =>
+          '<li><div><b>' + esc(item.title) + '</b><div class="muted">' + esc(item.snippet || "")
+          + (item.meta ? " · " + esc(JSON.stringify(item.meta).slice(0, 120)) : "") + "</div></div></li>").join("")
+        + "</ul></div>").join("") : '<p class="empty">찾은 것이 없습니다.</p>';
+      say("#search-status", "모두 " + data.total + "건");
+    } catch (error) { say("#search-status", error.message, true); }
+  }
+
+  function renderChecklist(board) {
+    const tasks = board.tasks || [];
+    const shots = board.shots || [];
+    const progress = board.progress || {};
+    const photos = board.photos || {};
+    const stageNames = { before: "전", during: "중", after: "후" };
+    const taskHtml = tasks.map((task) =>
+      '<li><label class="pick"><input type="checkbox" data-check-kind="task" data-check-id="' + esc(task.id) + '"'
+      + (task.done ? " checked" : "") + " /> " + esc(task.label) + "</label></li>").join("");
+    const shotHtml = ["before", "during", "after"].map((stage) => {
+      const rows = shots.filter((shot) => shot.stage === stage);
+      if (!rows.length) return "";
+      return "<h3>" + stageNames[stage] + " 사진 — " + rows.length + "컷</h3><ul class=\"alerts\">"
+        + rows.map((shot) =>
+          '<li><label class="pick"><input type="checkbox" data-check-kind="shot" data-check-id="' + esc(shot.id) + '"'
+          + (shot.done ? " checked" : "") + " /> " + esc(shot.label) + "</label></li>").join("") + "</ul>";
+    }).join("");
+    $("#check-body").innerHTML =
+      '<p class="muted">' + esc(board.site) + " · " + esc(board.trade) + " · 작업 " + (progress.tasks_done || 0) + "/" + (progress.tasks_total || 0)
+      + " · 사진 " + (progress.shots_done || 0) + "/" + (progress.shots_total || 0) + "</p>"
+      + '<h3>필수 작업</h3><ul class="alerts">' + (taskHtml || '<li class="empty">항목이 없습니다.</li>') + "</ul>"
+      + shotHtml
+      + '<h3>사진 장수</h3><div class="controls">'
+      + ["before", "during", "after"].map((stage) =>
+          '<label>' + stageNames[stage] + ' <input type="number" min="0" max="99" value="' + Number(photos[stage] || 0)
+          + '" data-photo-stage="' + stage + '" style="width:70px" /></label>').join("")
+      + '<button class="small" id="check-photos-save">장수 저장</button></div>'
+      + '<ul class="alerts" style="margin-top:8px">' + ((board.warnings || []).length
+        ? board.warnings.map((warning) => '<li><div><span class="pill warn">' + esc(warning.severity) + "</span> " + esc(warning.message) + "</div></li>").join("")
+        : '<li class="empty">누락 없음</li>') + "</ul>";
+  }
+
+  async function loadChecklist() {
+    const site = $("#check-site").value.trim();
+    const trade = $("#check-trade").value;
+    if (!site) { say("#check-status", "현장 이름을 넣으세요", true); return; }
+    try {
+      const board = await api("/api/checklists?site=" + encodeURIComponent(site) + "&trade=" + encodeURIComponent(trade));
+      renderChecklist(board);
+      say("#check-status", "불러왔습니다 · 경고 " + (board.warnings || []).filter((item) => item.severity === "warn").length + "건");
+    } catch (error) { say("#check-status", error.message, true); }
+  }
+
+  async function saveChecklistItem(kind, id, done) {
+    const site = $("#check-site").value.trim();
+    const trade = $("#check-trade").value;
+    if (!site) return;
+    try {
+      const board = await post("/api/checklists", { site: site, trade: trade, kind: kind, item: id, done: done });
+      renderChecklist(board);
+    } catch (error) { say("#check-status", error.message, true); }
+  }
+
+  async function saveChecklistPhotos() {
+    const site = $("#check-site").value.trim();
+    const trade = $("#check-trade").value;
+    if (!site) return;
+    const photos = {};
+    document.querySelectorAll("#check-body input[data-photo-stage]").forEach((input) => {
+      photos[input.dataset.photoStage] = Number(input.value || 0);
+    });
+    try {
+      const board = await post("/api/checklists", { site: site, trade: trade, photos: photos });
+      renderChecklist(board);
+      say("#check-status", "사진 장수를 저장했습니다");
+    } catch (error) { say("#check-status", error.message, true); }
+  }
+
+  async function renderTemplate() {
+    const values = {
+      site: $("#tpl-site").value.trim(),
+      date: $("#tpl-date").value,
+      time: $("#tpl-time").value,
+      amount: $("#tpl-amount").value.trim()
+    };
+    try {
+      const data = await post("/api/templates/render", {
+        kind: $("#tpl-kind").value,
+        values: values,
+        site: values.site,
+        approval: $("#tpl-approval").checked
+      });
+      lastTemplateBody = data.body || "";
+      const issues = (data.issues || []).map((issue) => "<li class=\"muted\">" + esc(issue.label || issue.code) + ": " + esc(issue.match || issue.hint || "") + "</li>").join("");
+      $("#tpl-result").innerHTML = "<h3>" + esc(data.title || "") + "</h3>" + (data.safe ? "" : '<p class="pill warn">가드 확인 필요</p>')
+        + '<pre class="log" id="tpl-body">' + esc(lastTemplateBody) + "</pre>"
+        + (issues ? '<ul class="alerts">' + issues + "</ul>" : "")
+        + (data.approval_item ? '<p class="muted">승인 큐 #' + esc(data.approval_item.id) + " 후보로 올렸습니다 (발송은 하지 않음)</p>" : "");
+      say("#tpl-status", data.safe ? "초안을 만들었습니다 — 복사해서 보내세요" : "가드에 걸린 항목을 확인하세요");
+    } catch (error) { say("#tpl-status", error.message, true); }
+  }
+
+  async function copyTemplate() {
+    if (!lastTemplateBody) { say("#tpl-status", "먼저 문구를 만드세요", true); return; }
+    try {
+      await navigator.clipboard.writeText(lastTemplateBody);
+      say("#tpl-status", "복사했습니다");
+    } catch (error) { say("#tpl-status", "복사하지 못했습니다 — 본문을 직접 선택하세요", true); }
+  }
+
+  async function loadMonthly(generate) {
+    const month = $("#monthly-month").value.trim();
+    try {
+      const data = generate
+        ? await post("/api/monthly-report/generate", { month: month })
+        : await api("/api/monthly-report" + (month ? "?month=" + encodeURIComponent(month) : ""));
+      const counts = data.counts || {};
+      const money = data.money || {};
+      $("#monthly-cards").innerHTML = [
+        ["매출", won(money.billed)],
+        ["입금", won(money.paid)],
+        ["미수금", won(money.receivable)],
+        ["마진율", (data.margin || {}).margin_pct + "%"],
+        ["홍보", (counts.publish || 0) + "건"]
+      ].map((item) => '<div class="card"><div class="label">' + esc(item[0]) + '</div><div class="value" style="font-size:19px">' + esc(item[1]) + "</div></div>").join("");
+      $("#monthly-body").textContent = data.markdown || data.headline || "리포트가 비었습니다.";
+      say("#monthly-status", (data.provisional ? "지금 계산한 초안" : "저장된 리포트") + (generate ? " · 파일로 저장했습니다" : ""));
+    } catch (error) { say("#monthly-status", error.message, true); }
+  }
+
   // ------------------------------------------------------------ 이벤트
 
 
@@ -1634,6 +1933,7 @@
       if (button.dataset.tab === "publish") { await loadWebDev(); await loadPublish(); }
       if (button.dataset.tab === "report") { await loadReconcile(); await loadDigest(false); }
       if (button.dataset.tab === "warranty") { await loadWarranty(); }
+      if (button.dataset.tab === "business") { await loadMargin(); await loadMonthly(false); }
     } catch (error) { say("#status", error.message, true); }
   });
 
@@ -1848,6 +2148,23 @@
   $("#hub-ack-all").addEventListener("click", () => ackHub(null));
   $("#warranty-scan").addEventListener("click", scanWarranty);
   $("#prepare-approved").addEventListener("click", prepareApproved);
+  $("#search-run").addEventListener("click", runSearch);
+  $("#search-q").addEventListener("keydown", (event) => { if (event.key === "Enter") runSearch(); });
+  $("#quote-run").addEventListener("click", runQuote);
+  $("#margin-run").addEventListener("click", loadMargin);
+  $("#check-load").addEventListener("click", loadChecklist);
+  $("#check-body").addEventListener("change", (event) => {
+    const box = event.target.closest("input[data-check-kind]");
+    if (box) { saveChecklistItem(box.dataset.checkKind, box.dataset.checkId, box.checked); return; }
+    if (event.target.closest("input[data-photo-stage]")) { saveChecklistPhotos(); }
+  });
+  $("#check-body").addEventListener("click", (event) => {
+    if (event.target.closest("#check-photos-save")) saveChecklistPhotos();
+  });
+  $("#tpl-run").addEventListener("click", renderTemplate);
+  $("#tpl-copy").addEventListener("click", copyTemplate);
+  $("#monthly-load").addEventListener("click", () => loadMonthly(false));
+  $("#monthly-generate").addEventListener("click", () => loadMonthly(true));
   $("#profile-row").addEventListener("click", (event) => {
     const reset = event.target.closest("button[data-profile-reset]");
     if (reset) { saveProfile({ reset: true }); return; }

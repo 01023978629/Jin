@@ -70,6 +70,16 @@ API (모두 JSON):
 - ``POST /api/alerts/ack``         알림 허브 확인 {"keys": ["warranty:…"], "mode": "ack"}
 - ``GET/POST /api/profile``        모듈 프로필·기능 토글
 - ``POST /api/publish-queue/prepare-approved``  승인된 게시 건만 채널 패키지로 준비
+
+8·9·10차::
+
+- ``GET  /api/quotes``             단가표 + 현장별 예상 마진
+- ``POST /api/quotes/calc``        빠른 견적 {"items": [{"trade": "욕실 방수", "qty": 12}]}
+- ``GET/POST /api/checklists``     공정별 현장 체크리스트 (작업·사진 컷)
+- ``GET  /api/search?q=...``       통합 검색 (현장·사례·수금·보증·일감·게시·알림)
+- ``GET  /api/monthly-report``     월간 경영 리포트 (``?format=md`` 면 Markdown)
+- ``POST /api/monthly-report/generate``  리포트 파일 저장
+- ``POST /api/templates/render``   고객 안내문 초안 (자동 발송 없음)
 """
 
 from __future__ import annotations
@@ -95,11 +105,13 @@ from woocheol import (  # noqa: E402
     backup,
     billing_cycle,
     case_generator,
+    customer_templates,
     daily_digest,
     db,
     doctor,
     estimate_parser,
     github_sync,
+    global_search,
     invoice_reconciler,
     kakaobot_bridge,
     notifier,
@@ -107,14 +119,17 @@ from woocheol import (  # noqa: E402
     package_builder,
     photo_dedup,
     photo_sanitizer,
+    monthly_report,
     pipeline,
     profile_manager,
     publish_queue,
+    quote_engine,
     relay,
     relay_supervisor,
     report,
     settings,
     shorts_maker,
+    site_checklist,
     warranty_tracker,
     watcher,
     work_queue,
@@ -392,6 +407,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/digest":
             self._with_db(lambda conn: self._digest(conn, query))
             return
+        if path == "/api/quotes":
+            month = query.get("month") or None
+            folder = query.get("folder") or None
+            self._with_db(lambda conn: self._json(self._quotes(conn, month, folder)))
+            return
+        if path == "/api/checklists":
+            site = _text(query.get("site"))
+            trade = _text(query.get("trade"))
+            if site and trade:
+                self._json(site_checklist.get(site, trade, root=self.server.work_root))  # type: ignore[attr-defined]
+            else:
+                self._json(site_checklist.summary(self.server.work_root))  # type: ignore[attr-defined]
+            return
+        if path == "/api/search":
+            q = _text(query.get("q")) or ""
+            limit = _int(query.get("limit"), 20, minimum=1, maximum=100) or 20
+            self._with_db(lambda conn: self._json(
+                global_search.search(conn, q, root=self.server.work_root, limit=limit)  # type: ignore[attr-defined]
+            ))
+            return
+        if path == "/api/monthly-report":
+            month = _text(query.get("month"))
+            refresh = query.get("refresh") in ("1", "true", "yes")
+            self._with_db(lambda conn: self._monthly(conn, month, refresh, query.get("format")))
+            return
         self._error(404, "없는 주소입니다")
 
     def _route_post(self, path: str, payload: Mapping[str, Any]) -> None:
@@ -552,6 +592,70 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/kakaobot/sync":
             self._with_db(lambda conn: self._kakaobot_sync(conn, payload))
+            return
+        if path == "/api/quotes/calc":
+            items = payload.get("items") if isinstance(payload.get("items"), list) else []
+            try:
+                result = quote_engine.calc(
+                    items,
+                    margin_pct=payload.get("margin_pct"),
+                    vat=bool(payload.get("vat", True)),
+                    config=quote_engine.load_config(self.server.config_root)[0],  # type: ignore[attr-defined]
+                )
+            except quote_engine.QuoteError as exc:
+                raise DashboardError(str(exc)) from None
+            self._json(result)
+            return
+        if path == "/api/checklists":
+            site = _text(payload.get("site"))
+            trade = _text(payload.get("trade"))
+            if not site or not trade:
+                raise DashboardError("site 와 trade 가 필요합니다")
+            photos = payload.get("photos") if isinstance(payload.get("photos"), Mapping) else None
+            item_id = _text(payload.get("item")) or _text(payload.get("item_id")) or ""
+            try:
+                if not item_id and photos is not None:
+                    result = site_checklist.set_photos(
+                        site, trade, photos, root=self.server.work_root,  # type: ignore[attr-defined]
+                    )
+                else:
+                    result = site_checklist.update(
+                        site, trade,
+                        kind=_text(payload.get("kind")) or "task",
+                        item_id=item_id,
+                        done=bool(payload.get("done", True)),
+                        photos=photos,
+                        root=self.server.work_root,  # type: ignore[attr-defined]
+                    )
+            except site_checklist.ChecklistError as exc:
+                raise DashboardError(str(exc)) from None
+            self._json(result)
+            return
+        if path == "/api/monthly-report/generate":
+            self._with_db(lambda conn: self._monthly_generate(conn, payload))
+            return
+        if path == "/api/templates/render":
+            kind = _text(payload.get("kind")) or ""
+            values = payload.get("values") if isinstance(payload.get("values"), Mapping) else {}
+            try:
+                rendered = customer_templates.render(
+                    kind, values,
+                    root=self.server.config_root,  # type: ignore[attr-defined]
+                    allow_contact=bool(payload.get("allow_contact")),
+                )
+            except customer_templates.TemplateError as exc:
+                raise DashboardError(str(exc)) from None
+            if payload.get("approval") and rendered.get("safe"):
+                self._with_db(lambda conn: self._json({
+                    **rendered,
+                    "approval_item": customer_templates.to_approval(
+                        conn, rendered,
+                        channel=_text(payload.get("channel")) or "kakao",
+                        site=_text(payload.get("site")),
+                    ),
+                }))
+                return
+            self._json(rendered)
             return
         self._error(404, "없는 주소입니다")
 
@@ -988,6 +1092,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except OSError:
             path = None  # type: ignore[assignment]
         self._json({**report, "provisional": False, "report": _display_path(path, root) if path else None})
+
+    # ------------------------------------------------------------ 8·9·10차: 견적·검색·월간
+
+    def _quotes(self, conn, month: str | None, folder: str | None) -> dict[str, Any]:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        target = resolve_work_path(folder, root, label="내역서 폴더") if folder else None
+        report = quote_engine.summary(conn, root=root, month=month, folder=target)
+        report["folder"] = _display_path(target, root) if target else None
+        return report
+
+    def _monthly(self, conn, month: str | None, refresh: bool, fmt: str | None) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        report = monthly_report.summary(conn, month=month, root=root, refresh=refresh)
+        if fmt == "md":
+            self._bytes(str(report["markdown"]).encode("utf-8"), "text/markdown; charset=utf-8")
+            return
+        self._json(report)
+
+    def _monthly_generate(self, conn, payload: Mapping[str, Any]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        report = monthly_report.build(conn, month=_text(payload.get("month")), root=root)
+        try:
+            saved = monthly_report.save(report, root=root)
+        except OSError as exc:
+            raise DashboardError(f"리포트를 쓰지 못했습니다: {exc}") from None
+        self._json({**report, **saved, "ok": True, "markdown": report.get("headline", "")}, status=201)
 
     # ------------------------------------------------------------ 5차: 진단·정산 대사·리포트
 

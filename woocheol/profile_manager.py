@@ -102,6 +102,13 @@ FEATURES: tuple[dict[str, Any], ...] = (
         "description": "미수금·CI·릴레이·보증·승인 대기 알림",
     },
     {
+        "key": "business",
+        "label": "경영·검색",
+        "tabs": ["business"],
+        "steps": [],
+        "description": "공정 단가·빠른 견적·마진, 현장 체크리스트, 고객 안내문, 통합 검색, 월간 리포트",
+    },
+    {
         "key": "logs",
         "label": "파이프라인 로그",
         "tabs": ["logs"],
@@ -123,6 +130,7 @@ TAB_LABELS: dict[str, str] = {
     "publish": "게시·개발",
     "report": "정산·리포트",
     "warranty": "AS·보증",
+    "business": "경영·검색",
     "settings": "설정·백업",
 }
 
@@ -138,6 +146,7 @@ DEFAULT_PROFILES: dict[str, dict[str, bool]] = {
         "warranty": False,
         "marketing": False,
         "alerts": False,
+        "business": False,
         "logs": True,
     },
     "field_ops": {
@@ -150,6 +159,7 @@ DEFAULT_PROFILES: dict[str, dict[str, bool]] = {
         "warranty": True,
         "marketing": False,
         "alerts": True,
+        "business": True,
         "logs": True,
     },
     "marketing": {
@@ -162,6 +172,7 @@ DEFAULT_PROFILES: dict[str, dict[str, bool]] = {
         "warranty": False,
         "marketing": True,
         "alerts": True,
+        "business": True,
         "logs": True,
     },
     "full": {feature["key"]: True for feature in FEATURES},

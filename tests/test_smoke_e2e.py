@@ -37,8 +37,10 @@ class SmokeTests(unittest.TestCase):
                 for path in folder.rglob("*") if path.is_file() and path.suffix in (".json", ".md", ".csv", ".py", ".html")
             )
             self.assertIn("예시현장A", text)
-            self.assertNotIn("010-", text)
-            self.assertNotIn("@", text)
+            import re
+
+            self.assertIsNone(re.search(r"(?<!\d)01[016789][-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)", text))
+            self.assertIsNone(re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text))
         finally:
             if result.get("dir"):
                 import shutil
@@ -53,7 +55,7 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         payload = json.loads(result.stdout)
         self.assertTrue(payload["ok"])
-        self.assertEqual(len(payload["steps"]), 8)
+        self.assertEqual(len(payload["steps"]), 11)
 
 
 if __name__ == "__main__":
