@@ -1,0 +1,10 @@
+{
+  "block_phone": true,
+  "block_unit_number": true,
+  "warn_honorific": true,
+  "warn_long_number": true,
+  "forbidden_phrases": ["1인 직접 시공"],
+  "allowed_phrases": [],
+  "person_names": [],
+  "_note": "사례 초안 가드. 고객 이름처럼 공개하면 안 되는 값은 config/guard_rules.local.json 에 적으세요 (gitignore). forbidden_phrases 는 게시글에 쓰지 않기로 한 표현입니다."
+}

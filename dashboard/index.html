@@ -39,21 +39,30 @@
   }
   header {
     display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between;
-    padding: 22px 28px; border-bottom: 1px solid var(--line); background: var(--card);
+    padding: 22px 28px 0; border-bottom: 1px solid var(--line); background: var(--card);
   }
-  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 12px; padding-bottom: 14px; }
   .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(21, 128, 61, .12); }
   h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
   .sub { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
-  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; padding-bottom: 14px; }
   button, .button {
     font: inherit; padding: 8px 13px; border-radius: 9px; border: 1px solid var(--line);
     background: var(--card); color: var(--ink); cursor: pointer; text-decoration: none;
   }
   button:hover, .button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.small { padding: 5px 9px; font-size: 12.5px; }
   button:disabled { opacity: .45; cursor: default; }
+  nav.tabs { display: flex; gap: 4px; flex-wrap: wrap; width: 100%; }
+  nav.tabs button {
+    border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
+    padding: 10px 14px; color: var(--muted); font-weight: 600;
+  }
+  nav.tabs button.active { color: var(--ink); border-bottom-color: var(--accent); }
   main { max-width: 1240px; margin: 0 auto; padding: 24px; display: grid; gap: 18px; }
+  section.tab { display: none; gap: 18px; }
+  section.tab.active { display: grid; }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; }
   .card, .panel {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px;
@@ -65,8 +74,12 @@
   .card .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
   .panel { padding: 18px 20px; }
   .panel h2 { font-size: 15px; margin: 0 0 12px; }
+  .panel h3 { font-size: 13.5px; margin: 16px 0 8px; color: var(--muted); }
   .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  .controls select { font: inherit; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--ink); max-width: 420px; }
+  .controls select, .controls input[type=text], .controls input[type=number], .form input, .form select, .form textarea {
+    font: inherit; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--card); color: var(--ink); max-width: 100%;
+  }
   .controls .status { color: var(--muted); font-size: 13px; }
   .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; }
   @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
@@ -77,11 +90,11 @@
   tbody tr:hover { background: var(--chip); }
   tbody tr.selected { background: var(--chip); }
   .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--chip); font-size: 12px; }
-  .pill.completed { color: var(--ok); }
-  .pill.failed, .pill.abandoned { color: var(--bad); }
-  .pill.running { color: var(--accent); }
-  .pill.skipped { color: var(--muted); }
-  .pill.quota { color: var(--warn); }
+  .pill.completed, .pill.ok, .pill.active, .pill.ready, .pill.published { color: var(--ok); }
+  .pill.failed, .pill.abandoned, .pill.blocked { color: var(--bad); }
+  .pill.running, .pill.draft { color: var(--accent); }
+  .pill.skipped, .pill.paused, .pill.done { color: var(--muted); }
+  .pill.quota, .pill.warn, .pill.warning { color: var(--warn); }
   .steps { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 14px; }
   .step { border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-size: 13px; }
   .step .top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
@@ -97,6 +110,22 @@
   .bar.over span { background: var(--warn); }
   .empty { color: var(--muted); font-size: 13.5px; padding: 8px 0; }
   code { background: var(--chip); padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+  pre.log {
+    background: var(--chip); border-radius: 10px; padding: 12px; overflow: auto;
+    max-height: 340px; font-size: 12.5px; line-height: 1.45; margin: 6px 0 14px; white-space: pre-wrap;
+  }
+  .form { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: end; }
+  .form .wide { grid-column: 1 / -1; }
+  .form label { font-size: 12px; color: var(--muted); display: grid; gap: 4px; }
+  .drafts { display: grid; gap: 12px; }
+  .draft { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .draft .head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .draft .text { white-space: pre-wrap; font-size: 13.5px; margin: 8px 0; }
+  .draft .title { font-weight: 700; margin: 6px 0; }
+  .draft ul { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--warn); }
+  .channels { display: flex; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+  .channels label { display: flex; gap: 5px; align-items: center; }
+  .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
 </style>
 </head>
 <body>
@@ -113,44 +142,180 @@
     <button id="theme">테마</button>
     <a class="button" id="export" href="#" download>보고서 내보내기</a>
   </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="home" class="active">운영 홈</button>
+    <button data-tab="cases">현장·사례</button>
+    <button data-tab="logs">파이프라인 로그</button>
+    <button data-tab="watch">GitHub·워처</button>
+    <button data-tab="settings">설정·백업</button>
+  </nav>
 </header>
 
 <main>
-  <section class="cards">
-    <div class="card"><div class="label">전체 실행</div><div class="value" id="c-runs">-</div><div class="hint" id="c-runs-hint">기록 없음</div></div>
-    <div class="card"><div class="label">성공률</div><div class="value" id="c-rate">-</div><div class="hint" id="c-rate-hint">완료 / 끝난 실행</div></div>
-    <div class="card"><div class="label">열린 알림</div><div class="value" id="c-alerts">-</div><div class="hint">오류 · 한도 · 완료</div></div>
-    <div class="card"><div class="label">오늘 사용량</div><div class="value" id="c-usage">-</div><div class="hint" id="c-usage-hint">한도 70%</div><div class="bar" id="usage-bar"><span style="width:0%"></span></div></div>
-    <div class="card"><div class="label">현장</div><div class="value" id="c-sites">-</div><div class="hint">등록된 현장 수</div></div>
-    <div class="card"><div class="label">사례</div><div class="value" id="c-cases">-</div><div class="hint">시공 사례 수</div></div>
+  <section class="tab active" id="tab-home">
+    <div class="cards">
+      <div class="card"><div class="label">전체 실행</div><div class="value" id="c-runs">-</div><div class="hint" id="c-runs-hint">기록 없음</div></div>
+      <div class="card"><div class="label">성공률</div><div class="value" id="c-rate">-</div><div class="hint" id="c-rate-hint">완료 / 끝난 실행</div></div>
+      <div class="card"><div class="label">열린 알림</div><div class="value" id="c-alerts">-</div><div class="hint">오류 · 한도 · 완료</div></div>
+      <div class="card"><div class="label">오늘 사용량</div><div class="value" id="c-usage">-</div><div class="hint" id="c-usage-hint">한도 70%</div><div class="bar" id="usage-bar"><span style="width:0%"></span></div></div>
+      <div class="card"><div class="label">현장</div><div class="value" id="c-sites">-</div><div class="hint">등록된 현장 수</div></div>
+      <div class="card"><div class="label">사례</div><div class="value" id="c-cases">-</div><div class="hint">시공 사례 수</div></div>
+    </div>
+
+    <div class="panel controls">
+      <label for="pipeline">파이프라인</label>
+      <select id="pipeline"></select>
+      <button class="primary" id="run">실행</button>
+      <button id="stale">오래된 실행 정리</button>
+      <span class="status" id="status"></span>
+    </div>
+
+    <div class="grid">
+      <div class="panel">
+        <h2>실행 기록</h2>
+        <table>
+          <thead><tr><th>#</th><th>시작</th><th>종류</th><th>상태</th><th>판정</th><th>초</th></tr></thead>
+          <tbody id="runs"><tr><td colspan="6" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="panel">
+        <h2>선택한 실행</h2>
+        <div id="detail"><p class="empty">실행을 선택하면 단계와 지적 사항이 보입니다.</p></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>알림</h2>
+      <ul class="alerts" id="alerts"><li class="empty">불러오는 중…</li></ul>
+    </div>
   </section>
 
-  <section class="panel controls">
-    <label for="pipeline">파이프라인</label>
-    <select id="pipeline"></select>
-    <button class="primary" id="run">실행</button>
-    <button id="stale">오래된 실행 정리</button>
-    <span class="status" id="status"></span>
+  <section class="tab" id="tab-cases">
+    <div class="split">
+      <div class="panel">
+        <h2>현장</h2>
+        <table>
+          <thead><tr><th>키</th><th>이름</th><th>상태</th><th>주소</th></tr></thead>
+          <tbody id="sites"><tr><td colspan="4" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+        <h3>현장 추가</h3>
+        <form class="form" id="site-form">
+          <label>키 <input name="site_key" required placeholder="s1" /></label>
+          <label>이름 <input name="name" required placeholder="둔산동 현장" /></label>
+          <label>상태
+            <select name="status"><option value="active">active</option><option value="paused">paused</option><option value="done">done</option></select>
+          </label>
+          <label class="wide">주소 <input name="address" placeholder="대전 서구 …" /></label>
+          <label class="wide">메모 <input name="notes" /></label>
+          <div class="wide"><button class="primary" type="submit">현장 저장</button></div>
+        </form>
+      </div>
+
+      <div class="panel">
+        <h2>시공 사례</h2>
+        <table>
+          <thead><tr><th>키</th><th>제목</th><th>공종</th><th>상태</th><th></th></tr></thead>
+          <tbody id="cases"><tr><td colspan="5" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+        <h3>사례 추가</h3>
+        <form class="form" id="case-form">
+          <label>키 <input name="case_key" required placeholder="c1" /></label>
+          <label>제목 <input name="title" required placeholder="욕실 방수" /></label>
+          <label>현장
+            <select name="site_key"><option value="">(없음)</option></select>
+          </label>
+          <label>공종 <input name="work_type" placeholder="방수" /></label>
+          <label>작업일 <input name="work_date" placeholder="2026-12-01" /></label>
+          <label>사진 수 <input name="photo_count" type="number" min="0" value="0" /></label>
+          <label class="wide">메모 <input name="notes" /></label>
+          <div class="wide"><button class="primary" type="submit">사례 저장</button></div>
+        </form>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>채널별 게시 초안</h2>
+      <p class="muted">동·호수, 전화번호, 금지 문구가 있으면 초안이 <strong>막힘</strong>으로 표시되고 값은 가려집니다.</p>
+      <div class="controls">
+        <label for="draft-case">사례</label>
+        <select id="draft-case"></select>
+        <div class="channels" id="draft-channels"></div>
+        <button class="primary" id="draft-run">초안 만들기</button>
+        <span class="status" id="draft-status"></span>
+      </div>
+      <div class="drafts" id="drafts"><p class="empty">사례를 고르고 초안 만들기를 누르세요.</p></div>
+    </div>
   </section>
 
-  <div class="grid">
-    <section class="panel">
-      <h2>실행 기록</h2>
-      <table>
-        <thead><tr><th>#</th><th>시작</th><th>종류</th><th>상태</th><th>판정</th><th>초</th></tr></thead>
-        <tbody id="runs"><tr><td colspan="6" class="empty">불러오는 중…</td></tr></tbody>
-      </table>
-    </section>
+  <section class="tab" id="tab-logs">
+    <div class="panel controls">
+      <label for="log-run">실행</label>
+      <select id="log-run"></select>
+      <button class="primary" id="log-load">로그 보기</button>
+      <span class="status" id="log-status"></span>
+    </div>
+    <div class="panel">
+      <h2>단계 출력</h2>
+      <div id="log-steps"><p class="empty">실행을 고르세요.</p></div>
+      <h2>산출물 로그 파일</h2>
+      <div id="log-files"><p class="empty">-</p></div>
+    </div>
+  </section>
 
-    <section class="panel">
-      <h2>선택한 실행</h2>
-      <div id="detail"><p class="empty">실행을 선택하면 단계와 지적 사항이 보입니다.</p></div>
-    </section>
-  </div>
+  <section class="tab" id="tab-watch">
+    <div class="split">
+      <div class="panel">
+        <h2>폴더 워처</h2>
+        <p class="muted" id="watch-info">설정 불러오는 중…</p>
+        <div class="controls">
+          <button class="primary" id="watch-once">워처 1회 실행</button>
+          <button id="watch-dry">미리보기</button>
+          <span class="status" id="watch-status"></span>
+        </div>
+        <h3>결과</h3>
+        <div id="watch-result"><p class="empty">아직 실행하지 않았습니다.</p></div>
+      </div>
+      <div class="panel">
+        <h2>GitHub PR · CI</h2>
+        <p class="muted" id="gh-info">설정 불러오는 중…</p>
+        <div class="controls">
+          <button class="primary" id="gh-check">GitHub 검사</button>
+          <span class="status" id="gh-status"></span>
+        </div>
+        <h3>결과</h3>
+        <div id="gh-result"><p class="empty">아직 실행하지 않았습니다.</p></div>
+      </div>
+    </div>
+  </section>
 
-  <section class="panel">
-    <h2>알림</h2>
-    <ul class="alerts" id="alerts"><li class="empty">불러오는 중…</li></ul>
+  <section class="tab" id="tab-settings">
+    <div class="split">
+      <div class="panel">
+        <h2>사용량 예산</h2>
+        <p class="muted">오늘 모델 호출 예산과 상한(%). 상한에 닿으면 새 모델 단계를 시작하지 않습니다.</p>
+        <form class="form" id="budget-form">
+          <label>하루 예산(회) <input name="usage_budget_daily" type="number" min="1" max="10000" /></label>
+          <label>상한(%) <input name="max_usage_pct" type="number" min="1" max="100" step="1" /></label>
+          <div class="wide"><button class="primary" type="submit">저장</button> <span class="status" id="budget-status"></span></div>
+        </form>
+        <h3>가드 · 감시 설정</h3>
+        <div id="config-info" class="muted">불러오는 중…</div>
+      </div>
+      <div class="panel">
+        <h2>DB 백업</h2>
+        <p class="muted">복사 중에도 안전한 SQLite 온라인 백업입니다. 기본 14개까지 보관합니다.</p>
+        <div class="controls">
+          <label>보관 개수 <input id="backup-keep" type="number" min="1" max="365" value="14" style="width:90px" /></label>
+          <button class="primary" id="backup-now">지금 백업</button>
+          <button id="backup-refresh">목록 새로고침</button>
+          <span class="status" id="backup-status"></span>
+        </div>
+        <table>
+          <thead><tr><th>파일</th><th>크기</th><th>만든 시각</th></tr></thead>
+          <tbody id="backups"><tr><td colspan="3" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
   </section>
 </main>
 
@@ -161,8 +326,14 @@
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   }[ch]));
   const shortTime = (value) => value ? String(value).replace("T", " ").slice(5, 19) : "-";
+  const bytes = (value) => {
+    const size = Number(value || 0);
+    if (size >= 1048576) return (size / 1048576).toFixed(1) + "MB";
+    if (size >= 1024) return Math.round(size / 1024) + "KB";
+    return size + "B";
+  };
   let selectedRun = null;
-  let lastSummary = null;
+  let configCache = null;
 
   async function api(path, options) {
     const response = await fetch(path, options);
@@ -172,18 +343,28 @@
     return data;
   }
 
-  function say(message, bad) {
-    const node = $("#status");
+  function post(path, payload) {
+    return api(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {})
+    });
+  }
+
+  function say(selector, message, bad) {
+    const node = $(selector);
+    if (!node) return;
     node.textContent = message || "";
     node.style.color = bad ? "var(--bad)" : "var(--muted)";
     if (message) {
-      clearTimeout(say.timer);
-      say.timer = setTimeout(() => { node.textContent = ""; }, 6000);
+      clearTimeout(node.timer);
+      node.timer = setTimeout(() => { node.textContent = ""; }, 7000);
     }
   }
 
+  // ------------------------------------------------------------ 운영 홈
+
   function renderSummary(summary) {
-    lastSummary = summary;
     const stats = summary.stats || {};
     const counts = summary.counts || {};
     const usage = summary.usage || {};
@@ -214,6 +395,18 @@
     if (current) select.value = current;
     $("#run").disabled = !pipelines.length;
     $("#clock").textContent = "· " + shortTime(summary.now);
+
+    fillRunSelects(summary.runs || []);
+  }
+
+  function fillRunSelects(runs) {
+    const select = $("#log-run");
+    const current = select.value;
+    select.innerHTML = runs.length
+      ? runs.map((run) => '<option value="' + run.id + '">#' + run.id + " · " + esc(run.kind)
+          + " · " + esc(run.status) + " · " + esc(shortTime(run.started_at)) + "</option>").join("")
+      : '<option value="">실행 없음</option>';
+    if (current) select.value = current;
   }
 
   function renderRuns(runs) {
@@ -302,19 +495,223 @@
     }
   }
 
-  async function refresh() {
+  // ------------------------------------------------------------ 현장·사례
+
+  async function loadSites() {
+    const data = await api("/api/sites?limit=1000");
+    const sites = data.sites || [];
+    $("#sites").innerHTML = sites.length
+      ? sites.map((site) => "<tr><td>" + esc(site.site_key) + "</td><td>" + esc(site.name) + "</td>"
+          + '<td><span class="pill ' + esc(site.status) + '">' + esc(site.status) + "</span></td>"
+          + "<td>" + esc(site.address || "-") + "</td></tr>").join("")
+      : '<tr><td colspan="4" class="empty">등록된 현장이 없습니다.</td></tr>';
+    const select = $("#case-form select[name=site_key]");
+    const current = select.value;
+    select.innerHTML = '<option value="">(없음)</option>'
+      + sites.map((site) => '<option value="' + esc(site.site_key) + '">' + esc(site.name) + " (" + esc(site.site_key) + ")</option>").join("");
+    if (current) select.value = current;
+  }
+
+  async function loadCases() {
+    const data = await api("/api/cases?limit=1000");
+    const cases = data.cases || [];
+    $("#cases").innerHTML = cases.length
+      ? cases.map((item) => "<tr><td>" + esc(item.case_key) + "</td><td>" + esc(item.title) + "</td>"
+          + "<td>" + esc(item.work_type || "-") + "</td>"
+          + '<td><span class="pill ' + esc(item.status) + '">' + esc(item.status) + "</span></td>"
+          + '<td><button class="small" data-draft="' + esc(item.case_key) + '">초안</button></td></tr>").join("")
+      : '<tr><td colspan="5" class="empty">등록된 사례가 없습니다.</td></tr>';
+    const select = $("#draft-case");
+    const current = select.value;
+    select.innerHTML = cases.length
+      ? cases.map((item) => '<option value="' + esc(item.case_key) + '">' + esc(item.case_key) + " · " + esc(item.title) + "</option>").join("")
+      : '<option value="">사례 없음</option>';
+    if (current) select.value = current;
+  }
+
+  function renderChannels() {
+    const channels = (configCache && configCache.channels) || [
+      { key: "danggeun", label: "당근비즈니스" }, { key: "threads", label: "스레드" },
+      { key: "kakaomap", label: "카카오맵" }, { key: "naver_blog", label: "네이버 블로그" }
+    ];
+    $("#draft-channels").innerHTML = channels.map((channel) =>
+      '<label><input type="checkbox" value="' + esc(channel.key) + '" checked />' + esc(channel.label)
+      + (channel.title_limit ? ' <span class="muted">(제목 ' + channel.title_limit + "자)</span>" : "") + "</label>"
+    ).join("");
+  }
+
+  async function makeDraft(caseKey) {
+    const key = caseKey || $("#draft-case").value;
+    if (!key) { say("#draft-status", "사례를 고르세요.", true); return; }
+    const channels = Array.from(document.querySelectorAll("#draft-channels input:checked")).map((item) => item.value);
+    $("#draft-run").disabled = true;
+    say("#draft-status", "초안을 만드는 중…");
     try {
-      const summary = await api("/api/summary");
-      renderSummary(summary);
-      renderRuns(summary.runs);
-      if (selectedRun) await loadRun(selectedRun);
-      await loadAlerts();
-      $("#dot").style.background = "var(--ok)";
+      const result = await post("/api/draft", { case_key: key, channels });
+      renderDrafts(result);
+      const bad = result.drafts.filter((draft) => draft.status === "blocked").length;
+      say("#draft-status", bad ? "막힌 초안 " + bad + "건 — 값을 확인하세요." : "초안을 만들었습니다." + (result.saved ? " 저장: " + result.saved : ""), Boolean(bad));
     } catch (error) {
-      $("#dot").style.background = "var(--bad)";
-      say("대시보드 서버 응답 없음: " + error.message, true);
+      say("#draft-status", error.message, true);
+    } finally {
+      $("#draft-run").disabled = false;
     }
   }
+
+  function renderDrafts(result) {
+    const drafts = result.drafts || [];
+    if (!drafts.length) {
+      $("#drafts").innerHTML = '<p class="empty">초안이 없습니다.</p>';
+      return;
+    }
+    $("#drafts").innerHTML = drafts.map((draft) => {
+      const issues = (draft.issues || []).map((issue) =>
+        "<li>" + esc(issue.label) + ": " + esc(issue.match) + " → " + esc(issue.hint) + "</li>").join("");
+      return '<div class="draft"><div class="head"><strong>' + esc(draft.label) + "</strong>"
+        + '<span class="pill ' + esc(draft.status) + '">' + esc(draft.status) + "</span>"
+        + '<span class="muted">' + (draft.title_limit ? "제목 " + draft.lengths.title + "/" + draft.title_limit + "자 · " : "")
+        + "본문 " + draft.lengths.body + "/" + draft.body_limit + "자" + (draft.trimmed ? " · 잘림" : "") + "</span>"
+        + '<button class="small" data-copy="' + esc(draft.channel) + '">복사</button></div>'
+        + (draft.title ? '<div class="title">' + esc(draft.title) + "</div>" : "")
+        + '<div class="text">' + esc(draft.body) + "</div>"
+        + (issues ? "<ul>" + issues + "</ul>" : "") + "</div>";
+    }).join("");
+    document.querySelectorAll("#drafts button[data-copy]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const draft = drafts.find((item) => item.channel === button.dataset.copy);
+        const text = (draft.title ? draft.title + "\n\n" : "") + draft.body;
+        try {
+          await navigator.clipboard.writeText(text);
+          say("#draft-status", draft.label + " 초안을 복사했습니다.");
+        } catch (error) {
+          say("#draft-status", "복사하지 못했습니다 — 글을 직접 선택하세요.", true);
+        }
+      });
+    });
+  }
+
+  // ------------------------------------------------------------ 로그
+
+  async function loadLogs() {
+    const runId = $("#log-run").value;
+    if (!runId) return;
+    say("#log-status", "불러오는 중…");
+    try {
+      const data = await api("/api/runs/" + runId + "/logs");
+      const steps = data.steps || [];
+      $("#log-steps").innerHTML = steps.length
+        ? steps.map((step) => '<div class="step"><div class="top"><span>' + esc(step.name || step.step_id)
+            + '</span><span class="pill ' + esc(step.status) + '">' + esc(step.status) + "</span></div>"
+            + '<div class="meta">' + esc(step.kind || "") + (step.exit_code == null ? "" : " · exit " + step.exit_code)
+            + (step.duration_s == null ? "" : " · " + Number(step.duration_s).toFixed(1) + "s") + "</div>"
+            + (step.error ? '<div class="meta" style="color:var(--bad)">' + esc(step.error) + "</div>" : "")
+            + (step.output ? '<pre class="log">' + esc(step.output) + "</pre>" : "")
+            + "</div>").join("")
+        : '<p class="empty">단계 기록이 없습니다.</p>';
+      const files = data.files || [];
+      $("#log-files").innerHTML = files.length
+        ? files.map((file) => "<div><strong>" + esc(file.name) + '</strong> <span class="muted">' + bytes(file.bytes)
+            + (file.truncated ? " · 뒷부분만" : "") + '</span><pre class="log">' + esc(file.content) + "</pre></div>").join("")
+        : '<p class="empty">로그 파일이 없습니다.</p>';
+      say("#log-status", "run #" + runId + " 로그를 불러왔습니다.");
+    } catch (error) {
+      say("#log-status", error.message, true);
+    }
+  }
+
+  // ------------------------------------------------------------ 워처 · GitHub
+
+  function renderRuntimeConfig(config) {
+    configCache = config;
+    renderChannels();
+    const watch = config.watch || {};
+    $("#watch-info").innerHTML = "간격 " + (watch.interval_sec ?? "-") + "초 · 대상 "
+      + (watch.entries || []).map((entry) => esc(entry.key) + "(" + esc(entry.action) + ")").join(", ");
+    const repos = config.repos || {};
+    $("#gh-info").innerHTML = "저장소 " + ((repos.repos || []).length ? repos.repos.map(esc).join(", ")
+      : "없음 (config/repos.json)") + " · 자동 검토 " + (repos.auto_review ? "켜짐" : "꺼짐");
+
+    const budget = config.budget || {};
+    const form = $("#budget-form");
+    if (document.activeElement !== form.usage_budget_daily) form.usage_budget_daily.value = budget.usage_budget_daily ?? "";
+    if (document.activeElement !== form.max_usage_pct) form.max_usage_pct.value = budget.max_usage_pct ?? "";
+    const guard = config.guard || {};
+    $("#config-info").innerHTML = "금지 문구: " + ((guard.forbidden_phrases || []).map(esc).join(", ") || "없음")
+      + "<br />전화번호·동호수 막기: " + (guard.block_phone ? "켜짐" : "꺼짐") + " / " + (guard.block_unit_number ? "켜짐" : "꺼짐")
+      + "<br />설정한 고객 이름: " + (guard.person_name_count ?? 0) + "개"
+      + ((config.warnings || []).length ? '<br /><span style="color:var(--warn)">' + (config.warnings || []).map(esc).join(" · ") + "</span>" : "");
+  }
+
+  async function runWatcher(dryRun) {
+    say("#watch-status", dryRun ? "미리보기 중…" : "워처 실행 중…");
+    try {
+      const summary = await post("/api/watch-once", { dry_run: Boolean(dryRun) });
+      const changes = summary.changes || [];
+      const counts = summary.counts || {};
+      $("#watch-result").innerHTML = "<p>새 " + (counts.new || 0) + " · 변경 " + (counts.changed || 0)
+        + " · 사라짐 " + (counts.removed || 0) + '</p>'
+        + (changes.length ? "<ul>" + changes.map((item) => "<li><strong>" + esc(item.kind) + "</strong> "
+            + esc(item.name) + ' <span class="muted">' + esc(item.watch_key) + " · " + esc(item.action) + "</span></li>").join("") + "</ul>"
+          : '<p class="empty">바뀐 파일이 없습니다.</p>')
+        + ((summary.missing || []).length ? '<p class="muted">없는 감시 경로 ' + summary.missing.length + "개</p>" : "");
+      say("#watch-status", dryRun ? "미리보기 결과입니다." : "워처를 실행했습니다.");
+      await refresh();
+    } catch (error) {
+      say("#watch-status", error.message, true);
+    }
+  }
+
+  async function runGithub() {
+    say("#gh-status", "GitHub 확인 중…");
+    try {
+      const summary = await post("/api/github-check", {});
+      const prs = summary.prs || [];
+      const failed = summary.failed_runs || [];
+      let html = "<p>저장소 " + (summary.checked || 0) + " · PR " + prs.length + " · 실패 CI " + failed.length
+        + " · 새 알림 " + (summary.created || 0) + "</p>";
+      if (summary.note) html += '<p class="muted">' + esc(summary.note) + "</p>";
+      if (prs.length) html += "<ul>" + prs.map((pr) => "<li>PR #" + esc(pr.number) + " " + esc(pr.title)
+        + ' <span class="muted">' + esc(pr.repo) + "</span></li>").join("") + "</ul>";
+      if (failed.length) html += "<ul>" + failed.map((run) => '<li><span class="pill failed">CI</span> '
+        + esc(run.workflow) + ' <span class="muted">' + esc(run.branch) + "</span></li>").join("") + "</ul>";
+      if ((summary.errors || []).length) html += '<p style="color:var(--bad)">' + summary.errors.map((item) =>
+        esc(item.repo) + " " + esc(item.where) + ": " + esc(item.error)).join("<br />") + "</p>";
+      $("#gh-result").innerHTML = html;
+      say("#gh-status", summary.ok ? "확인 완료" : "일부 저장소를 확인하지 못했습니다.", !summary.ok);
+      await refresh();
+    } catch (error) {
+      say("#gh-status", error.message, true);
+    }
+  }
+
+  // ------------------------------------------------------------ 백업
+
+  async function loadBackups() {
+    try {
+      const data = await api("/api/backups?limit=50");
+      const items = data.backups || [];
+      $("#backups").innerHTML = items.length
+        ? items.map((item) => "<tr><td>" + esc(item.name) + "</td><td>" + bytes(item.bytes) + "</td><td>"
+            + esc(shortTime(item.created_at)) + "</td></tr>").join("")
+        : '<tr><td colspan="3" class="empty">백업이 없습니다.</td></tr>';
+    } catch (error) {
+      $("#backups").innerHTML = '<tr><td colspan="3" class="empty">' + esc(error.message) + "</td></tr>";
+    }
+  }
+
+  // ------------------------------------------------------------ 이벤트
+
+  $("#tabs").addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-tab]");
+    if (!button) return;
+    document.querySelectorAll("#tabs button").forEach((item) => item.classList.toggle("active", item === button));
+    document.querySelectorAll("section.tab").forEach((section) => section.classList.toggle("active", section.id === "tab-" + button.dataset.tab));
+    try {
+      if (button.dataset.tab === "cases") { await loadSites(); await loadCases(); }
+      if (button.dataset.tab === "logs") { fillRunSelects((await api("/api/summary")).runs || []); }
+      if (button.dataset.tab === "settings") { await loadBackups(); }
+    } catch (error) { say("#status", error.message, true); }
+  });
 
   $("#runs").addEventListener("click", (event) => {
     const row = event.target.closest("tr[data-id]");
@@ -331,10 +728,10 @@
     try {
       await api("/api/alerts/" + button.dataset.ack + "/ack", { method: "POST", body: "{}" });
       await refresh();
-      say("알림을 확인 처리했습니다.");
+      say("#status", "알림을 확인 처리했습니다.");
     } catch (error) {
       button.disabled = false;
-      say(error.message, true);
+      say("#status", error.message, true);
     }
   });
 
@@ -343,15 +740,11 @@
     if (!select.value) return;
     $("#run").disabled = true;
     try {
-      const result = await api("/api/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pipeline: select.value })
-      });
-      say("실행을 시작했습니다: " + result.pipeline + " (PID " + result.pid + ")");
+      const result = await post("/api/run", { pipeline: select.value });
+      say("#status", "실행을 시작했습니다: " + result.pipeline + " (PID " + result.pid + ")");
       setTimeout(refresh, 1200);
     } catch (error) {
-      say(error.message, true);
+      say("#status", error.message, true);
     } finally {
       $("#run").disabled = false;
     }
@@ -359,18 +752,86 @@
 
   $("#stale").addEventListener("click", async () => {
     try {
-      const result = await api("/api/stale", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ minutes: 180 })
-      });
-      say("오래된 실행 " + result.closed + "건을 정리했습니다.");
+      const result = await post("/api/stale", { minutes: 180 });
+      say("#status", "오래된 실행 " + result.closed + "건을 정리했습니다.");
       await refresh();
     } catch (error) {
-      say(error.message, true);
+      say("#status", error.message, true);
     }
   });
 
+  $("#site-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    try {
+      await post("/api/sites", {
+        site_key: form.site_key.value, name: form.name.value, status: form.status.value,
+        address: form.address.value, notes: form.notes.value
+      });
+      form.reset();
+      await loadSites();
+      say("#status", "현장을 저장했습니다.");
+    } catch (error) { say("#status", error.message, true); }
+  });
+
+  $("#case-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    try {
+      await post("/api/cases", {
+        case_key: form.case_key.value, title: form.title.value, site_key: form.site_key.value,
+        work_type: form.work_type.value, work_date: form.work_date.value,
+        photo_count: form.photo_count.value, notes: form.notes.value
+      });
+      form.reset();
+      await loadCases();
+      await refresh();
+      say("#status", "사례를 저장했습니다.");
+    } catch (error) { say("#status", error.message, true); }
+  });
+
+  $("#cases").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-draft]");
+    if (!button) return;
+    $("#draft-case").value = button.dataset.draft;
+    makeDraft(button.dataset.draft);
+  });
+
+  $("#draft-run").addEventListener("click", () => makeDraft());
+  $("#log-load").addEventListener("click", loadLogs);
+  $("#watch-once").addEventListener("click", () => runWatcher(false));
+  $("#watch-dry").addEventListener("click", () => runWatcher(true));
+  $("#gh-check").addEventListener("click", runGithub);
+
+  $("#budget-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    try {
+      const result = await post("/api/config/budget", {
+        usage_budget_daily: form.usage_budget_daily.value,
+        max_usage_pct: form.max_usage_pct.value
+      });
+      say("#budget-status", "저장했습니다 · 하루 " + result.usage_budget_daily + "회 / 상한 " + result.max_usage_pct + "%");
+      configCache = await api("/api/config");
+      renderRuntimeConfig(configCache);
+      await refresh();
+    } catch (error) { say("#budget-status", error.message, true); }
+  });
+
+  $("#backup-now").addEventListener("click", async () => {
+    $("#backup-now").disabled = true;
+    try {
+      const result = await post("/api/backup", { keep: Number($("#backup-keep").value) || 14 });
+      say("#backup-status", "백업했습니다 · " + result.name + " (" + bytes(result.bytes) + ")");
+      await loadBackups();
+    } catch (error) {
+      say("#backup-status", error.message, true);
+    } finally {
+      $("#backup-now").disabled = false;
+    }
+  });
+
+  $("#backup-refresh").addEventListener("click", loadBackups);
   $("#refresh").addEventListener("click", () => refresh());
 
   $("#theme").addEventListener("click", () => {
@@ -380,12 +841,33 @@
     try { localStorage.setItem("woocheol-theme", next); } catch (error) {}
   });
 
+  async function refresh() {
+    try {
+      const summary = await api("/api/summary");
+      renderSummary(summary);
+      renderRuns(summary.runs);
+      if (selectedRun) await loadRun(selectedRun);
+      await loadAlerts();
+      $("#dot").style.background = "var(--ok)";
+    } catch (error) {
+      $("#dot").style.background = "var(--bad)";
+      say("#status", "대시보드 서버 응답 없음: " + error.message, true);
+    }
+  }
+
   try {
     const saved = localStorage.getItem("woocheol-theme");
     if (saved) document.documentElement.dataset.theme = saved;
   } catch (error) {}
 
-  refresh();
+  (async () => {
+    await refresh();
+    try {
+      renderRuntimeConfig(await api("/api/config"));
+    } catch (error) {
+      renderChannels();
+    }
+  })();
   setInterval(() => { if (!document.hidden) refresh(); }, 5000);
 })();
 </script>

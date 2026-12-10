@@ -17,7 +17,16 @@ API (모두 JSON):
 - ``GET  /api/pipelines``          pipelines/ 템플릿과 단계
 - ``GET  /api/usage``              오늘 모델 호출 사용량
 - ``GET  /api/report?run_id=7``    실행 보고서 (JSON, ``&format=md`` 면 Markdown)
+- ``GET  /api/runs/<id>/logs``     단계 출력·산출물 로그 파일 (실행 로그 뷰어)
+- ``GET  /api/backups``            DB 백업 목록
+- ``GET  /api/config``             예산·가드 규칙·감시 폴더·저장소 설정
 - ``POST /api/run``                파이프라인 실행 {"pipeline": "site-qa-check.json"}
+- ``POST /api/sites`` ``/api/cases``  현장·사례 추가 {"key": ..., "name": ...}
+- ``POST /api/draft``              사례 채널별 초안 + 가드 결과 {"case_key": "c1"}
+- ``POST /api/watch-once``         폴더 감시 1회 실행
+- ``POST /api/github-check``       GitHub PR·CI 감시 1회 실행
+- ``POST /api/backup``             DB 백업 지금 하기 {"keep": 14}
+- ``POST /api/config/budget``      하루 예산·상한 저장 {"usage_budget_daily": 50, "max_usage_pct": 70}
 - ``POST /api/stale``              오래된 실행 정리 {"minutes": 180}
 - ``POST /api/alerts/<id>/ack``    알림 확인 처리
 """
@@ -39,12 +48,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from woocheol import db, pipeline, report  # noqa: E402
+from woocheol import backup, case_generator, db, github_sync, pipeline, report, settings, watcher  # noqa: E402
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
 INDEX_PATH = Path(__file__).resolve().parent / "index.html"
 MAX_BODY = 1_000_000
+LOG_TAIL = 20000
 LOCK = threading.Lock()
 
 
@@ -145,6 +155,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 {"runs": db.recent_runs(conn, limit=limit, kind=kind)}
             ))
             return
+        if path.startswith("/api/runs/") and path.endswith("/logs"):
+            run_id = _int(path.split("/")[3], None)
+            if run_id is None:
+                raise DashboardError("run id 가 올바르지 않습니다")
+            self._with_db(lambda conn: self._run_logs(conn, run_id))
+            return
         if path.startswith("/api/runs/"):
             run_id = _int(path.rsplit("/", 1)[-1], None)
             if run_id is None:
@@ -180,11 +196,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json({"pipelines": pipeline.list_pipelines(self.server.pipelines_dir)})  # type: ignore[attr-defined]
             return
         if path == "/api/usage":
-            budget = _int(query.get("budget"), int(os.environ.get("WOOCHEOL_USAGE_BUDGET", pipeline.DEFAULT_USAGE_BUDGET)), minimum=1)
-            max_pct = float(os.environ.get("WOOCHEOL_MAX_USAGE_PCT", pipeline.DEFAULT_MAX_USAGE_PCT))
+            budget_info = settings.load_budget(self.server.config_root)  # type: ignore[attr-defined]
+            budget = _int(query.get("budget"), int(budget_info["usage_budget_daily"]), minimum=1)
+            max_pct = float(budget_info["max_usage_pct"])
             self._with_db(lambda conn: self._json(
                 {**db.usage_today(conn, budget=budget), "max_usage_pct": max_pct}
             ))
+            return
+        if path == "/api/backups":
+            folder = query.get("dir") or str(Path(self.server.db_path).parent / "backups")  # type: ignore[attr-defined]
+            limit = _int(query.get("limit"), 50, minimum=1, maximum=500)
+            self._json(
+                {
+                    "backups": backup.list_backups(folder, limit=limit),
+                    "dir": folder,
+                    "total_bytes": backup.total_bytes(folder),
+                }
+            )
+            return
+        if path == "/api/config":
+            self._config()
             return
         if path == "/api/report":
             run_id = _int(query.get("run_id"), None)
@@ -209,6 +240,35 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 {"closed": db.close_stale(conn, minutes=minutes)}
             ))
             return
+        if path == "/api/sites":
+            self._with_db(lambda conn: self._create_site(conn, payload))
+            return
+        if path == "/api/cases":
+            self._with_db(lambda conn: self._create_case(conn, payload))
+            return
+        if path == "/api/draft":
+            self._with_db(lambda conn: self._draft(conn, payload))
+            return
+        if path == "/api/watch-once":
+            self._with_db(lambda conn: self._watch_once(conn, payload))
+            return
+        if path == "/api/github-check":
+            self._with_db(lambda conn: self._github_check(conn, payload))
+            return
+        if path == "/api/backup":
+            self._backup_now(payload)
+            return
+        if path == "/api/config/budget":
+            try:
+                result = settings.save_budget(
+                    payload.get("usage_budget_daily"),
+                    payload.get("max_usage_pct"),
+                    self.server.config_root,  # type: ignore[attr-defined]
+                )
+            except ValueError as exc:
+                raise DashboardError(str(exc)) from None
+            self._json(result)
+            return
         if path.startswith("/api/alerts/") and path.endswith("/ack"):
             alert_id = _int(path.split("/")[3], None)
             if alert_id is None:
@@ -227,8 +287,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             conn.close()
 
     def _summary(self, conn) -> None:
-        budget = int(os.environ.get("WOOCHEOL_USAGE_BUDGET", pipeline.DEFAULT_USAGE_BUDGET))
-        max_pct = float(os.environ.get("WOOCHEOL_MAX_USAGE_PCT", pipeline.DEFAULT_MAX_USAGE_PCT))
+        budget_info = settings.load_budget(self.server.config_root)  # type: ignore[attr-defined]
+        budget = int(budget_info["usage_budget_daily"])
+        max_pct = float(budget_info["max_usage_pct"])
         stats = db.stats(conn)
         counts = db.counts(conn)
         completed = stats["by_status"].get("completed", 0)
@@ -270,6 +331,219 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._bytes(body, "text/markdown; charset=utf-8", f"run-{run_id:04d}.md", download=True)
             return
         self._json(data, download=f"run-{run_id:04d}.json")
+
+    def _run_logs(self, conn, run_id: int) -> None:
+        run = db.get_run(conn, run_id)
+        if run is None:
+            self._error(404, f"run #{run_id} 가 없습니다")
+            return
+        steps = [
+            {
+                "step_id": step["step_id"],
+                "name": step.get("name"),
+                "status": step.get("status"),
+                "kind": step.get("kind"),
+                "exit_code": step.get("exit_code"),
+                "duration_s": step.get("duration_s"),
+                "error": step.get("error"),
+                "output": (step.get("output") or "")[-LOG_TAIL:],
+            }
+            for step in db.step_rows(conn, run_id)
+        ]
+        files: list[dict[str, Any]] = []
+        artifacts = run.get("artifacts")
+        if artifacts:
+            folder = Path(str(artifacts))
+            if folder.is_dir():
+                for path in sorted(folder.iterdir()):
+                    if not path.is_file():
+                        continue
+                    try:
+                        text = path.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        continue
+                    files.append(
+                        {
+                            "name": path.name,
+                            "bytes": path.stat().st_size,
+                            "content": text[-LOG_TAIL:],
+                            "truncated": len(text) > LOG_TAIL,
+                        }
+                    )
+        self._json(
+            {
+                "run": {
+                    "id": run["id"],
+                    "kind": run["kind"],
+                    "status": run["status"],
+                    "artifacts": artifacts,
+                    "error": run.get("error"),
+                    "started_at": run.get("started_at"),
+                },
+                "steps": steps,
+                "files": files,
+            }
+        )
+
+    def _config(self) -> None:
+        root = self.server.config_root  # type: ignore[attr-defined]
+        budget = settings.load_budget(root)
+        guard, guard_warnings = case_generator.load_rules(root)
+        watch, watch_warnings = watcher.load_config(None, root)
+        repos, repos_warnings = github_sync.load_config(None, root)
+        self._json(
+            {
+                "budget": budget,
+                "guard": {
+                    "forbidden_phrases": guard.get("forbidden_phrases") or [],
+                    "block_phone": guard.get("block_phone", True),
+                    "block_unit_number": guard.get("block_unit_number", True),
+                    "person_name_count": len(guard.get("person_names") or []),
+                },
+                "watch": {
+                    "interval_sec": watch.get("interval_sec"),
+                    "entries": [
+                        {"key": entry.key, "path": str(entry.path), "action": entry.action}
+                        for entry in watch.get("watch") or []
+                    ],
+                },
+                "repos": {"repos": repos.get("repos") or [], "auto_review": repos.get("auto_review")},
+                "channels": [
+                    {"key": spec.key, "label": spec.label, "title_limit": spec.title_limit, "body_limit": spec.body_limit}
+                    for spec in case_generator.CHANNELS.values()
+                ],
+                "warnings": budget.get("warnings", []) + guard_warnings + watch_warnings + repos_warnings,
+            }
+        )
+
+    def _create_site(self, conn, payload: Mapping[str, Any]) -> None:
+        key = str(payload.get("site_key") or payload.get("key") or "").strip()
+        name = str(payload.get("name") or "").strip()
+        if not key:
+            raise DashboardError("site_key(key) 가 필요합니다")
+        if not name:
+            raise DashboardError("name 이 필요합니다")
+        status = str(payload.get("status") or "active")
+        try:
+            db.upsert_site(
+                conn,
+                site_key=key,
+                name=name,
+                address=_text(payload.get("address")),
+                contact=_text(payload.get("contact")),
+                status=status,
+                notes=_text(payload.get("notes")),
+            )
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        self._json({"ok": True, "site": db.get_site(conn, key)}, status=201)
+
+    def _create_case(self, conn, payload: Mapping[str, Any]) -> None:
+        key = str(payload.get("case_key") or payload.get("key") or "").strip()
+        title = str(payload.get("title") or "").strip()
+        if not key:
+            raise DashboardError("case_key(key) 가 필요합니다")
+        if len(title) < 2:
+            raise DashboardError("title 이 필요합니다")
+        site_key = _text(payload.get("site_key"))
+        if site_key and db.get_site(conn, site_key) is None:
+            raise DashboardError(f"없는 현장입니다: {site_key}")
+        try:
+            photo_count = int(payload.get("photo_count") or 0)
+        except (TypeError, ValueError):
+            raise DashboardError("photo_count 는 숫자여야 합니다") from None
+        try:
+            db.upsert_case(
+                conn,
+                case_key=key,
+                title=title,
+                site_key=site_key,
+                work_type=_text(payload.get("work_type")),
+                work_date=_text(payload.get("work_date")),
+                status=str(payload.get("status") or "draft"),
+                notes=_text(payload.get("notes")),
+                photo_count=max(0, photo_count),
+            )
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        row = conn.execute("SELECT * FROM cases WHERE case_key = ?", (key,)).fetchone()
+        self._json({"ok": True, "case": dict(row) if row else None}, status=201)
+
+    def _draft(self, conn, payload: Mapping[str, Any]) -> None:
+        case_key = str(payload.get("case_key") or payload.get("key") or "").strip()
+        if not case_key:
+            raise DashboardError("case_key 가 필요합니다")
+        raw = payload.get("channels")
+        if isinstance(raw, str):
+            channels = [part.strip() for part in raw.split(",") if part.strip()]
+        elif isinstance(raw, list):
+            channels = [str(part).strip() for part in raw if str(part).strip()]
+        else:
+            channels = None
+        rules, warnings = case_generator.load_rules(self.server.config_root)  # type: ignore[attr-defined]
+        try:
+            result = case_generator.generate(conn, case_key, channels=channels, rules=rules)
+        except KeyError as exc:
+            raise DashboardError(str(exc).strip("'\"")) from None
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        saved = None
+        try:
+            saved = str(case_generator.save_drafts(result, Path(self.server.db_path).parent / "case_drafts"))  # type: ignore[attr-defined]
+        except OSError:
+            saved = None
+        self._json({**result, "saved": saved, "warnings": warnings})
+
+    def _watch_once(self, conn, payload: Mapping[str, Any]) -> None:
+        config_path = _text(payload.get("config"))
+        dry_run = bool(payload.get("dry_run"))
+        try:
+            summary = watcher.run_once(
+                conn,
+                config_path=config_path,
+                root=self.server.work_root,  # type: ignore[attr-defined]
+                db_path=self.server.db_path,  # type: ignore[attr-defined]
+                dry_run=dry_run,
+            )
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        self._json(summary)
+
+    def _github_check(self, conn, payload: Mapping[str, Any]) -> None:
+        try:
+            config, warnings = github_sync.load_config(_text(payload.get("config")), self.server.config_root)  # type: ignore[attr-defined]
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        repos = payload.get("repos")
+        if isinstance(repos, list) and repos:
+            config["repos"] = [str(item).strip() for item in repos if str(item).strip()]
+        if payload.get("auto_review"):
+            config["auto_review"] = True
+        config["warnings"] = list(config.get("warnings") or []) + warnings
+        budget = settings.load_budget(self.server.config_root)  # type: ignore[attr-defined]
+        usage = db.usage_today(conn, budget=int(budget["usage_budget_daily"]))
+        summary = github_sync.check(
+            conn,
+            config,
+            db_path=self.server.db_path,  # type: ignore[attr-defined]
+            usage_pct=usage.get("pct"),
+        )
+        self._json(summary)
+
+    def _backup_now(self, payload: Mapping[str, Any]) -> None:
+        keep = _int(payload.get("keep"), 14, minimum=1, maximum=365)
+        label = _text(payload.get("label")) or "dashboard"
+        result = backup.backup_database(
+            self.server.db_path,  # type: ignore[attr-defined]
+            Path(self.server.db_path).parent / "backups",  # type: ignore[attr-defined]
+            keep=int(keep or 14),
+            label=label,
+            source="dashboard",
+        )
+        if not result.get("ok"):
+            self._json(result, status=500)
+            return
+        self._json(result, status=201)
 
     def _serve_index(self) -> None:
         try:
@@ -339,14 +613,27 @@ def _int(value: Any, default: int | None, *, minimum: int | None = None, maximum
     return number
 
 
+def _text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 def create_server(
     db_path: str | os.PathLike[str] | None = None,
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     pipelines_dir: str | os.PathLike[str] | None = None,
     launcher: Callable[[Path, Path], int] | None = None,
+    config_root: str | os.PathLike[str] | None = None,
+    work_root: str | os.PathLike[str] | None = None,
 ) -> ThreadingHTTPServer:
-    """대시보드 서버를 만듭니다 (아직 서브 루프를 돌리지 않음)."""
+    """대시보드 서버를 만듭니다 (아직 서브 루프를 돌리지 않음).
+
+    ``config_root`` 는 ``config/`` 를 찾을 기준 폴더 (기본 저장소 루트),
+    ``work_root`` 는 감시 폴더의 상대 경로 기준 (기본 저장소 루트)입니다.
+    """
     target_db = Path(db_path).expanduser() if db_path else db.default_db_path()
     conn = db.connect(target_db)  # 표가 없으면 여기서 만듭니다.
     conn.close()
@@ -355,6 +642,8 @@ def create_server(
     server.db_path = target_db  # type: ignore[attr-defined]
     server.pipelines_dir = Path(pipelines_dir).expanduser() if pipelines_dir else REPO_ROOT / "pipelines"  # type: ignore[attr-defined]
     server.launcher = launcher or spawn_pipeline  # type: ignore[attr-defined]
+    server.config_root = Path(config_root).expanduser() if config_root else REPO_ROOT  # type: ignore[attr-defined]
+    server.work_root = Path(work_root).expanduser() if work_root else REPO_ROOT  # type: ignore[attr-defined]
     return server
 
 
@@ -367,11 +656,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="포트 (기본 8787)")
     parser.add_argument("--db", help="SQLite 파일 경로 (기본 data/loop_runs.db)")
     parser.add_argument("--pipelines", help="파이프라인 폴더 (기본 pipelines/)")
+    parser.add_argument("--config", help="설정 폴더 기준 (기본 저장소 루트의 config/)")
     parser.add_argument("--open", action="store_true", help="브라우저를 엽니다")
     args = parser.parse_args(argv)
 
     server = create_server(
-        db_path=args.db, host=args.host, port=args.port, pipelines_dir=args.pipelines
+        db_path=args.db, host=args.host, port=args.port, pipelines_dir=args.pipelines,
+        config_root=args.config,
     )
     url = f"http://{args.host}:{server.server_address[1]}/"
     print(f"Jin 대시보드: {url}")

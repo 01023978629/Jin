@@ -6,6 +6,8 @@ data/screenshots/
 data/reports/
 data/pipeline_logs/
 data/logs/
+data/backups/
+data/case_drafts/
 data/*.json
 data/*.pid
 data/qa_urls.txt
@@ -15,6 +17,10 @@ artifacts/
 # 현장 자료 (공개 저장소에 올리지 않음)
 현장데이터*.json
 현장사진/
+작업내역서/
+
+# 개인용 설정 (고객 이름 등) — 공개 저장소에 올리지 않음
+config/*.local.json
 
 # 비밀값
 .env

@@ -11,6 +11,8 @@
 - ``sites``          — 현장 (거래처·주소·상태)
 - ``cases``          — 시공 사례 (현장에 연결, 사진·작업 종류·상태)
 - ``alerts``         — 오류·한도·완료 알림 큐 (운영부가 읽어 표시)
+- ``watcher_state``  — 폴더 감시가 마지막으로 본 파일 크기·수정시각·해시 (v3)
+- ``backups``        — DB 백업 기록 (경로·크기·만든 시각, v3)
 - ``meta``           — 스키마 버전
 
 시간은 모두 ISO 8601 문자열에 로컬 시간대 오프셋을 붙여 저장합니다
@@ -26,7 +28,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
+MIGRATABLE_VERSIONS = ("1", "2")
 DEFAULT_DB_NAME = "loop_runs.db"
 
 STATUSES = ("running", "completed", "failed", "interrupted", "abandoned")
@@ -165,6 +168,28 @@ CREATE TABLE IF NOT EXISTS usage (
 
 CREATE INDEX IF NOT EXISTS ix_usage_day ON usage(day);
 
+CREATE TABLE IF NOT EXISTS watcher_state (
+    watch_key  TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    size       INTEGER NOT NULL DEFAULT 0,
+    mtime      REAL NOT NULL DEFAULT 0,
+    sha256     TEXT,
+    seen_at    TEXT NOT NULL,
+    PRIMARY KEY (watch_key, path)
+);
+
+CREATE TABLE IF NOT EXISTS backups (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    label      TEXT,
+    path       TEXT NOT NULL,
+    bytes      INTEGER NOT NULL DEFAULT 0,
+    kind       TEXT NOT NULL DEFAULT 'db',
+    source     TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_backups_created ON backups(created_at DESC, id DESC);
+
 CREATE VIEW IF NOT EXISTS v_latest_runs AS
     SELECT * FROM runs ORDER BY id DESC;
 """
@@ -205,7 +230,7 @@ def connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    """스키마를 만들고, v1 DB 는 새 표를 더해 v2 로 올립니다 (기존 행 보존)."""
+    """스키마를 만들고, 예전 DB 는 새 표를 더해 v3 로 올립니다 (기존 행 보존)."""
     conn.executescript(_SCHEMA)
     row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
     if row is None:
@@ -216,8 +241,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         current = str(row["value"])
         if current == SCHEMA_VERSION:
             pass
-        elif current == "1":
-            # v1 → v2: 표만 더하고 기존 runs/findings 는 그대로 둡니다.
+        elif current in MIGRATABLE_VERSIONS:
+            # v1·v2 → v3: 표만 더하고 기존 행은 그대로 둡니다 (CREATE IF NOT EXISTS).
             conn.execute(
                 "UPDATE meta SET value = ? WHERE key = 'schema_version'", (SCHEMA_VERSION,)
             )
@@ -844,6 +869,84 @@ def ack_alert(conn: sqlite3.Connection, alert_id: int) -> bool:
     )
     conn.commit()
     return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------- watcher state
+
+
+def watcher_rows(conn: sqlite3.Connection, watch_key: str | None = None) -> dict[str, dict[str, Any]]:
+    """감시 상태를 ``path`` 기준 사전으로 돌려줍니다."""
+    if watch_key:
+        rows = conn.execute(
+            "SELECT * FROM watcher_state WHERE watch_key = ?", (watch_key,)
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM watcher_state").fetchall()
+    return {row["path"]: dict(row) for row in rows}
+
+
+def upsert_watcher_state(
+    conn: sqlite3.Connection,
+    *,
+    watch_key: str,
+    path: str,
+    size: int = 0,
+    mtime: float = 0.0,
+    sha256: str | None = None,
+) -> None:
+    """파일 하나의 마지막으로 본 상태를 남깁니다."""
+    conn.execute(
+        """
+        INSERT INTO watcher_state (watch_key, path, size, mtime, sha256, seen_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(watch_key, path) DO UPDATE SET
+            size = excluded.size,
+            mtime = excluded.mtime,
+            sha256 = COALESCE(excluded.sha256, watcher_state.sha256),
+            seen_at = excluded.seen_at
+        """,
+        (str(watch_key), str(path), int(size), float(mtime), sha256, now_iso()),
+    )
+    conn.commit()
+
+
+def delete_watcher_state(conn: sqlite3.Connection, watch_key: str, path: str) -> bool:
+    cur = conn.execute(
+        "DELETE FROM watcher_state WHERE watch_key = ? AND path = ?", (str(watch_key), str(path))
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------- backups
+
+
+def add_backup(
+    conn: sqlite3.Connection,
+    path: str | os.PathLike[str],
+    *,
+    size: int = 0,
+    label: str | None = None,
+    kind: str = "db",
+    source: str | None = None,
+) -> int:
+    """백업 파일 한 건을 기록합니다 (파일 자체는 지우지 않습니다)."""
+    cur = conn.execute(
+        """
+        INSERT INTO backups (label, path, bytes, kind, source, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (label, str(path), int(size), str(kind), source, now_iso()),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def list_backups(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM backups ORDER BY id DESC LIMIT ?", (int(limit),)
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 # ---------------------------------------------------------------- helpers

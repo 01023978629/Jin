@@ -39,6 +39,11 @@ REQUIRED = [
     "scripts/qa_batch.py",
     "scripts/sync_cases.py",
     "scripts/test_alert.py",
+    "scripts/run_watcher.py",
+    "scripts/generate_case_draft.py",
+    "scripts/check_github.py",
+    "scripts/backup_db.py",
+    "scripts/upgrade_jin.py",
     "scripts/start_all.ps1",
     "scripts/stop_all.ps1",
     "woocheol/__init__.py",
@@ -46,6 +51,12 @@ REQUIRED = [
     "woocheol/pipeline.py",
     "woocheol/checks.py",
     "woocheol/report.py",
+    "woocheol/watcher.py",
+    "woocheol/case_generator.py",
+    "woocheol/github_sync.py",
+    "woocheol/backup.py",
+    "woocheol/upgrade.py",
+    "woocheol/settings.py",
     "dashboard/__init__.py",
     "dashboard/server.py",
     "dashboard/index.html",
@@ -53,6 +64,15 @@ REQUIRED = [
     "pipelines/site-qa-check.json",
     "pipelines/case-publish-prep.json",
     "pipelines/quota-fallback-smoke.json",
+    "pipelines/github-pr-watch.json",
+    "config/budget.json",
+    "config/guard_rules.json",
+    "config/watch_dirs.json",
+    "config/repos.json",
+    "tests/test_watcher.py",
+    "tests/test_case_generator.py",
+    "tests/test_github_sync.py",
+    "tests/test_backup.py",
     "tests/fixtures/pipeline_steps.py",
     "tests/fixtures/fake_agent.py",
     "vendor/claudex-loop/LICENSE",
@@ -63,6 +83,10 @@ REQUIRED = [
 # 이 파일 자체는 검사 패턴을 담고 있으므로 건너뜁니다.
 ALLOWED_EMAIL_PARTS = ("example.com", "example.invalid", "users.noreply.github.com", "git@github.com")
 REPO_URL_HANDLE = "github.com/01023978629/"
+# 저장소 소유자 이름은 GitHub 계정 이름(@01023978629)이라 전화번호 패턴과 모양이 같습니다.
+# 이 계정은 README 의 공개 저장소 주소로 이미 공개된 신원이므로, "계정이름/저장소" 형태와
+# GitHub 주소 안의 값은 허용합니다.
+PUBLIC_GITHUB_HANDLE = "01023978629"
 SECRET_PATTERNS = [
     ("전화번호", re.compile(r"(?<!\d)01[016789][-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)")),
     ("이메일", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
@@ -119,6 +143,13 @@ class RepositoryTests(unittest.TestCase):
                         if label == "전화번호" and REPO_URL_HANDLE in line:
                             # 이 저장소의 공개 GitHub 주소에 들어 있는 계정 이름입니다.
                             continue
+                        if (
+                            label == "전화번호"
+                            and value == PUBLIC_GITHUB_HANDLE
+                            and f"{PUBLIC_GITHUB_HANDLE}/" in line
+                        ):
+                            # 공개 GitHub 계정 이름(저장소 소유자)입니다.
+                            continue
                         problems.append(f"{path.relative_to(ROOT)}:{number}: {label} 의심 → {value}")
         self.assertEqual(problems, [], "\n".join(problems))
 
@@ -170,13 +201,18 @@ class RepositoryTests(unittest.TestCase):
             "install_skills.ps1","run_loop.py doctor","register_task.ps1","loop_runs.db",
             "run_pipeline.py","run_dashboard.py","qa_batch.py","sync_cases.py",
             "max_usage_pct","70%","클로드_코덱스_작업명령",
+            "run_watcher.py","generate_case_draft.py","check_github.py",
+            "backup_db.py","upgrade_jin.py","watch_dirs.json","guard_rules.json",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, readme)
 
     def test_gitignore_keeps_customer_data_out(self):
         ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
-        for pattern in ("data/*.json", "data/pipeline_logs/", "data/logs/", "현장데이터*.json"):
+        for pattern in (
+            "data/*.json", "data/pipeline_logs/", "data/logs/", "현장데이터*.json",
+            "data/backups/", "data/case_drafts/", "config/*.local.json",
+        ):
             with self.subTest(pattern=pattern):
                 self.assertIn(pattern, ignore)
 
