@@ -148,6 +148,10 @@
     <button data-tab="photos">사진·내역서</button>
     <button data-tab="logs">파이프라인 로그</button>
     <button data-tab="watch">GitHub·워처</button>
+    <button data-tab="relay">24시간 릴레이</button>
+    <button data-tab="cycle">원싸이클</button>
+    <button data-tab="approval">승인 큐</button>
+    <button data-tab="publish">게시·개발</button>
     <button data-tab="settings">설정·백업</button>
   </nav>
 </header>
@@ -349,6 +353,123 @@
       </div>
     </div>
   </section>
+  <section class="tab" id="tab-relay">
+    <div class="cards" id="relay-cards">
+      <div class="card"><div class="label">릴레이 상태</div><div class="value" id="relay-state">-</div><div class="hint" id="relay-state-hint">기록 없음</div></div>
+      <div class="card"><div class="label">심장박동</div><div class="value" id="relay-beat">-</div><div class="hint">끊기면 interrupted</div></div>
+      <div class="card"><div class="label">완료 / 실패</div><div class="value" id="relay-tasks">-</div><div class="hint">이번 릴레이</div></div>
+      <div class="card"><div class="label">대기 일감</div><div class="value" id="relay-queued">-</div><div class="hint" id="relay-queued-hint">-</div></div>
+      <div class="card"><div class="label">승인 대기</div><div class="value" id="relay-approvals">-</div><div class="hint" id="relay-approvals-hint">대표 결정</div></div>
+    </div>
+    <div class="panel">
+      <h2>3AI 릴레이 — 클로드 → 코덱스1 → 코덱스2</h2>
+      <p class="muted">코덱스1이 한도에 걸리면 코덱스2가 이어받고, 둘 다 막히면 쉬었다가 스스로 다시 시작합니다. 게시·병합·돈은 승인 큐로만 올라갑니다.</p>
+      <div class="controls">
+        <label>바퀴 <input id="relay-cycles" type="number" min="0" max="10000" value="2" style="width:80px" /></label>
+        <label>끝낼 일 <input id="relay-max" type="number" min="0" max="10000" value="6" style="width:80px" /></label>
+        <button class="primary" id="relay-start">시작</button>
+        <button id="relay-dry">미리보기</button>
+        <button id="relay-stop">멈춤</button>
+        <button id="relay-recover">끊긴 것 정리</button>
+        <span class="status" id="relay-status"></span>
+      </div>
+      <h3>작업자 상태</h3>
+      <div id="relay-providers" class="muted">불러오는 중…</div>
+      <h3>다음에 할 일</h3>
+      <table>
+        <thead><tr><th>#</th><th>종류</th><th>할 일</th><th>상태</th><th>작업자</th><th>시도</th></tr></thead>
+        <tbody id="relay-task-rows"><tr><td colspan="6" class="empty">불러오는 중…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-cycle">
+    <div class="panel">
+      <h2>원싸이클 7단계 — 일 한 건이 한 바퀴를 다 돌았는가</h2>
+      <div class="controls">
+        <button class="primary" id="cycle-refresh">다시 판정</button>
+        <span class="status" id="cycle-status"></span>
+        <span class="muted" id="cycle-info"></span>
+      </div>
+      <div class="cards" id="cycle-stages" style="margin-top:12px"></div>
+    </div>
+    <div class="split">
+      <div class="panel">
+        <h2>막힌 고리</h2>
+        <div id="cycle-loops"><p class="empty">불러오는 중…</p></div>
+      </div>
+      <div class="panel">
+        <h2>비어 있는 곳</h2>
+        <div id="cycle-gaps" class="muted">불러오는 중…</div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>채널 × 현장</h2>
+      <div style="overflow:auto">
+        <table>
+          <thead><tr><th>현장</th><th>만물웹</th><th>블로그</th><th>당근</th><th>카카오맵</th><th>메타</th><th>스레드</th><th>빈 곳</th></tr></thead>
+          <tbody id="cycle-matrix"><tr><td colspan="8" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-approval">
+    <div class="panel">
+      <h2>승인 큐 — 대표가 누르기 전에는 나가지 않습니다</h2>
+      <div class="controls">
+        <span class="pill" id="approval-count">대기 0</span>
+        <button id="approval-refresh">새로고침</button>
+        <button id="approval-all">모두 승인</button>
+        <span class="status" id="approval-status"></span>
+      </div>
+      <p class="muted">병합 · 게시 · 돈이 걸린 일만 여기 올라옵니다. 승인하면 다음 단계(클로드·코덱스)가 이어서 합니다.</p>
+      <div class="drafts" id="approval-items"><p class="empty">불러오는 중…</p></div>
+    </div>
+    <div class="panel">
+      <h2>오늘 게시 한도 — 당근 하루 5건</h2>
+      <table>
+        <thead><tr><th>채널</th><th>오늘</th><th>한도</th><th>남음</th><th>예약된 날</th></tr></thead>
+        <tbody id="publish-limits"><tr><td colspan="5" class="empty">불러오는 중…</td></tr></tbody>
+      </table>
+      <h3>게시 큐</h3>
+      <table>
+        <thead><tr><th>날</th><th>채널</th><th>제목</th><th>상태</th><th></th></tr></thead>
+        <tbody id="publish-rows"><tr><td colspan="5" class="empty">불러오는 중…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-publish">
+    <div class="split">
+      <div class="panel">
+        <h2>웹 개발 — PR · CI</h2>
+        <p class="muted" id="webdev-info">불러오는 중…</p>
+        <table>
+          <thead><tr><th>저장소</th><th>워크플로</th><th>결과</th><th>링크</th></tr></thead>
+          <tbody id="webdev-runs"><tr><td colspan="4" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="panel">
+        <h2>개발 일감</h2>
+        <ul class="alerts" id="webdev-tasks"><li class="empty">불러오는 중…</li></ul>
+        <h3>코덱스 네이버 할 일</h3>
+        <ul class="alerts" id="codex-todo"><li class="empty">불러오는 중…</li></ul>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>사례 폴더 묶기 · 쇼츠</h2>
+      <div class="controls">
+        <input id="package-folder" type="text" placeholder="사례 작성/2026-11-23_○○아파트_보일러노출밸브" style="min-width:280px" />
+        <label><input id="package-dry" type="checkbox" checked /> 미리보기</label>
+        <label><input id="package-shorts" type="checkbox" checked /> 쇼츠</label>
+        <button class="primary" id="package-run">묶기</button>
+        <span class="status" id="package-status"></span>
+      </div>
+      <div id="package-result"><p class="empty">아직 묶지 않았습니다.</p></div>
+    </div>
+  </section>
+
 </main>
 
 <script>
@@ -843,7 +964,201 @@
     }
   }
 
+
+  // ------------------------------------------------------------ 24시간 릴레이
+
+  const STATE_LABEL = {
+    running: "돌고 있음", cooldown: "한도로 쉬는 중", completed: "끝남",
+    failed: "실패", interrupted: "끊김", stopped: "멈춤", idle: "대기"
+  };
+
+  async function loadRelay() {
+    try {
+      const data = await api("/api/relay");
+      const relay = data.relay || {};
+      const queue = data.queue || {};
+      const approvals = data.approvals || {};
+      $("#relay-state").textContent = STATE_LABEL[relay.status] || (relay.status || "-");
+      $("#relay-state").style.color = relay.status === "running" ? "var(--ok)" : (relay.status === "failed" || relay.status === "interrupted" ? "var(--bad)" : "");
+      $("#relay-state-hint").textContent = relay.id ? ("#" + relay.id + " · 사이클 " + (relay.cycles_completed || 0)) : "아직 돈 적 없음";
+      const beat = relay.heartbeat_at_age_s;
+      $("#relay-beat").textContent = beat == null ? "-" : (beat < 120 ? Math.round(beat) + "초 전" : Math.round(beat / 60) + "분 전");
+      $("#relay-tasks").textContent = (relay.tasks_done || 0) + " / " + (relay.tasks_failed || 0);
+      $("#relay-queued").textContent = queue.due ?? 0;
+      const byStatus = Object.entries(queue.by_status || {}).map(([key, value]) => key + " " + value).join(" · ");
+      $("#relay-queued-hint").textContent = byStatus || "큐 비어 있음";
+      $("#relay-approvals").textContent = approvals.pending ?? 0;
+      $("#relay-approvals-hint").textContent = (approvals.high_risk || 0) + "건 되돌리기 어려움";
+      const providers = relay.providers || {};
+      const parts = Object.entries(providers).map(([name, item]) => {
+        const state = item.cooling ? ("쉼 " + Math.round(item.cooldown_remaining_s) + "초") : "사용 가능";
+        return name + " — " + state + " (한도 " + (item.quota_hits || 0) + "회)";
+      });
+      $("#relay-providers").textContent = parts.length ? parts.join(" · ") : "작업자 없음";
+      const tasks = (await api("/api/work-queue?limit=15")).tasks || [];
+      $("#relay-task-rows").innerHTML = tasks.length
+        ? tasks.map((task) => '<tr><td>' + esc(task.id) + '</td><td>' + esc(task.kind) + '</td><td>' + esc(task.title)
+            + '</td><td><span class="pill ' + esc(task.status) + '">' + esc(task.status) + '</span></td><td>'
+            + esc(task.worker || "-") + '</td><td>' + esc(task.attempts) + "/" + esc(task.max_attempts) + '</td></tr>').join("")
+        : '<tr><td colspan="6" class="empty">할 일이 없습니다.</td></tr>';
+      if (data.stop_requested) say("#relay-status", "멈춤 표시가 있습니다 — 다음 사이클에서 끝납니다");
+    } catch (error) {
+      say("#relay-status", error.message, true);
+    }
+  }
+
+  async function relayStart(dry) {
+    try {
+      say("#relay-status", dry ? "미리보기 중…" : "시작하는 중…");
+      const result = await post("/api/relay/start", {
+        cycles: Number($("#relay-cycles").value) || 0,
+        max_tasks: Number($("#relay-max").value) || 0,
+        dry_run: !!dry
+      });
+      const summary = result.summary || {};
+      say("#relay-status", dry
+        ? ("미리보기: " + (summary.tasks_done || 0) + "건 할 수 있음 · " + (summary.status || ""))
+        : ("시작했습니다 (PID " + result.pid + ")"));
+      await loadRelay();
+    } catch (error) { say("#relay-status", error.message, true); }
+  }
+
+  // ------------------------------------------------------------ 원싸이클
+
+  async function loadCycle(refresh) {
+    try {
+      const data = await api("/api/one-cycle" + (refresh ? "?refresh=1" : ""));
+      const stages = data.by_stage || {};
+      $("#cycle-stages").innerHTML = Object.entries(stages).map(([key, item]) =>
+        '<div class="card"><div class="label">' + esc(item.label) + '</div><div class="value">'
+        + esc(item.closed) + '</div><div class="hint">열림 ' + esc(item.open) + ' · ' + esc(item.owner) + '</div></div>'
+      ).join("") || '<p class="empty">저장된 판정이 없습니다 — 다시 판정을 누르세요.</p>';
+      const loops = data.open_loops || [];
+      $("#cycle-loops").innerHTML = loops.length ? loops.map((bucket) =>
+        '<div style="margin-bottom:10px"><strong>' + esc(bucket.label) + '</strong> <span class="muted">(' + esc(bucket.owner) + ' · '
+        + esc(bucket.count) + '곳)</span><ul class="findings">'
+        + (bucket.sites || []).slice(0, 8).map((site) => '<li>' + esc(site.name) + ' — ' + esc(site.reason) + '</li>').join("")
+        + '</ul></div>'
+      ).join("") : '<p class="empty">막힌 고리가 없습니다.</p>';
+      const gaps = [];
+      if ((data.unknown_sources || []).length) gaps.push("출처 모름: " + data.unknown_sources.join(", "));
+      if ((data.missing_statements || []).length) gaps.push("내역서 없음: " + data.missing_statements.join(", "));
+      if ((data.unpaid || []).length) gaps.push("수금 열림: " + data.unpaid.join(", "));
+      $("#cycle-gaps").innerHTML = gaps.length ? gaps.map((line) => '<p>' + esc(line) + '</p>').join("") : '<p class="empty">비어 있는 곳이 없습니다.</p>';
+      const matrix = data.channel_gap || [];
+      const mark = (value) => value ? "○" : "·";
+      $("#cycle-matrix").innerHTML = matrix.length ? matrix.map((row) =>
+        '<tr><td>' + esc(row.name) + '</td>'
+        + ['manmool', 'naver_blog', 'danggeun', 'kakaomap', 'meta', 'threads'].map((key) => '<td>' + mark((row.cells || {})[key]) + '</td>').join("")
+        + '<td class="muted">' + esc((row.gap || []).join(", ") || "다 채움") + '</td></tr>'
+      ).join("") : '<tr><td colspan="8" class="empty">현장 판정이 없습니다.</td></tr>';
+      $("#cycle-info").textContent = "현장 " + (data.count || 0) + "곳 · " + shortTime(data.at);
+    } catch (error) { say("#cycle-status", error.message, true); }
+  }
+
+  // ------------------------------------------------------------ 승인 큐
+
+  async function loadApprovals() {
+    try {
+      const data = await api("/api/approvals?status=pending");
+      const items = data.items || [];
+      approvalCache.clear();
+      items.forEach((item) => approvalCache.set(String(item.id), item));
+      $("#approval-count").textContent = "대기 " + (data.pending || 0) + " · 되돌리기 어려움 " + (data.high_risk || 0);
+      $("#approval-items").innerHTML = items.length ? items.map((item) => {
+        const payload = item.payload || {};
+        const detail = payload.url || payload.file || payload.note || payload.output || "";
+        const draftBody = payload.body || payload.draft || "";
+        return '<div class="draft"><div class="head"><div><span class="pill ' + esc(item.risk) + '">' + esc(item.kind) + '</span> '
+          + '<strong>' + esc(item.title) + '</strong></div><div><button data-approve="' + esc(item.id) + '">승인</button> '
+          + '<button data-reject="' + esc(item.id) + '">거절</button>'
+          + (draftBody ? ' <button data-copy="' + esc(item.id) + '">초안 복사</button>' : "")
+          + '</div></div>'
+          + '<p class="muted">' + esc(item.summary || "") + '</p>'
+          + (detail ? '<p class="muted">' + esc(String(detail).slice(0, 300)) + '</p>' : "")
+          + (draftBody ? '<pre class="log">' + esc(String(draftBody).slice(0, 1500)) + '</pre>' : "")
+          + '<p class="muted">' + shortTime(item.created_at) + ' · ' + esc(item.requested_by || "") + '</p></div>';
+      }).join("") : '<p class="empty">대기 중인 승인이 없습니다.</p>';
+      await loadPublish();
+    } catch (error) { say("#approval-status", error.message, true); }
+  }
+
+  async function loadPublish() {
+    try {
+      const data = await api("/api/publish-queue");
+      const rows = (data.channels || []).map((channel) =>
+        '<tr><td>' + esc(channel.channel) + '</td><td>' + esc(channel.used) + '</td><td>' + esc(channel.limit)
+        + '</td><td>' + esc(channel.remaining) + '</td><td class="muted">' + esc((channel.reserved_days || []).join(", ")) + '</td></tr>'
+      );
+      $("#publish-limits").innerHTML = rows.length ? rows.join("") : '<tr><td colspan="5" class="empty">한도 설정이 없습니다.</td></tr>';
+      const items = [...(data.items || []), ...(data.upcoming || [])];
+      $("#publish-rows").innerHTML = items.length ? items.map((item) =>
+        '<tr><td>' + esc(item.scheduled_for || shortTime(item.created_at).slice(0, 10)) + '</td><td>' + esc(item.channel)
+        + '</td><td>' + esc(item.title || "-") + '</td><td><span class="pill ' + esc(item.status) + '">' + esc(item.status) + '</span></td>'
+        + '<td>' + (item.status === "posted" ? '<span class="muted">올림</span>' : '<button data-posted="' + esc(item.id) + '">올림 표시</button>') + '</td></tr>'
+      ).join("") : '<tr><td colspan="5" class="empty">게시 큐가 비어 있습니다.</td></tr>';
+    } catch (error) { say("#approval-status", error.message, true); }
+  }
+
+  // ------------------------------------------------------------ 게시·개발
+
+  async function loadWebDev() {
+    try {
+      const data = await api("/api/web-dev");
+      const summary = data.summary || {};
+      $("#webdev-info").textContent = "PR " + (summary.prs ?? (data.prs || []).length) + " · 실패한 실행 " + ((data.failed_runs || []).length)
+        + " · 저장소 " + ((summary.repos || []).join(", ") || "-") + " · " + shortTime(data.report_at);
+      const runs = (data.failed_runs || []).slice(0, 8);
+      $("#webdev-runs").innerHTML = runs.length ? runs.map((run) =>
+        '<tr><td>' + esc(run.repo) + '</td><td>' + esc(run.workflow) + '</td><td><span class="pill failed">' + esc(run.conclusion)
+        + '</span></td><td><a href="' + esc(run.url) + '" target="_blank" rel="noopener">보기</a></td></tr>'
+      ).join("") : '<tr><td colspan="4" class="empty">실패한 실행이 없습니다.</td></tr>';
+      const tasks = data.dev_tasks || [];
+      $("#webdev-tasks").innerHTML = tasks.length ? tasks.map((task) =>
+        '<li><span>' + esc(task.kind) + ' · ' + esc(task.title) + '</span><span class="pill ' + esc(task.status) + '">' + esc(task.status) + '</span></li>'
+      ).join("") : '<li class="empty">개발 일감이 없습니다.</li>';
+      const todo = await api("/api/codex-todo");
+      const waiting = todo.waiting_naver || [];
+      $("#codex-todo").innerHTML = waiting.length ? waiting.map((item) =>
+        '<li><span>' + esc(item.text) + '</span><span class="pill waiting">' + esc(item.status) + '</span></li>'
+      ).join("") : '<li class="empty">코덱스 네이버 일이 없습니다.</li>';
+    } catch (error) { say("#package-status", error.message, true); }
+  }
+
+  async function runPackage() {
+    const folder = $("#package-folder").value.trim();
+    if (!folder) { say("#package-status", "사례 폴더를 적어 주세요", true); return; }
+    $("#package-run").disabled = true;
+    try {
+      say("#package-status", "묶는 중…");
+      const result = await post("/api/package", {
+        folder: folder,
+        dry_run: $("#package-dry").checked,
+        shorts: $("#package-shorts").checked
+      });
+      const drafts = result.drafts || {};
+      const lines = [
+        "<strong>" + esc(result.site || "") + " " + esc(result.work || "") + "</strong>",
+        "사진 " + ((result.photos || {}).total || 0) + "장 · 초안 막힘 " + (drafts.blocked || 0) + " · 걸림 " + (drafts.warn || 0)
+      ];
+      if (result.dry_run) {
+        lines.push("미리보기입니다 — 파일을 쓰지 않았습니다.");
+      } else {
+        Object.entries(result.outputs || {}).forEach(([key, value]) => lines.push(esc(key) + ": " + esc(value)));
+        if (result.shorts) lines.push("쇼츠: " + esc(result.shorts.out || result.shorts.reason || ""));
+      }
+      (result.warnings || []).forEach((warning) => lines.push("⚠ " + esc(warning)));
+      $("#package-result").innerHTML = "<p>" + lines.join("<br>") + "</p>";
+      say("#package-status", result.dry_run ? "미리보기 끝" : "묶었습니다");
+    } catch (error) {
+      say("#package-status", error.message, true);
+    } finally {
+      $("#package-run").disabled = false;
+    }
+  }
+
   // ------------------------------------------------------------ 이벤트
+
 
   $("#tabs").addEventListener("click", async (event) => {
     const button = event.target.closest("button[data-tab]");
@@ -854,6 +1169,10 @@
       if (button.dataset.tab === "cases") { await loadSites(); await loadCases(); }
       if (button.dataset.tab === "logs") { fillRunSelects((await api("/api/summary")).runs || []); }
       if (button.dataset.tab === "settings") { await loadBackups(); }
+      if (button.dataset.tab === "relay") { await loadRelay(); }
+      if (button.dataset.tab === "cycle") { await loadCycle(false); }
+      if (button.dataset.tab === "approval") { await loadApprovals(); }
+      if (button.dataset.tab === "publish") { await loadWebDev(); await loadPublish(); }
     } catch (error) { say("#status", error.message, true); }
   });
 
@@ -977,6 +1296,71 @@
     }
   });
 
+
+  $("#relay-start").addEventListener("click", () => relayStart(false));
+  $("#relay-dry").addEventListener("click", () => relayStart(true));
+  $("#relay-stop").addEventListener("click", async () => {
+    try {
+      const result = await post("/api/relay/stop", {});
+      say("#relay-status", result.note || "멈춤 표시를 남겼습니다");
+      await loadRelay();
+    } catch (error) { say("#relay-status", error.message, true); }
+  });
+  $("#relay-recover").addEventListener("click", async () => {
+    try {
+      const result = await post("/api/relay/recover", { stale_minutes: 10 });
+      say("#relay-status", "끊긴 실행 " + result.interrupted + " · 되돌린 일감 " + result.requeued);
+      await loadRelay();
+    } catch (error) { say("#relay-status", error.message, true); }
+  });
+  $("#cycle-refresh").addEventListener("click", async () => {
+    say("#cycle-status", "다시 판정하는 중…");
+    await loadCycle(true);
+    say("#cycle-status", "판정을 새로 했습니다");
+  });
+  $("#approval-refresh").addEventListener("click", loadApprovals);
+  $("#approval-all").addEventListener("click", async () => {
+    const items = [...document.querySelectorAll("#approval-items button[data-approve]")];
+    for (const button of items) {
+      try { await post("/api/approvals/" + button.dataset.approve + "/approve", {}); } catch (error) {}
+    }
+    say("#approval-status", items.length + "건을 승인했습니다");
+    await loadApprovals();
+  });
+  const approvalCache = new Map();
+
+  $("#approval-items").addEventListener("click", async (event) => {
+    const copy = event.target.closest("button[data-copy]");
+    if (copy) {
+      const item = approvalCache.get(String(copy.dataset.copy)) || {};
+      const body = ((item.payload || {}).body || (item.payload || {}).draft || "");
+      try {
+        await navigator.clipboard.writeText(body);
+        say("#approval-status", "초안을 복사했습니다");
+      } catch (error) { say("#approval-status", "복사하지 못했습니다 — 본문을 직접 선택하세요", true); }
+      return;
+    }
+    const approve = event.target.closest("button[data-approve]");
+    const reject = event.target.closest("button[data-reject]");
+    if (!approve && !reject) return;
+    const id = (approve || reject).dataset[approve ? "approve" : "reject"];
+    try {
+      await post("/api/approvals/" + id + (approve ? "/approve" : "/reject"), {});
+      say("#approval-status", approve ? "승인했습니다" : "거절했습니다");
+      await loadApprovals();
+    } catch (error) { say("#approval-status", error.message, true); }
+  });
+  $("#publish-rows").addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-posted]");
+    if (!button) return;
+    try {
+      await post("/api/publish-queue/" + button.dataset.posted + "/posted", {});
+      say("#approval-status", "올림으로 표시했습니다");
+      await loadPublish();
+    } catch (error) { say("#approval-status", error.message, true); }
+  });
+  $("#package-run").addEventListener("click", runPackage);
+
   $("#backup-refresh").addEventListener("click", loadBackups);
   $("#refresh").addEventListener("click", () => refresh());
 
@@ -994,6 +1378,10 @@
       renderRuns(summary.runs);
       if (selectedRun) await loadRun(selectedRun);
       await loadAlerts();
+      const active = document.querySelector("#tabs button.active");
+      if (active && active.dataset.tab === "relay") await loadRelay();
+      if (active && active.dataset.tab === "approval") await loadApprovals();
+      if (active && active.dataset.tab === "cycle") await loadCycle(false);
       $("#dot").style.background = "var(--ok)";
     } catch (error) {
       $("#dot").style.background = "var(--bad)";

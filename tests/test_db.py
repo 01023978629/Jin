@@ -176,16 +176,16 @@ class ExtendedSchemaTests(unittest.TestCase):
         db.ensure_schema(self.conn)
         self.assertEqual(db.schema_version(self.conn), db.SCHEMA_VERSION)
         self.assertEqual(db.get_run(self.conn, run_id)["verdict"], "APPROVED")
-        # v2·v3 표도 새로 생깁니다.
+        # v2·v3·v4 표도 새로 생깁니다.
         self.conn.execute("SELECT COUNT(*) FROM pipeline_steps").fetchone()
         self.conn.execute("SELECT COUNT(*) FROM watcher_state").fetchone()
 
-    def test_v2_database_migrates_to_v3(self):
+    def test_v2_database_migrates_to_latest(self):
         run_id = db.start_run(self.conn, kind="pipeline", mode="pipeline")
         self.conn.execute("UPDATE meta SET value = '2' WHERE key = 'schema_version'")
         self.conn.commit()
         db.ensure_schema(self.conn)
-        self.assertEqual(db.schema_version(self.conn), "3")
+        self.assertEqual(db.schema_version(self.conn), db.SCHEMA_VERSION)
         self.assertEqual(db.get_run(self.conn, run_id)["kind"], "pipeline")
         db.upsert_watcher_state(
             self.conn, watch_key="w", path="/tmp/a.jpg", size=3, mtime=1.5, sha256="abc"

@@ -13,6 +13,11 @@
 - ``alerts``         — 오류·한도·완료 알림 큐 (운영부가 읽어 표시)
 - ``watcher_state``  — 폴더 감시가 마지막으로 본 파일 크기·수정시각·해시 (v3)
 - ``backups``        — DB 백업 기록 (경로·크기·만든 시각, v3)
+- ``work_queue``     — 클로드가 정하고 코덱스가 집어 가는 일감 큐 (v4)
+- ``approval_queue`` — 대표 승인이 필요한 일 (병합·게시·돈, v4)
+- ``relay_runs``     — 24시간 3AI 릴레이 실행과 심장박동·체크포인트 (v4)
+- ``one_cycle_sites``— 원싸이클 7단계 현장 판정 결과 (v4)
+- ``publish_queue``  — 채널 게시 큐와 당근 하루 5건 한도 (v4)
 - ``meta``           — 스키마 버전
 
 시간은 모두 ISO 8601 문자열에 로컬 시간대 오프셋을 붙여 저장합니다
@@ -28,8 +33,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-SCHEMA_VERSION = "3"
-MIGRATABLE_VERSIONS = ("1", "2")
+SCHEMA_VERSION = "4"
+MIGRATABLE_VERSIONS = ("1", "2", "3")
 DEFAULT_DB_NAME = "loop_runs.db"
 
 STATUSES = ("running", "completed", "failed", "interrupted", "abandoned")
@@ -205,6 +210,109 @@ CREATE INDEX IF NOT EXISTS ix_backups_created ON backups(created_at DESC, id DES
 
 CREATE VIEW IF NOT EXISTS v_latest_runs AS
     SELECT * FROM runs ORDER BY id DESC;
+
+CREATE TABLE IF NOT EXISTS work_queue (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_key     TEXT NOT NULL UNIQUE,
+    source       TEXT,
+    kind         TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    payload      TEXT,
+    priority     INTEGER NOT NULL DEFAULT 5,
+    status       TEXT NOT NULL DEFAULT 'queued',
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    worker       TEXT,
+    run_id       INTEGER,
+    not_before   TEXT,
+    lease_until  REAL,
+    claimed_at   TEXT,
+    finished_at  TEXT,
+    error        TEXT,
+    result       TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_work_status ON work_queue(status, priority DESC, id);
+CREATE INDEX IF NOT EXISTS ix_work_worker ON work_queue(worker, status);
+
+CREATE TABLE IF NOT EXISTS approval_queue (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_key      TEXT NOT NULL UNIQUE,
+    kind          TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    summary       TEXT,
+    payload       TEXT,
+    risk          TEXT NOT NULL DEFAULT 'medium',
+    status        TEXT NOT NULL DEFAULT 'pending',
+    requested_by  TEXT,
+    run_id        INTEGER,
+    decided_by    TEXT,
+    decision_note TEXT,
+    created_at    TEXT NOT NULL,
+    decided_at    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS ix_approval_status ON approval_queue(status, id DESC);
+CREATE INDEX IF NOT EXISTS ix_approval_kind   ON approval_queue(kind, status);
+
+CREATE TABLE IF NOT EXISTS relay_runs (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    cycle_key        TEXT,
+    status           TEXT NOT NULL,
+    stage            TEXT,
+    active_provider  TEXT,
+    workers          TEXT,
+    cycles_completed INTEGER NOT NULL DEFAULT 0,
+    tasks_done       INTEGER NOT NULL DEFAULT 0,
+    tasks_failed     INTEGER NOT NULL DEFAULT 0,
+    checkpoint       TEXT,
+    detail           TEXT,
+    error            TEXT,
+    started_at       TEXT NOT NULL,
+    started_epoch    REAL NOT NULL,
+    heartbeat_at     TEXT,
+    finished_at      TEXT,
+    duration_s       REAL
+);
+
+CREATE INDEX IF NOT EXISTS ix_relay_status ON relay_runs(status, id DESC);
+
+CREATE TABLE IF NOT EXISTS one_cycle_sites (
+    site_key    TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    aliases     TEXT,
+    sources     TEXT,
+    stages      TEXT,
+    open_stages TEXT,
+    blocked     TEXT,
+    work_date   TEXT,
+    partner     TEXT,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_one_cycle_open ON one_cycle_sites(work_date DESC);
+
+CREATE TABLE IF NOT EXISTS publish_queue (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_key     TEXT UNIQUE,
+    channel       TEXT NOT NULL,
+    case_key      TEXT,
+    title         TEXT,
+    body          TEXT,
+    status        TEXT NOT NULL DEFAULT 'queued',
+    scheduled_for TEXT,
+    posted_at     TEXT,
+    url           TEXT,
+    origin        TEXT NOT NULL DEFAULT 'local',
+    approval_id   INTEGER,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_publish_channel_day ON publish_queue(channel, scheduled_for);
+CREATE INDEX IF NOT EXISTS ix_publish_status ON publish_queue(status, id DESC);
 """
 
 
@@ -496,6 +604,13 @@ def counts(conn: sqlite3.Connection) -> dict[str, int]:
         "sites": one("SELECT COUNT(*) FROM sites"),
         "cases": one("SELECT COUNT(*) FROM cases"),
         "open_alerts": one("SELECT COUNT(*) FROM alerts WHERE status = 'open'"),
+        "work_queued": one("SELECT COUNT(*) FROM work_queue WHERE status = 'queued'"),
+        "approvals_pending": one("SELECT COUNT(*) FROM approval_queue WHERE status = 'pending'"),
+        "one_cycle_open": one(
+            "SELECT COUNT(*) FROM one_cycle_sites"
+            " WHERE open_stages IS NOT NULL AND open_stages NOT IN ('[]', '')"
+        ),
+        "publish_queued": one("SELECT COUNT(*) FROM publish_queue WHERE status IN ('queued', 'staged')"),
     }
 
 
@@ -960,6 +1075,841 @@ def list_backups(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, An
         "SELECT * FROM backups ORDER BY id DESC LIMIT ?", (int(limit),)
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+# ---------------------------------------------------------------- work queue (v4)
+
+WORK_STATUSES = ("queued", "running", "done", "failed", "cancelled", "blocked")
+DEFAULT_PRIORITY = 5
+DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_LEASE_S = 900.0
+
+
+def _epoch(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value)).timestamp()
+    except ValueError:
+        return None
+
+
+def _due(value: str | None) -> bool:
+    """``not_before`` 가 지났는지 (비어 있으면 바로 할 수 있음)."""
+    stamp = _epoch(value)
+    return stamp is None or stamp <= datetime.now().timestamp()
+
+
+def enqueue_task(
+    conn: sqlite3.Connection,
+    *,
+    task_key: str,
+    kind: str,
+    title: str,
+    payload: Mapping[str, Any] | None = None,
+    source: str | None = None,
+    priority: int = DEFAULT_PRIORITY,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    not_before: str | None = None,
+    run_id: int | None = None,
+) -> dict[str, Any]:
+    """일감을 큐에 넣습니다. 같은 ``task_key`` 가 있으면 그 행을 돌려줍니다.
+
+    이미 있는 일은 다시 넣어도 새 행을 만들지 않습니다(중복 방지). 끝난 일을
+    다시 하려면 ``requeue_task`` 로 되살리세요.
+    """
+    key = str(task_key or "").strip()
+    if not key:
+        raise ValueError("task_key 가 필요합니다")
+    if not str(title or "").strip():
+        raise ValueError("title 이 필요합니다")
+    stamp = now_iso()
+    cur = conn.execute(
+        """
+        INSERT INTO work_queue (task_key, source, kind, title, payload, priority, status,
+                                attempts, max_attempts, run_id, not_before, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?)
+        ON CONFLICT(task_key) DO NOTHING
+        """,
+        (
+            key,
+            source,
+            str(kind),
+            str(title).strip(),
+            _json(dict(payload)) if payload is not None else None,
+            int(priority),
+            max(1, int(max_attempts)),
+            run_id,
+            not_before,
+            stamp,
+            stamp,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM work_queue WHERE task_key = ?", (key,)).fetchone()
+    task = _decode_task(row)
+    task["created"] = cur.rowcount > 0
+    return task
+
+
+def _decode_task(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    item = dict(row)
+    item["payload"] = _loads(item.get("payload"))
+    item["result"] = _loads(item.get("result"))
+    return item
+
+
+def get_task(conn: sqlite3.Connection, task_id: int) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM work_queue WHERE id = ?", (int(task_id),)).fetchone()
+    return _decode_task(row)
+
+
+def get_task_by_key(conn: sqlite3.Connection, task_key: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM work_queue WHERE task_key = ?", (str(task_key),)).fetchone()
+    return _decode_task(row)
+
+
+def expire_leases(conn: sqlite3.Connection, now: float | None = None) -> int:
+    """임대 시간이 지난 ``running`` 일을 다시 대기로 돌립니다 (PC 꺼짐·중단 복구)."""
+    stamp = float(now) if now is not None else datetime.now().timestamp()
+    cur = conn.execute(
+        """
+        UPDATE work_queue
+           SET status = 'queued', worker = NULL, lease_until = NULL,
+               error = COALESCE(error, '임대 시간이 지나 되돌렸습니다'), updated_at = ?
+         WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until < ?
+        """,
+        (now_iso(), stamp),
+    )
+    conn.commit()
+    return cur.rowcount
+
+
+def claim_task(
+    conn: sqlite3.Connection,
+    *,
+    worker: str | None = None,
+    lease_s: float = DEFAULT_LEASE_S,
+    kinds: Iterable[str] | None = None,
+    exclude_kinds: Iterable[str] | None = None,
+    only_ids: Iterable[int] | None = None,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """가장 급한 대기 일감 하나를 집어 ``running`` 으로 바꿉니다.
+
+    우선순위가 높은 것(숫자가 큰 것) 먼저, 같으면 먼저 들어온 것 먼저입니다.
+    ``not_before`` 가 아직인 일(한도 대기·재시도 대기)은 건너뜁니다.
+    """
+    stamp_now = float(now) if now is not None else datetime.now().timestamp()
+    expire_leases(conn, now=stamp_now)
+    sql = (
+        "SELECT * FROM work_queue WHERE status = 'queued' "
+        "  AND (not_before IS NULL OR not_before <= ?)"
+    )
+    params: list[Any] = [now_iso()]
+    kinds_list = [str(item) for item in kinds] if kinds else []
+    exclude_list = [str(item) for item in exclude_kinds] if exclude_kinds else []
+    if kinds_list:
+        sql += " AND kind IN (" + ",".join("?" * len(kinds_list)) + ")"
+        params.extend(kinds_list)
+    if exclude_list:
+        sql += " AND kind NOT IN (" + ",".join("?" * len(exclude_list)) + ")"
+        params.extend(exclude_list)
+    ids_list = [int(item) for item in only_ids] if only_ids else []
+    if ids_list:
+        sql += " AND id IN (" + ",".join("?" * len(ids_list)) + ")"
+        params.extend(ids_list)
+    sql += " ORDER BY priority DESC, id ASC LIMIT 1"
+    row = conn.execute(sql, params).fetchone()
+    if row is None:
+        return None
+    conn.execute(
+        """
+        UPDATE work_queue
+           SET status = 'running', worker = ?, attempts = attempts + 1,
+               claimed_at = ?, lease_until = ?, updated_at = ?
+         WHERE id = ? AND status = 'queued'
+        """,
+        (
+            worker,
+            now_iso(),
+            stamp_now + float(lease_s),
+            now_iso(),
+            int(row["id"]),
+        ),
+    )
+    conn.commit()
+    return get_task(conn, int(row["id"]))
+
+
+def finish_task(
+    conn: sqlite3.Connection,
+    task_id: int,
+    *,
+    result: Mapping[str, Any] | str | None = None,
+    status: str = "done",
+    worker: str | None = None,
+) -> bool:
+    """일감을 끝냅니다(``done``·``blocked``·``cancelled``)."""
+    if status not in ("done", "blocked", "cancelled"):
+        raise ValueError(f"끝 상태로 쓸 수 없습니다: {status}")
+    if isinstance(result, Mapping):
+        result_text = _json(dict(result))
+    else:
+        result_text = str(result) if result is not None else None
+    cur = conn.execute(
+        """
+        UPDATE work_queue
+           SET status = ?, result = COALESCE(?, result), worker = COALESCE(?, worker),
+               lease_until = NULL, finished_at = ?, updated_at = ?, error = NULL
+         WHERE id = ? AND status = 'running'
+        """,
+        (status, result_text, worker, now_iso(), now_iso(), int(task_id)),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def fail_task(
+    conn: sqlite3.Connection,
+    task_id: int,
+    error: str,
+    *,
+    retry_backoff_s: float = 30.0,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """일감 실패. 시도가 남았으면 ``not_before`` 를 미뤄 다시 대기시킵니다."""
+    task = get_task(conn, int(task_id))
+    if task is None:
+        return None
+    stamp_now = float(now) if now is not None else datetime.now().timestamp()
+    attempts = int(task.get("attempts") or 0)
+    max_attempts = int(task.get("max_attempts") or DEFAULT_MAX_ATTEMPTS)
+    if attempts >= max_attempts:
+        conn.execute(
+            """
+            UPDATE work_queue
+               SET status = 'failed', error = ?, lease_until = NULL,
+                   finished_at = ?, updated_at = ?
+             WHERE id = ?
+            """,
+            (str(error), now_iso(), now_iso(), int(task_id)),
+        )
+        conn.commit()
+        return get_task(conn, int(task_id))
+    delay = max(0.0, float(retry_backoff_s)) * (2 ** max(0, attempts - 1))
+    not_before = datetime.fromtimestamp(stamp_now + delay).astimezone().isoformat(timespec="seconds")
+    conn.execute(
+        """
+        UPDATE work_queue
+           SET status = 'queued', error = ?, worker = NULL, lease_until = NULL,
+               not_before = ?, updated_at = ?
+         WHERE id = ?
+        """,
+        (str(error), not_before, now_iso(), int(task_id)),
+    )
+    conn.commit()
+    return get_task(conn, int(task_id))
+
+
+def requeue_task(conn: sqlite3.Connection, task_id: int, *, reset_attempts: bool = True) -> bool:
+    """끝난·실패한 일을 다시 대기로 되살립니다."""
+    sql = (
+        "UPDATE work_queue SET status = 'queued', worker = NULL, not_before = NULL,"
+        " lease_until = NULL, finished_at = NULL, error = NULL, updated_at = ?"
+    )
+    if reset_attempts:
+        sql += ", attempts = 0"
+    sql += " WHERE id = ?"
+    cur = conn.execute(sql, (now_iso(), int(task_id)))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def cancel_task(conn: sqlite3.Connection, task_id: int, reason: str | None = None) -> bool:
+    cur = conn.execute(
+        """
+        UPDATE work_queue SET status = 'cancelled', worker = NULL, lease_until = NULL,
+               error = COALESCE(?, error), finished_at = ?, updated_at = ?
+         WHERE id = ? AND status IN ('queued', 'running', 'failed', 'blocked')
+        """,
+        (reason, now_iso(), now_iso(), int(task_id)),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def list_tasks(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = None,
+    kind: str | None = None,
+    worker: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status:
+        clauses.append("status = ?")
+        params.append(str(status))
+    if kind:
+        clauses.append("kind = ?")
+        params.append(str(kind))
+    if worker:
+        clauses.append("worker = ?")
+        params.append(str(worker))
+    sql = "SELECT * FROM work_queue"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY priority DESC, id ASC LIMIT ?"
+    params.append(int(limit))
+    return [_decode_task(row) for row in conn.execute(sql, params)]  # type: ignore[misc]
+
+
+def task_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    by_status = {
+        row["status"]: int(row["n"])
+        for row in conn.execute("SELECT status, COUNT(*) AS n FROM work_queue GROUP BY status")
+    }
+    due = conn.execute(
+        "SELECT COUNT(*) AS n FROM work_queue WHERE status = 'queued'"
+        " AND (not_before IS NULL OR not_before <= ?)",
+        (now_iso(),),
+    ).fetchone()
+    return {
+        "total": sum(by_status.values()),
+        "by_status": by_status,
+        "due": int(due["n"]) if due else 0,
+    }
+
+
+# ---------------------------------------------------------------- approval queue (v4)
+
+APPROVAL_STATUSES = ("pending", "approved", "rejected", "cancelled", "expired")
+APPROVAL_KINDS = ("merge", "publish", "billing", "deploy", "purchase", "other")
+APPROVAL_RISKS = ("low", "medium", "high")
+
+
+def request_approval(
+    conn: sqlite3.Connection,
+    *,
+    item_key: str,
+    kind: str,
+    title: str,
+    summary: str | None = None,
+    payload: Mapping[str, Any] | None = None,
+    risk: str = "medium",
+    requested_by: str = "claude",
+    run_id: int | None = None,
+) -> dict[str, Any]:
+    """대표 승인 큐에 항목을 넣습니다 (같은 ``item_key`` 는 한 번만)."""
+    key = str(item_key or "").strip()
+    if not key:
+        raise ValueError("item_key 가 필요합니다")
+    if kind not in APPROVAL_KINDS:
+        raise ValueError(f"알 수 없는 승인 종류: {kind}")
+    if risk not in APPROVAL_RISKS:
+        raise ValueError(f"알 수 없는 위험도: {risk}")
+    if not str(title or "").strip():
+        raise ValueError("title 이 필요합니다")
+    cur = conn.execute(
+        """
+        INSERT INTO approval_queue (item_key, kind, title, summary, payload, risk, status,
+                                    requested_by, run_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+        ON CONFLICT(item_key) DO NOTHING
+        """,
+        (
+            key,
+            str(kind),
+            str(title).strip(),
+            summary,
+            _json(dict(payload)) if payload is not None else None,
+            str(risk),
+            requested_by,
+            run_id,
+            now_iso(),
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM approval_queue WHERE item_key = ?", (key,)).fetchone()
+    item = _decode_approval(row)
+    item["created"] = cur.rowcount > 0
+    return item
+
+
+def _decode_approval(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    item = dict(row)
+    item["payload"] = _loads(item.get("payload"))
+    return item
+
+
+def get_approval(conn: sqlite3.Connection, item_id: int) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM approval_queue WHERE id = ?", (int(item_id),)).fetchone()
+    return _decode_approval(row)
+
+
+def decide_approval(
+    conn: sqlite3.Connection,
+    item_id: int,
+    *,
+    approve: bool,
+    decided_by: str = "owner",
+    note: str | None = None,
+) -> dict[str, Any] | None:
+    """대표 결정을 기록합니다. ``pending`` 인 항목만 바꿉니다 (한 번만)."""
+    row = conn.execute("SELECT * FROM approval_queue WHERE id = ?", (int(item_id),)).fetchone()
+    if row is None:
+        return None
+    status = "approved" if approve else "rejected"
+    if str(row["status"]) != "pending":
+        item = _decode_approval(row)
+        item["changed"] = False  # type: ignore[index]
+        return item
+    conn.execute(
+        """
+        UPDATE approval_queue SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?
+         WHERE id = ? AND status = 'pending'
+        """,
+        (status, decided_by, note, now_iso(), int(item_id)),
+    )
+    conn.commit()
+    item = get_approval(conn, int(item_id))
+    item["changed"] = True  # type: ignore[index]
+    return item
+
+
+def list_approvals(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = "pending",
+    kind: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status:
+        clauses.append("status = ?")
+        params.append(str(status))
+    if kind:
+        clauses.append("kind = ?")
+        params.append(str(kind))
+    sql = "SELECT * FROM approval_queue"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(int(limit))
+    return [_decode_approval(row) for row in conn.execute(sql, params)]  # type: ignore[misc]
+
+
+def approval_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    by_status = {
+        row["status"]: int(row["n"])
+        for row in conn.execute("SELECT status, COUNT(*) AS n FROM approval_queue GROUP BY status")
+    }
+    by_kind = {
+        row["kind"]: int(row["n"])
+        for row in conn.execute(
+            "SELECT kind, COUNT(*) AS n FROM approval_queue WHERE status = 'pending' GROUP BY kind"
+        )
+    }
+    return {"by_status": by_status, "pending_by_kind": by_kind, "pending": by_status.get("pending", 0)}
+
+
+def expire_approvals(conn: sqlite3.Connection, hours: float = 72.0) -> int:
+    """오래된 대기 항목을 만료 처리합니다 (그대로 두면 쌓이기만 합니다)."""
+    cutoff = (datetime.now().astimezone() - timedelta(hours=float(hours))).isoformat(timespec="seconds")
+    cur = conn.execute(
+        "UPDATE approval_queue SET status = 'expired', decided_at = ?"
+        " WHERE status = 'pending' AND created_at < ?",
+        (now_iso(), cutoff),
+    )
+    conn.commit()
+    return cur.rowcount
+
+
+# ---------------------------------------------------------------- relay runs (v4)
+
+RELAY_STATUSES = ("running", "cooldown", "completed", "failed", "interrupted", "stopped")
+RELAY_STAGES = ("idle", "plan", "dispatch", "execute", "review", "stage", "cooldown")
+
+
+def start_relay_run(
+    conn: sqlite3.Connection,
+    *,
+    cycle_key: str | None = None,
+    workers: Iterable[str] | None = None,
+    detail: Mapping[str, Any] | None = None,
+) -> int:
+    """24시간 릴레이 실행 하나를 시작합니다."""
+    started = datetime.now().astimezone()
+    cur = conn.execute(
+        """
+        INSERT INTO relay_runs (cycle_key, status, stage, workers, checkpoint, detail,
+                                started_at, started_epoch, heartbeat_at)
+        VALUES (?, 'running', 'idle', ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            cycle_key,
+            _json(list(workers)) if workers else None,
+            _json({"cycle": 0}),
+            _json(dict(detail)) if detail else None,
+            started.isoformat(timespec="seconds"),
+            started.timestamp(),
+            started.isoformat(timespec="seconds"),
+        ),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def heartbeat_relay(
+    conn: sqlite3.Connection,
+    relay_id: int,
+    *,
+    stage: str | None = None,
+    status: str | None = None,
+    provider: str | None = None,
+    checkpoint: Mapping[str, Any] | None = None,
+    cycles_completed: int | None = None,
+    tasks_done: int | None = None,
+    tasks_failed: int | None = None,
+    error: str | None = None,
+) -> None:
+    """심장박동과 단계·체크포인트를 남깁니다 (끊겨도 여기서부터 이어집니다)."""
+    if stage is not None and stage not in RELAY_STAGES:
+        raise ValueError(f"알 수 없는 릴레이 단계: {stage}")
+    if status is not None and status not in RELAY_STATUSES:
+        raise ValueError(f"알 수 없는 릴레이 상태: {status}")
+    conn.execute(
+        """
+        UPDATE relay_runs
+           SET heartbeat_at = ?,
+               stage = COALESCE(?, stage),
+               status = COALESCE(?, status),
+               active_provider = COALESCE(?, active_provider),
+               checkpoint = COALESCE(?, checkpoint),
+               cycles_completed = COALESCE(?, cycles_completed),
+               tasks_done = COALESCE(?, tasks_done),
+               tasks_failed = COALESCE(?, tasks_failed),
+               error = COALESCE(?, error)
+         WHERE id = ?
+        """,
+        (
+            now_iso(),
+            stage,
+            status,
+            provider,
+            _json(dict(checkpoint)) if checkpoint is not None else None,
+            cycles_completed,
+            tasks_done,
+            tasks_failed,
+            error,
+            int(relay_id),
+        ),
+    )
+    conn.commit()
+
+
+def finish_relay_run(
+    conn: sqlite3.Connection,
+    relay_id: int,
+    status: str,
+    *,
+    error: str | None = None,
+    detail: Mapping[str, Any] | None = None,
+) -> None:
+    if status not in RELAY_STATUSES:
+        raise ValueError(f"알 수 없는 릴레이 상태: {status}")
+    row = conn.execute("SELECT started_epoch FROM relay_runs WHERE id = ?", (int(relay_id),)).fetchone()
+    duration = round(datetime.now().timestamp() - float(row["started_epoch"]), 2) if row else None
+    conn.execute(
+        """
+        UPDATE relay_runs
+           SET status = ?, error = ?, stage = 'idle', heartbeat_at = ?,
+               finished_at = ?, duration_s = ?,
+               detail = COALESCE(?, detail)
+         WHERE id = ?
+        """,
+        (
+            status,
+            error,
+            now_iso(),
+            now_iso(),
+            duration,
+            _json(dict(detail)) if detail is not None else None,
+            int(relay_id),
+        ),
+    )
+    conn.commit()
+
+
+def _decode_relay(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    item = dict(row)
+    item["workers"] = _loads(item.get("workers")) or []
+    item["checkpoint"] = _loads(item.get("checkpoint")) or {}
+    item["detail"] = _loads(item.get("detail")) or {}
+    for key in ("heartbeat_at", "started_at"):
+        stamp = _epoch(item.get(key))
+        item[key + "_age_s"] = round(datetime.now().timestamp() - stamp, 1) if stamp else None
+    return item
+
+
+def get_relay_run(conn: sqlite3.Connection, relay_id: int) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM relay_runs WHERE id = ?", (int(relay_id),)).fetchone()
+    return _decode_relay(row)
+
+
+def latest_relay_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM relay_runs ORDER BY id DESC LIMIT 1").fetchone()
+    return _decode_relay(row)
+
+
+def list_relay_runs(conn: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
+    rows = conn.execute("SELECT * FROM relay_runs ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+    return [_decode_relay(row) for row in rows]  # type: ignore[misc]
+
+
+def mark_relay_interrupted(conn: sqlite3.Connection, minutes: float = 10.0) -> int:
+    """심장박동이 끊긴 ``running``·``cooldown`` 릴레이를 중단으로 표시합니다."""
+    cutoff = (datetime.now().astimezone() - timedelta(minutes=float(minutes))).timestamp()
+    rows = conn.execute(
+        "SELECT id, heartbeat_at, started_at FROM relay_runs WHERE status IN ('running', 'cooldown')"
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        stamp = _epoch(row["heartbeat_at"]) or _epoch(row["started_at"]) or 0.0
+        if stamp < cutoff:
+            conn.execute(
+                "UPDATE relay_runs SET status = 'interrupted', error = COALESCE(error, '심장박동이 끊겼습니다'),"
+                " finished_at = ? WHERE id = ?",
+                (now_iso(), int(row["id"])),
+            )
+            changed += 1
+    conn.commit()
+    return changed
+
+
+def resumable_relay_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """이어서 돌릴 수 있는 마지막 릴레이(중단·쿨다운)를 찾습니다."""
+    row = conn.execute(
+        "SELECT * FROM relay_runs WHERE status IN ('interrupted', 'cooldown', 'running')"
+        " ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return _decode_relay(row)
+
+
+# ---------------------------------------------------------------- one-cycle board (v4)
+
+
+def upsert_one_cycle_site(
+    conn: sqlite3.Connection,
+    *,
+    site_key: str,
+    name: str,
+    aliases: Iterable[str] | None = None,
+    sources: Iterable[str] | None = None,
+    stages: Mapping[str, Any] | None = None,
+    open_stages: Iterable[str] | None = None,
+    blocked: Iterable[Mapping[str, Any]] | None = None,
+    work_date: str | None = None,
+    partner: str | None = None,
+) -> None:
+    """원싸이클 판정 한 현장을 저장합니다 (계산은 ``one_cycle`` 모듈이 합니다)."""
+    if not str(site_key or "").strip():
+        raise ValueError("site_key 가 필요합니다")
+    conn.execute(
+        """
+        INSERT INTO one_cycle_sites (site_key, name, aliases, sources, stages, open_stages,
+                                     blocked, work_date, partner, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(site_key) DO UPDATE SET
+            name = excluded.name,
+            aliases = excluded.aliases,
+            sources = excluded.sources,
+            stages = excluded.stages,
+            open_stages = excluded.open_stages,
+            blocked = excluded.blocked,
+            work_date = COALESCE(excluded.work_date, one_cycle_sites.work_date),
+            partner = COALESCE(excluded.partner, one_cycle_sites.partner),
+            updated_at = excluded.updated_at
+        """,
+        (
+            str(site_key).strip(),
+            str(name).strip(),
+            _json(list(aliases)) if aliases is not None else None,
+            _json(list(sources)) if sources is not None else None,
+            _json(dict(stages)) if stages is not None else None,
+            _json(list(open_stages)) if open_stages is not None else None,
+            _json([dict(item) for item in blocked]) if blocked is not None else None,
+            work_date,
+            partner,
+            now_iso(),
+        ),
+    )
+    conn.commit()
+
+
+def _decode_one_cycle(row: sqlite3.Row) -> dict[str, Any]:
+    item = dict(row)
+    for key in ("aliases", "sources", "stages", "open_stages", "blocked"):
+        item[key] = _loads(item.get(key))
+    item["aliases"] = item["aliases"] or []
+    item["sources"] = item["sources"] or []
+    item["stages"] = item["stages"] or {}
+    item["open_stages"] = item["open_stages"] or []
+    item["blocked"] = item["blocked"] or []
+    return item
+
+
+def list_one_cycle_sites(
+    conn: sqlite3.Connection, *, limit: int = 500, only_open: bool = False
+) -> list[dict[str, Any]]:
+    sql = "SELECT * FROM one_cycle_sites"
+    if only_open:
+        sql += " WHERE open_stages IS NOT NULL AND open_stages NOT IN ('[]', '')"
+    sql += " ORDER BY COALESCE(work_date, '') DESC, site_key LIMIT ?"
+    rows = conn.execute(sql, (int(limit),)).fetchall()
+    return [_decode_one_cycle(row) for row in rows]
+
+
+def get_one_cycle_site(conn: sqlite3.Connection, site_key: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM one_cycle_sites WHERE site_key = ?", (str(site_key),)).fetchone()
+    return _decode_one_cycle(row) if row else None
+
+
+def prune_one_cycle_sites(conn: sqlite3.Connection, keep_keys: Iterable[str]) -> int:
+    """이번 계산에 없는 현장 판정을 지웁니다 (판정은 언제든 다시 계산됩니다)."""
+    keys = [str(key) for key in keep_keys]
+    if not keys:
+        cur = conn.execute("DELETE FROM one_cycle_sites")
+    else:
+        marks = ",".join("?" * len(keys))
+        cur = conn.execute(f"DELETE FROM one_cycle_sites WHERE site_key NOT IN ({marks})", keys)
+    conn.commit()
+    return cur.rowcount
+
+
+# ---------------------------------------------------------------- publish queue (v4)
+
+PUBLISH_STATUSES = ("queued", "staged", "posted", "skipped", "blocked")
+
+
+def enqueue_publish(
+    conn: sqlite3.Connection,
+    *,
+    channel: str,
+    title: str | None = None,
+    body: str | None = None,
+    case_key: str | None = None,
+    scheduled_for: str | None = None,
+    dedup_key: str | None = None,
+    origin: str = "local",
+    approval_id: int | None = None,
+    status: str = "queued",
+) -> dict[str, Any]:
+    """채널 게시 큐에 한 건 넣습니다. 같은 ``dedup_key`` 는 새로 만들지 않습니다."""
+    if not str(channel or "").strip():
+        raise ValueError("channel 이 필요합니다")
+    if status not in PUBLISH_STATUSES:
+        raise ValueError(f"알 수 없는 게시 상태: {status}")
+    cur = conn.execute(
+        """
+        INSERT INTO publish_queue (dedup_key, channel, case_key, title, body, status,
+                                   scheduled_for, origin, approval_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(dedup_key) DO NOTHING
+        """,
+        (
+            dedup_key,
+            str(channel).strip(),
+            case_key,
+            title,
+            body,
+            status,
+            scheduled_for,
+            origin,
+            approval_id,
+            now_iso(),
+            now_iso(),
+        ),
+    )
+    conn.commit()
+    if dedup_key:
+        row = conn.execute("SELECT * FROM publish_queue WHERE dedup_key = ?", (dedup_key,)).fetchone()
+    else:
+        row = conn.execute("SELECT * FROM publish_queue WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+    item = dict(row) if row else {}
+    item["created"] = cur.rowcount > 0
+    return item
+
+
+def list_publish(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = None,
+    channel: str | None = None,
+    day: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status:
+        clauses.append("status = ?")
+        params.append(str(status))
+    if channel:
+        clauses.append("channel = ?")
+        params.append(str(channel))
+    if day:
+        clauses.append("substr(COALESCE(scheduled_for, posted_at, created_at), 1, 10) = ?")
+        params.append(str(day))
+    sql = "SELECT * FROM publish_queue"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY COALESCE(scheduled_for, created_at), id LIMIT ?"
+    params.append(int(limit))
+    return [dict(row) for row in conn.execute(sql, params)]
+
+
+def mark_publish(
+    conn: sqlite3.Connection,
+    item_id: int,
+    status: str,
+    *,
+    url: str | None = None,
+    posted_at: str | None = None,
+) -> bool:
+    if status not in PUBLISH_STATUSES:
+        raise ValueError(f"알 수 없는 게시 상태: {status}")
+    cur = conn.execute(
+        """
+        UPDATE publish_queue
+           SET status = ?, url = COALESCE(?, url),
+               posted_at = CASE WHEN ? = 'posted' THEN COALESCE(?, ?) ELSE posted_at END,
+               updated_at = ?
+         WHERE id = ?
+        """,
+        (status, url, status, posted_at, now_iso(), now_iso(), int(item_id)),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def publish_counts(conn: sqlite3.Connection, day: str) -> dict[str, int]:
+    """그날 채널별로 잡힌(게시·대기) 건수 — 당근 5건 한도 확인용."""
+    rows = conn.execute(
+        "SELECT channel, COUNT(*) AS n FROM publish_queue "
+        " WHERE substr(COALESCE(scheduled_for, posted_at, created_at), 1, 10) = ?"
+        "   AND status IN ('queued', 'staged', 'posted') GROUP BY channel",
+        (str(day),),
+    ).fetchall()
+    return {row["channel"]: int(row["n"]) for row in rows}
 
 
 # ---------------------------------------------------------------- helpers

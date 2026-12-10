@@ -31,6 +31,26 @@ API (모두 JSON):
 - ``POST /api/config/budget``      하루 예산·상한 저장 {"usage_budget_daily": 50, "max_usage_pct": 70}
 - ``POST /api/stale``              오래된 실행 정리 {"minutes": 180}
 - ``POST /api/alerts/<id>/ack``    알림 확인 처리
+
+24시간 운영 (v4):
+
+- ``GET  /api/relay``              3AI 릴레이 상태 (심장박동·제공자 쿨다운·큐·승인 대기)
+- ``POST /api/relay/start``        릴레이 시작 {"cycles": 0, "max_tasks": 6, "dry_run": false}
+- ``POST /api/relay/stop``         다음 사이클에서 멈춤
+- ``POST /api/relay/recover``      끊긴 실행·임대 정리
+- ``GET  /api/work-queue``         일감 큐 (종류·상태·우선순위)
+- ``GET  /api/approvals``          승인 큐 (한 번에 승인·거절)
+- ``POST /api/approvals/<id>/approve`` ``/reject``  대표 결정 {"note": "..."}
+- ``GET  /api/one-cycle``          원싸이클 7단계 판 (``?refresh=1`` 로 다시 계산)
+- ``GET  /api/billing``            빠진 내역서·미수금
+- ``GET  /api/publish-queue``      채널 게시 큐·당근 하루 5건 한도
+- ``POST /api/publish-queue``      게시 큐에 넣기
+- ``POST /api/publish-queue/<id>/posted``  올린 표시 {"url": "..."}
+- ``GET  /api/web-dev``            웹 개발 PR·CI 상태 (data/github_report.json)
+- ``GET  /api/codex-todo``         코덱스 할 일 파일 (네이버 일)
+- ``POST /api/package``            사례 폴더 한 번에 묶기 {"folder": "...", "dry_run": true}
+- ``POST /api/shorts``             9:16 쇼츠 (계획/실행)
+- ``POST /api/photo-dedup``        사진 중복 찾기 (기본 계획만)
 """
 
 from __future__ import annotations
@@ -51,16 +71,25 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from woocheol import (  # noqa: E402
+    approval_queue,
     backup,
+    billing_cycle,
     case_generator,
     db,
     estimate_parser,
     github_sync,
+    one_cycle,
+    package_builder,
+    photo_dedup,
     photo_sanitizer,
     pipeline,
+    publish_queue,
+    relay,
     report,
     settings,
+    shorts_maker,
     watcher,
+    work_queue,
 )
 
 DEFAULT_HOST = "127.0.0.1"
@@ -255,6 +284,60 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise DashboardError("run_id 가 필요합니다")
             self._with_db(lambda conn: self._report(conn, run_id, query.get("format", "json")))
             return
+        if path == "/api/relay":
+            self._with_db(self._relay_status)
+            return
+        if path == "/api/work-queue":
+            limit = _int(query.get("limit"), 100, minimum=1, maximum=500)
+            status = query.get("status") or None
+            kind = query.get("kind") or None
+            self._with_db(lambda conn: self._json({
+                "queue": work_queue.summary(conn),
+                "tasks": db.list_tasks(conn, status=status, kind=kind, limit=limit),
+            }))
+            return
+        if path == "/api/approvals":
+            status = None if query.get("status") == "all" else (query.get("status") or "pending")
+            limit = _int(query.get("limit"), 100, minimum=1, maximum=500)
+            self._with_db(lambda conn: self._json({
+                **approval_queue.summary(conn),
+                "items": db.list_approvals(conn, status=status, limit=limit),
+                "status": status,
+            }))
+            return
+        if path == "/api/one-cycle":
+            refresh = query.get("refresh") in ("1", "true", "yes")
+            self._with_db(lambda conn: self._one_cycle(conn, refresh))
+            return
+        if path == "/api/billing":
+            month = query.get("month") or None
+            folder = query.get("folder") or None
+            self._with_db(lambda conn: self._billing(conn, month, folder))
+            return
+        if path == "/api/publish-queue":
+            day = query.get("day") or None
+            limits, warnings = publish_queue.load_limits(self.server.config_root)  # type: ignore[attr-defined]
+            self._with_db(lambda conn: self._json({
+                **publish_queue.summary(conn, day=day, limits=limits), "warnings": warnings,
+            }))
+            return
+        if path == "/api/web-dev":
+            self._with_db(self._web_dev)
+            return
+        if path == "/api/codex-todo":
+            raw = query.get("path") or "codex_todo.json"
+            target = resolve_work_path(raw, self.server.work_root, label="할 일 파일")  # type: ignore[attr-defined]
+            data = publish_queue.read_codex_todo(target)
+            waiting = publish_queue.naver_tasks(target)
+            done = publish_queue.naver_done(target)
+            self._json({
+                "path": _display_path(target, Path(self.server.work_root)),  # type: ignore[attr-defined]
+                "nextId": data["nextId"],
+                "items": data["items"][-50:],
+                "waiting_naver": waiting,
+                "done": done,
+            })
+            return
         self._error(404, "없는 주소입니다")
 
     def _route_post(self, path: str, payload: Mapping[str, Any]) -> None:
@@ -312,6 +395,53 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if alert_id is None:
                 raise DashboardError("알림 id 가 올바르지 않습니다")
             self._with_db(lambda conn: self._json({"ok": db.ack_alert(conn, alert_id)}))
+            return
+        if path == "/api/relay/start":
+            self._relay_start(payload)
+            return
+        if path == "/api/relay/stop":
+            target = relay.request_stop(self._stop_file())
+            self._json({"ok": True, "stop_file": target.name,
+                        "note": "지금 사이클을 마치면 멈춥니다"})
+            return
+        if path == "/api/relay/recover":
+            minutes = _int(payload.get("stale_minutes"), 10, minimum=1, maximum=100000)
+            self._with_db(lambda conn: self._json({"ok": True, **relay.recover(conn, stale_minutes=float(minutes))}))
+            return
+        if path.startswith("/api/approvals/") and path.endswith(("/approve", "/reject")):
+            decision = path.rsplit("/", 1)[-1]
+            item_id = _int(path.split("/")[3], None)
+            if item_id is None:
+                raise DashboardError("승인 id 가 올바르지 않습니다")
+            self._with_db(lambda conn: self._decide(conn, item_id, decision == "approve", payload))
+            return
+        if path == "/api/one-cycle/refresh":
+            self._with_db(lambda conn: self._one_cycle(conn, True))
+            return
+        if path == "/api/billing/scan":
+            month = _text(payload.get("month"))
+            folder = _text(payload.get("folder"))
+            self._with_db(lambda conn: self._billing(conn, month, folder, notify=bool(payload.get("notify"))))
+            return
+        if path == "/api/publish-queue":
+            self._with_db(lambda conn: self._enqueue_publish(conn, payload))
+            return
+        if path.startswith("/api/publish-queue/") and path.endswith("/posted"):
+            item_id = _int(path.split("/")[3], None)
+            if item_id is None:
+                raise DashboardError("게시 id 가 올바르지 않습니다")
+            self._with_db(lambda conn: self._json({
+                "ok": publish_queue.mark_posted(conn, item_id, url=_text(payload.get("url")))
+            }))
+            return
+        if path == "/api/package":
+            self._package(payload)
+            return
+        if path == "/api/shorts":
+            self._shorts(payload)
+            return
+        if path == "/api/photo-dedup":
+            self._photo_dedup(payload)
             return
         self._error(404, "없는 주소입니다")
 
@@ -648,6 +778,201 @@ class DashboardHandler(BaseHTTPRequestHandler):
         data["source"] = path.name
         self._json({"ok": True, "path": path.name, "estimate": data, "import": result})
 
+    # ------------------------------------------------------------ 24시간 운영
+
+    def _stop_file(self) -> Path:
+        return relay.default_stop_file(self.server.work_root)  # type: ignore[attr-defined]
+
+    def _relay_status(self, conn) -> None:
+        info = relay.status(conn)
+        raw, warnings = relay.load_config(self.server.config_root)  # type: ignore[attr-defined]
+        limits, limit_warnings = publish_queue.load_limits(self.server.config_root)  # type: ignore[attr-defined]
+        budget = settings.load_budget(self.server.config_root)  # type: ignore[attr-defined]
+        self._json(
+            {
+                **info,
+                "config": {
+                    "workers": raw.get("workers"),
+                    "cooldown_s": raw.get("cooldown_s"),
+                    "max_cooldown_s": raw.get("max_cooldown_s"),
+                    "max_tasks_per_cycle": raw.get("max_tasks_per_cycle"),
+                },
+                "stop_requested": self._stop_file().exists(),
+                "budget": budget,
+                "publish_limits": limits,
+                "warnings": warnings + limit_warnings,
+                "now": db.now_iso(),
+            }
+        )
+
+    def _relay_start(self, payload: Mapping[str, Any]) -> None:
+        cycles = _int(payload.get("cycles"), 0, minimum=0, maximum=10000)
+        max_tasks = _int(payload.get("max_tasks"), 0, minimum=0, maximum=10000)
+        dry_run = bool(payload.get("dry_run"))
+        if bool(payload.get("clear_stop", True)):
+            relay.clear_stop(self._stop_file())
+        if dry_run:
+            raw, warnings = relay.load_config(self.server.config_root)  # type: ignore[attr-defined]
+            config = relay.config_from(
+                raw,
+                max_cycles=cycles or 1,
+                max_tasks=max_tasks,
+                dry_run=True,
+                idle_stop_cycles=1,
+            )
+            summary = None
+            conn = db.connect(self.server.db_path)  # type: ignore[attr-defined]
+            try:
+                summary = relay.RelayEngine(config, conn).run()
+            finally:
+                conn.close()
+            self._json({"ok": True, "dry_run": True, "summary": summary, "warnings": warnings})
+            return
+        launcher = self.server.relay_launcher  # type: ignore[attr-defined]
+        pid = launcher(self.server.db_path, cycles or 0, max_tasks or 0)  # type: ignore[attr-defined]
+        self._json({"ok": True, "pid": pid, "cycles": cycles or 0, "max_tasks": max_tasks or 0}, status=202)
+
+    def _decide(self, conn, item_id: int, approve: bool, payload: Mapping[str, Any]) -> None:
+        item = approval_queue.approve(conn, item_id, note=_text(payload.get("note"))) if approve else (
+            approval_queue.reject(conn, item_id, note=_text(payload.get("note")))
+        )
+        if item is None:
+            self._error(404, f"승인 항목 #{item_id} 가 없습니다")
+            return
+        self._json({"ok": True, "item": item, "changed": bool(item.get("changed"))})
+
+    def _one_cycle(self, conn, refresh: bool) -> None:
+        if refresh:
+            board = one_cycle.build_board(conn, root=self.server.work_root)  # type: ignore[attr-defined]
+        else:
+            board = one_cycle.summary_from_db(conn)
+            board["channel_gap"] = one_cycle.channel_matrix(
+                board["sites"], db.list_publish(conn, limit=500)
+            )
+        self._json(
+            {
+                **board,
+                "stages": [{"key": key, "label": label, "owner": one_cycle.STAGE_OWNER[key]}
+                           for key, label in one_cycle.STAGES],
+                "refreshed": bool(refresh),
+            }
+        )
+
+    def _billing(self, conn, month: str | None, folder: str | None, *, notify: bool = False) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        target = resolve_work_path(folder, root, label="내역서 폴더") if folder else None
+        config, warnings = billing_cycle.load_config(None, self.server.config_root)  # type: ignore[attr-defined]
+        report = billing_cycle.run(
+            conn, month=month, folder=target, config=config, notify=notify,
+        )
+        self._json({**report, "folder": _display_path(target, root) if target else None, "warnings": warnings})
+
+    def _enqueue_publish(self, conn, payload: Mapping[str, Any]) -> None:
+        limits, warnings = publish_queue.load_limits(self.server.config_root)  # type: ignore[attr-defined]
+        try:
+            result = publish_queue.enqueue(
+                conn,
+                channel=str(payload.get("channel") or ""),
+                title=_text(payload.get("title")),
+                body=_text(payload.get("body")),
+                case_key=_text(payload.get("case_key")),
+                day=_text(payload.get("day")),
+                limits=limits,
+                force=bool(payload.get("force")),
+            )
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        if not result.get("ok"):
+            self._json({**result, "warnings": warnings}, status=400)
+            return
+        self._json({**result, "warnings": warnings}, status=201 if result.get("created") else 200)
+
+    def _package(self, payload: Mapping[str, Any]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        folder = resolve_work_path(payload.get("folder"), root, label="사례 폴더")
+        if not folder.is_dir():
+            raise DashboardError(f"폴더가 없습니다: {folder.name}")
+        out_dir = _text(payload.get("out_dir"))
+        target = resolve_work_path(out_dir, root, label="출력 폴더") if out_dir else None
+        raw_dry = payload.get("dry_run")
+        dry_run = True if raw_dry is None else bool(raw_dry)
+        try:
+            result = package_builder.build_package(
+                folder, out_dir=target, dry_run=dry_run,
+                make_shorts=bool(payload.get("shorts", True)),
+            )
+        except (ValueError, OSError) as exc:
+            raise DashboardError(str(exc)) from None
+        result["folder"] = _display_path(folder, root)
+        self._json(result)
+
+    def _shorts(self, payload: Mapping[str, Any]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        folder = resolve_work_path(payload.get("folder"), root, label="사진 폴더")
+        if not folder.is_dir():
+            raise DashboardError(f"폴더가 없습니다: {folder.name}")
+        raw_dry = payload.get("dry_run")
+        dry_run = True if raw_dry is None else bool(raw_dry)
+        result = shorts_maker.build_shorts(
+            folder,
+            _text(payload.get("out")),
+            per_image_s=float(payload.get("per_image_s") or shorts_maker.PER_IMAGE_S),
+            title=_text(payload.get("title")),
+            dry_run=dry_run,
+        )
+        plan = result.get("plan") or {}
+        plan["images"] = [Path(item).name for item in plan.get("images") or []]
+        plan.pop("concat", None)
+        self._json({"ok": bool(result.get("ok")), **{k: v for k, v in result.items() if k != "plan"},
+                    "plan": plan})
+
+    def _photo_dedup(self, payload: Mapping[str, Any]) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        folder = resolve_work_path(payload.get("folder"), root, label="사진 폴더")
+        if not folder.is_dir():
+            raise DashboardError(f"폴더가 없습니다: {folder.name}")
+        threshold = _int(payload.get("threshold"), photo_dedup.DEFAULT_THRESHOLD, minimum=0, maximum=64)
+        result = photo_dedup.find_duplicates(folder, threshold=int(threshold or 0))
+        rows = photo_dedup.to_rows(result)
+        out = _text(payload.get("out_csv"))
+        if out and not bool(payload.get("dry_run", True)):
+            target = resolve_work_path(out, root, label="CSV 경로")
+            photo_dedup.write_csv(rows, target)
+            result["csv"] = _display_path(target, root)
+        result["rows"] = rows
+        result["folder"] = _display_path(folder, root)
+        self._json(result)
+
+    def _web_dev(self, conn) -> None:
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        report_path = root / "data" / "github_report.json"
+        report: dict[str, Any] = {}
+        if report_path.is_file():
+            try:
+                loaded = json.loads(report_path.read_text(encoding="utf-8-sig"))
+                if isinstance(loaded, Mapping):
+                    report = dict(loaded)
+            except (OSError, ValueError):
+                report = {}
+        dev_tasks = [
+            task for task in db.list_tasks(conn, limit=100)
+            if task.get("kind") in ("dev_patch", "dev_test", "dev_pr", "review")
+        ]
+        self._json(
+            {
+                "report": report,
+                "report_at": (
+                    db.now_iso() if not report_path.is_file()
+                    else datetime.fromtimestamp(report_path.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+                ),
+                "prs": report.get("prs") or [],
+                "failed_runs": report.get("failed_runs") or [],
+                "summary": report.get("summary") or {},
+                "dev_tasks": dev_tasks,
+                "now": db.now_iso(),
+            }
+        )
+
     def _serve_index(self) -> None:
         try:
             body = INDEX_PATH.read_bytes()
@@ -731,6 +1056,42 @@ def _display_path(path: Path, root: Path) -> str:
         return path.name
 
 
+def spawn_relay(db_path: Path, cycles: int = 0, max_tasks: int = 0, interval: float = 30.0) -> int:
+    """24시간 릴레이를 백그라운드로 시작하고 PID 를 돌려줍니다."""
+    log_dir = db_path.parent / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / f"relay-{datetime.now():%Y%m%d-%H%M%S}.log"
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    command = [
+        sys.executable,
+        str(REPO_ROOT / "scripts" / "run_24h.py"),
+        "run",
+        "--cycles",
+        str(int(cycles)),
+        "--max-tasks",
+        str(int(max_tasks)),
+        "--interval",
+        str(float(interval)),
+        "--db",
+        str(db_path),
+        "--clear-stop",
+    ]
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with log_file.open("ab") as handle:
+        proc = subprocess.Popen(
+            command,
+            cwd=str(REPO_ROOT),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            **kwargs,
+        )
+    return int(proc.pid)
+
+
 def create_server(
     db_path: str | os.PathLike[str] | None = None,
     host: str = DEFAULT_HOST,
@@ -739,6 +1100,7 @@ def create_server(
     launcher: Callable[[Path, Path], int] | None = None,
     config_root: str | os.PathLike[str] | None = None,
     work_root: str | os.PathLike[str] | None = None,
+    relay_launcher: Callable[[Path, int, int], int] | None = None,
 ) -> ThreadingHTTPServer:
     """대시보드 서버를 만듭니다 (아직 서브 루프를 돌리지 않음).
 
@@ -753,6 +1115,7 @@ def create_server(
     server.db_path = target_db  # type: ignore[attr-defined]
     server.pipelines_dir = Path(pipelines_dir).expanduser() if pipelines_dir else REPO_ROOT / "pipelines"  # type: ignore[attr-defined]
     server.launcher = launcher or spawn_pipeline  # type: ignore[attr-defined]
+    server.relay_launcher = relay_launcher or spawn_relay  # type: ignore[attr-defined]
     server.config_root = Path(config_root).expanduser() if config_root else REPO_ROOT  # type: ignore[attr-defined]
     server.work_root = Path(work_root).expanduser() if work_root else REPO_ROOT  # type: ignore[attr-defined]
     return server

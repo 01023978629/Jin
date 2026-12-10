@@ -1,0 +1,18 @@
+{
+  "workers": ["codex1", "codex2"],
+  "max_tasks_per_cycle": 3,
+  "cooldown_s": 600,
+  "max_cooldown_s": 21600,
+  "retry_backoff_s": 60,
+  "lease_s": 900,
+  "poll_s": 30,
+  "task_timeout_s": 1800,
+  "review": true,
+  "idle_stop_cycles": 0,
+  "commands": {
+    "claude": ["claude", "-p", "{prompt}"],
+    "codex1": ["codex", "exec", "{prompt}"],
+    "codex2": ["codex", "exec", "{prompt}"]
+  },
+  "_note": "24시간 3AI 릴레이 설정. 코덱스2를 다른 계정·다른 CLI 로 돌리려면 config/relay.local.json 의 commands.codex2 를 바꾸세요(공개 저장소에 올리지 않음). cooldown_s 는 한도에 걸린 뒤 첫 쉼(초), max_cooldown_s 는 상한입니다."
+}

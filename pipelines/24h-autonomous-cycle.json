@@ -1,0 +1,65 @@
+{
+  "name": "24h-autonomous-cycle",
+  "title": "24시간 원싸이클 자동 운영",
+  "description": "끊긴 실행을 정리하고 → 원싸이클 7단계를 다시 판정하고 → 내역서·미수금을 보고 → 오늘 할 일을 채운 뒤 → 클로드·코덱스1·코덱스2 릴레이로 일을 끝냅니다. 게시·병합·돈은 승인 큐에 올리고 멈춥니다.",
+  "max_usage_pct": 70,
+  "usage_budget_daily": 50,
+  "steps": [
+    {
+      "id": "recover",
+      "name": "끊긴 실행·임대 정리",
+      "type": "python",
+      "callable": "woocheol.relay:recover_step",
+      "stale_minutes": 10
+    },
+    {
+      "id": "one_cycle",
+      "name": "원싸이클 7단계 판정",
+      "type": "python",
+      "callable": "woocheol.one_cycle:refresh_step",
+      "needs": ["recover"],
+      "out": "data/one_cycle.json"
+    },
+    {
+      "id": "billing",
+      "name": "내역서·미수금 점검",
+      "type": "python",
+      "callable": "woocheol.billing_cycle:scan_step",
+      "needs": ["one_cycle"],
+      "out": "data/billing.json"
+    },
+    {
+      "id": "seed",
+      "name": "오늘 할 일 채우기",
+      "type": "python",
+      "callable": "woocheol.work_queue:seed_step",
+      "needs": ["billing"]
+    },
+    {
+      "id": "relay",
+      "name": "3AI 릴레이 (클로드 → 코덱스1 → 코덱스2)",
+      "type": "python",
+      "callable": "woocheol.relay:run_step",
+      "needs": ["seed"],
+      "max_cycles": 1,
+      "max_tasks": 6,
+      "max_tasks_per_cycle": 3
+    },
+    {
+      "id": "approvals",
+      "name": "승인 큐 정리",
+      "type": "python",
+      "callable": "woocheol.approval_queue:summary_step",
+      "needs": ["relay"],
+      "expire_hours": 72
+    },
+    {
+      "id": "summary",
+      "name": "운영 요약 남기기",
+      "type": "python",
+      "callable": "woocheol.relay:status_step",
+      "needs": ["approvals"],
+      "out": "data/relay_status.json"
+    }
+  ]
+}

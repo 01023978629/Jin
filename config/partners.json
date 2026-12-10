@@ -1,0 +1,10 @@
+{
+  "partners": [
+    { "name": "누수나라", "aliases": ["누수"] },
+    { "name": "더케이", "aliases": [] },
+    { "name": "집담", "aliases": [] }
+  ],
+  "grace_days": 20,
+  "statement_days": [1, 5],
+  "_note": "협력사별 내역서·수금 점검 설정. 파일 이름은 '작업내역서YYYYMMDD_협력사.xlsx' 처럼 날짜·협력사가 들어가면 인식합니다. 금액·고객 이름은 여기 적지 않습니다(공개 저장소)."
+}

@@ -30,6 +30,11 @@ Claude Code와 Codex가 서로의 계획·코드를 검토하는 흐름(Claudex 
 | 대시보드 | `python scripts/run_dashboard.py` | `http://127.0.0.1:8787` |
 | Windows 자동화 | `powershell -File scripts/start_all.ps1 -Register -At 07:30` | 매일 실행 + 백그라운드 대시보드 |
 | 사용량 확인 | `python scripts/run_pipeline.py usage --check` | 오늘 호출 / 70% 상한 |
+| 24시간 릴레이 | `python scripts/run_24h.py run --cycles 0` | 클로드→코덱스1→코덱스2 · 한도 시 쿨다운·자동 재개 |
+| 릴레이 상태 | `python scripts/run_24h.py status` | 심장박동·작업자 쿨다운·대기 일감·승인 대기 |
+| 원싸이클 7단계 | `python scripts/run_one_cycle.py --only-open` | 막힌 고리 (출처·내역서·수금·사례) |
+| 사례 한 번에 묶기 | `python scripts/build_case_package.py "사례 작성/2026-11-23_○○아파트_보일러노출밸브"` | 블로그사진·전후 썸네일·9:16 쇼츠·채널별 초안 |
+| 내역서·미수금 점검 | `python scripts/run_pipeline.py run pipelines/24h-autonomous-cycle.json` | 빠진 내역서·남은 돈 알림 |
 
 > **Claude Code / Codex 에 맡길 PC 작업**은 [docs/클로드_코덱스_작업명령.md](docs/클로드_코덱스_작업명령.md)
 > 에 붙여넣기용 프롬프트로 정리했습니다. (운영부 연결, 실제 CLI 스모크 테스트, Playwright 설치,
@@ -51,6 +56,15 @@ woocheol/
 │  ├─ upgrade.py         # 백업 → git pull --ff-only → 검사 → 되돌리기
 │  ├─ photo_sanitizer.py # JPEG EXIF·GPS·XMP 구간 제거 (화소 보존 확인)
 │  ├─ estimate_parser.py # 공사내역서(.xlsx/.csv/.json) → 현장·사례
+│  ├─ relay.py           # 24시간 3AI 릴레이 (클로드→코덱스1→코덱스2·쿨다운·체크포인트)
+│  ├─ work_queue.py      # 일감 큐 (클로드가 정하고 코덱스가 집어 감)
+│  ├─ approval_queue.py  # 대표 승인 큐 (병합·게시·돈)
+│  ├─ one_cycle.py       # 원싸이클 7단계 판정 (카톡봇·현장앱·만물웹·사례 폴더)
+│  ├─ billing_cycle.py   # 협력사별 빠진 내역서·미수금
+│  ├─ photo_dedup.py     # 사진 중복 (SHA-256 + dHash) → photo-dups.csv
+│  ├─ shorts_maker.py    # 9:16 1080x1920 쇼츠 (ffmpeg, 없으면 계획)
+│  ├─ package_builder.py # 사례 폴더 한 번에 묶기 (사진·썸네일·초안)
+│  ├─ publish_queue.py   # 채널 게시 큐·당근 하루 5건·코덱스 할 일
 │  └─ settings.py        # config/*.json 읽기·쓰기 (예산·가드·감시·저장소)
 ├─ config/
 │  ├─ budget.json        # 하루 사용량 예산 · 상한(70%)
