@@ -1,0 +1,31 @@
+# 실행 기록 · 산출물 (커밋 금지)
+data/*.db
+data/*.db-*
+data/artifacts/
+data/screenshots/
+runs/
+artifacts/
+
+# 비밀값
+.env
+.env.*
+*.secret
+
+# 파이썬
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 편집기 · OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 로그
+*.log

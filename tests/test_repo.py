@@ -1,0 +1,151 @@
+"""저장소 위생 검사 — 문법, 벤더 체크섬, 공개 저장소에 남으면 안 되는 값."""
+
+import hashlib
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+VENDOR = ROOT / "vendor" / "claudex-loop"
+SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "data", ".pytest_cache"}
+TEXT_SUFFIXES = {".md", ".py", ".ps1", ".cmd", ".json", ".yml", ".yaml", ".txt", ".toml", ".cfg", ""}
+SELF = Path(__file__).resolve()
+
+REQUIRED = [
+    "README.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md",
+    ".gitignore",
+    "PLAN.example.md",
+    "docs/운영부_연동.md",
+    "scripts/run_loop.py",
+    "scripts/run_loop.cmd",
+    "scripts/install_skills.ps1",
+    "scripts/register_task.ps1",
+    "scripts/verify_page.py",
+    "scripts/verify_vendor.py",
+    "woocheol/__init__.py",
+    "woocheol/db.py",
+    "vendor/claudex-loop/LICENSE",
+    "vendor/claudex-loop/CHECKSUMS.json",
+    "vendor/claudex-loop/skills/claudex-loop/scripts/runner.py",
+]
+
+# 이 파일 자체는 검사 패턴을 담고 있으므로 건너뜁니다.
+ALLOWED_EMAIL_PARTS = ("example.com", "example.invalid", "users.noreply.github.com", "git@github.com")
+REPO_URL_HANDLE = "github.com/01023978629/"
+SECRET_PATTERNS = [
+    ("전화번호", re.compile(r"(?<!\d)01[016789][-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)")),
+    ("이메일", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+    (
+        "API 키",
+        re.compile(
+            r"\b(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+            r"|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b"
+        ),
+    ),
+    ("개인키", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+]
+
+
+def tracked_text_files():
+    for path in sorted(ROOT.rglob("*")):
+        if not path.is_file() or path.resolve() == SELF:
+            continue
+        if any(part in SKIP_DIRS for part in path.relative_to(ROOT).parts):
+            continue
+        if path.suffix.lower() not in TEXT_SUFFIXES:
+            continue
+        yield path
+
+
+class RepositoryTests(unittest.TestCase):
+    def test_required_files_exist(self):
+        for name in REQUIRED:
+            with self.subTest(name=name):
+                self.assertTrue((ROOT / name).is_file(), name)
+
+    def test_python_files_compile(self):
+        for path in (ROOT / "scripts").glob("*.py"):
+            with self.subTest(path=path.name):
+                compile(path.read_text(encoding="utf-8"), str(path), "exec")
+        for folder in ("woocheol", "tests"):
+            for path in (ROOT / folder).rglob("*.py"):
+                with self.subTest(path=str(path.relative_to(ROOT))):
+                    compile(path.read_text(encoding="utf-8"), str(path), "exec")
+
+    def test_no_secrets_in_public_files(self):
+        problems = []
+        for path in tracked_text_files():
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for number, line in enumerate(text.splitlines(), 1):
+                for label, pattern in SECRET_PATTERNS:
+                    for match in pattern.finditer(line):
+                        value = match.group(0)
+                        if label == "이메일" and any(part in value for part in ALLOWED_EMAIL_PARTS):
+                            continue
+                        if label == "전화번호" and REPO_URL_HANDLE in line:
+                            # 이 저장소의 공개 GitHub 주소에 들어 있는 계정 이름입니다.
+                            continue
+                        problems.append(f"{path.relative_to(ROOT)}:{number}: {label} 의심 → {value}")
+        self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_vendor_checksums_match(self):
+        manifest = json.loads((VENDOR / "CHECKSUMS.json").read_text(encoding="utf-8"))
+        recorded = manifest["files"]
+        actual = {}
+        for path in sorted(VENDOR.rglob("*")):
+            if not path.is_file() or path.name in {"CHECKSUMS.json", "NOTICE.md", "UPSTREAM.md"}:
+                continue
+            if "__pycache__" in path.parts:
+                continue
+            actual[path.relative_to(VENDOR).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(sorted(actual), sorted(recorded), "사본 파일 목록이 체크섬과 다릅니다")
+        changed = [name for name in recorded if recorded[name] != actual[name]]
+        self.assertEqual(changed, [], "벤더 사본이 수정되었습니다: " + ", ".join(changed))
+        self.assertRegex(manifest.get("commit") or "", r"^[0-9a-f]{7,40}$")
+
+    def test_vendored_skills_keep_valid_frontmatter(self):
+        skills = sorted((VENDOR / "skills").glob("*/SKILL.md"))
+        self.assertGreaterEqual(len(skills), 4)
+        for path in skills:
+            with self.subTest(skill=path.parent.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertTrue(text.startswith("---\n"), "frontmatter 가 없습니다")
+                block = text.split("---", 2)[1]
+                fields = {}
+                for line in block.splitlines():
+                    if ":" in line and not line.startswith(" "):
+                        key, value = line.split(":", 1)
+                        fields[key.strip()] = value.strip().strip('"')
+                self.assertEqual(fields.get("name"), path.parent.name)
+                description = fields.get("description", "")
+                self.assertTrue(description)
+                self.assertLessEqual(len(description), 1024)
+
+    def test_ci_workflow_is_valid_when_present(self):
+        # 연동 앱에 workflows 권한이 없으면 이 파일을 올릴 수 없어 선택 사항으로 둡니다.
+        workflow = ROOT / ".github" / "workflows" / "tests.yml"
+        if not workflow.is_file():
+            self.skipTest("CI 워크플로 파일이 없습니다")
+        text = workflow.read_text(encoding="utf-8")
+        self.assertIn("unittest discover", text)
+        self.assertIn("windows-latest", text)
+
+    def test_readme_documents_quick_start(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for needle in ("install_skills.ps1", "run_loop.py doctor", "register_task.ps1", "loop_runs.db"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, readme)
+
+
+if __name__ == "__main__":
+    unittest.main()
