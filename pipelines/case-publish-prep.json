@@ -11,24 +11,29 @@
       "type": "python",
       "allow_failure": true,
       "callable": "woocheol.checks:prepare_case_publish",
-      "params": { "file": "현장데이터.json", "out": "data/case_publish_report.json" }
+      "params": {
+        "file": "현장데이터.json",
+        "out": "data/case_publish_report.json"
+      }
     },
     {
       "id": "report",
       "name": "보고서",
       "type": "python",
-      "needs": ["check"],
       "allow_failure": true,
       "callable": "woocheol.report:write_pipeline_report",
-      "params": { "out": "data/reports/run-{run_id}.md" }
+      "params": {
+        "out": "data/reports/run-{run_id}.md"
+      }
     },
     {
       "id": "gate",
       "name": "게시 가능 여부 판정",
       "type": "python",
-      "needs": ["report"],
       "callable": "woocheol.checks:gate_report",
-      "params": { "file": "data/case_publish_report.json" }
+      "params": {
+        "file": "data/case_publish_report.json"
+      }
     }
   ]
 }

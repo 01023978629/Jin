@@ -187,26 +187,40 @@ def prepare_case_publish(params: Mapping[str, Any], context: Mapping[str, Any]) 
     if not source.is_absolute():
         source = workdir / source
     if not source.is_file():
-        return {
-            "ok": False,
-            "issues": [
-                {
-                    "code": "file_missing",
-                    "severity": HIGH,
-                    "message": f"사례 파일이 없습니다: {source}",
-                }
-            ],
-            "cases": 0,
-        }
+        return _write_report(
+            {
+                "source": str(source),
+                "ok": False,
+                "issues": [
+                    {
+                        "code": "file_missing",
+                        "severity": HIGH,
+                        "message": f"사례 파일이 없습니다: {source}",
+                    }
+                ],
+                "cases": 0,
+                "blocked": 0,
+            },
+            params,
+            workdir,
+        )
 
     try:
         payload = json.loads(source.read_text(encoding="utf-8-sig"))
     except ValueError as exc:
-        return {
-            "ok": False,
-            "issues": [{"code": "file_invalid", "severity": HIGH, "message": f"JSON 을 읽지 못했습니다: {exc}"}],
-            "cases": 0,
-        }
+        return _write_report(
+            {
+                "source": str(source),
+                "ok": False,
+                "issues": [
+                    {"code": "file_invalid", "severity": HIGH, "message": f"JSON 을 읽지 못했습니다: {exc}"}
+                ],
+                "cases": 0,
+                "blocked": 0,
+            },
+            params,
+            workdir,
+        )
 
     if isinstance(payload, Mapping):
         cases = payload.get("cases") or []
@@ -215,13 +229,19 @@ def prepare_case_publish(params: Mapping[str, Any], context: Mapping[str, Any]) 
     else:
         cases = []
     if not isinstance(cases, list) or not cases:
-        return {
-            "ok": False,
-            "issues": [
-                {"code": "no_cases", "severity": HIGH, "message": "검사할 사례(cases)가 없습니다."}
-            ],
-            "cases": 0,
-        }
+        return _write_report(
+            {
+                "source": str(source),
+                "ok": False,
+                "issues": [
+                    {"code": "no_cases", "severity": HIGH, "message": "검사할 사례(cases)가 없습니다."}
+                ],
+                "cases": 0,
+                "blocked": 0,
+            },
+            params,
+            workdir,
+        )
 
     report_issues: list[dict[str, Any]] = []
     blocked = 0
@@ -237,13 +257,23 @@ def prepare_case_publish(params: Mapping[str, Any], context: Mapping[str, Any]) 
                 }
             )
 
-    report = {
-        "source": str(source),
-        "cases": len(cases),
-        "blocked": blocked,
-        "ok": blocked == 0,
-        "issues": report_issues,
-    }
+    return _write_report(
+        {
+            "source": str(source),
+            "cases": len(cases),
+            "blocked": blocked,
+            "ok": blocked == 0,
+            "issues": report_issues,
+        },
+        params,
+        workdir,
+    )
+
+
+def _write_report(
+    report: dict[str, Any], params: Mapping[str, Any], workdir: Path
+) -> dict[str, Any]:
+    """보고서를 파일로 남깁니다 (실패한 경우에도 판정 단계가 읽을 수 있게)."""
     out = Path(str(params.get("out") or "data/case_publish_report.json"))
     if not out.is_absolute():
         out = workdir / out

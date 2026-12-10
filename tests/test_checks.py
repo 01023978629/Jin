@@ -157,6 +157,10 @@ class PrepareTests(unittest.TestCase):
         result = checks.prepare_case_publish({}, {"workdir": str(self.root)})
         self.assertFalse(result["ok"])
         self.assertEqual(result["issues"][0]["code"], "file_missing")
+        # 실패해도 판정 단계가 읽을 보고서는 남깁니다.
+        report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["issues"][0]["code"], "file_missing")
 
     def test_gate_reads_report(self):
         path = self.root / "qa.json"
