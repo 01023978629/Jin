@@ -284,7 +284,7 @@ python .\scripts\run_dashboard.py                 # http://127.0.0.1:8787
 python .\scripts\run_dashboard.py --port 8788 --open
 ```
 
-탭은 프로필에 따라 달라집니다(기본 `full` 은 열두 개).
+탭은 프로필에 따라 달라집니다(기본 `full` 은 열세 개).
 
 | 탭 | 보이는 것 |
 |---|---|
