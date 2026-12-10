@@ -34,7 +34,20 @@ DEFAULT_DB_NAME = "loop_runs.db"
 
 STATUSES = ("running", "completed", "failed", "interrupted", "abandoned")
 VERDICTS = ("APPROVED", "REVISE", "BLOCKED")
-KINDS = ("review", "build", "inspect", "check", "roles", "env", "verify", "pipeline", "qa", "sync")
+KINDS = (
+    "review",
+    "build",
+    "inspect",
+    "check",
+    "roles",
+    "env",
+    "verify",
+    "pipeline",
+    "qa",
+    "sync",
+    "sanitize",
+    "estimate",
+)
 
 STEP_STATUSES = ("pending", "running", "completed", "failed", "skipped")
 ALERT_KINDS = ("error", "quota", "completed", "info")

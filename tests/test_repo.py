@@ -44,6 +44,8 @@ REQUIRED = [
     "scripts/check_github.py",
     "scripts/backup_db.py",
     "scripts/upgrade_jin.py",
+    "scripts/sanitize_photos.py",
+    "scripts/parse_estimate.py",
     "scripts/start_all.ps1",
     "scripts/stop_all.ps1",
     "woocheol/__init__.py",
@@ -57,6 +59,8 @@ REQUIRED = [
     "woocheol/backup.py",
     "woocheol/upgrade.py",
     "woocheol/settings.py",
+    "woocheol/photo_sanitizer.py",
+    "woocheol/estimate_parser.py",
     "dashboard/__init__.py",
     "dashboard/server.py",
     "dashboard/index.html",
@@ -73,6 +77,9 @@ REQUIRED = [
     "tests/test_case_generator.py",
     "tests/test_github_sync.py",
     "tests/test_backup.py",
+    "tests/test_photo_sanitizer.py",
+    "tests/test_estimate_parser.py",
+    "tests/fixtures/sample_files.py",
     "tests/fixtures/pipeline_steps.py",
     "tests/fixtures/fake_agent.py",
     "vendor/claudex-loop/LICENSE",
@@ -203,15 +210,28 @@ class RepositoryTests(unittest.TestCase):
             "max_usage_pct","70%","클로드_코덱스_작업명령",
             "run_watcher.py","generate_case_draft.py","check_github.py",
             "backup_db.py","upgrade_jin.py","watch_dirs.json","guard_rules.json",
+            "sanitize_photos.py","parse_estimate.py","photo_sanitizer","estimate_parser",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, readme)
+
+    def test_run_kinds_cover_phase3(self):
+        import importlib
+
+        for name in ("woocheol.db", "woocheol.photo_sanitizer", "woocheol.estimate_parser"):
+            with self.subTest(module=name):
+                self.assertIsNotNone(importlib.import_module(name))
+        from woocheol import db
+
+        for kind in ("sanitize", "estimate"):
+            self.assertIn(kind, db.KINDS)
 
     def test_gitignore_keeps_customer_data_out(self):
         ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
         for pattern in (
             "data/*.json", "data/pipeline_logs/", "data/logs/", "현장데이터*.json",
             "data/backups/", "data/case_drafts/", "config/*.local.json",
+            "현장사진_clean/", "data/photos_clean/",
         ):
             with self.subTest(pattern=pattern):
                 self.assertIn(pattern, ignore)

@@ -26,6 +26,8 @@ API (모두 JSON):
 - ``POST /api/watch-once``         폴더 감시 1회 실행
 - ``POST /api/github-check``       GitHub PR·CI 감시 1회 실행
 - ``POST /api/backup``             DB 백업 지금 하기 {"keep": 14}
+- ``POST /api/sanitize-photos``    사진 EXIF·GPS 정리 {"folder": "현장사진", "dry_run": true}
+- ``POST /api/parse-estimate``     공사내역서 읽기·반영 {"path": "작업내역서/견적서.xlsx", "dry_run": true}
 - ``POST /api/config/budget``      하루 예산·상한 저장 {"usage_budget_daily": 50, "max_usage_pct": 70}
 - ``POST /api/stale``              오래된 실행 정리 {"minutes": 180}
 - ``POST /api/alerts/<id>/ack``    알림 확인 처리
@@ -48,7 +50,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from woocheol import backup, case_generator, db, github_sync, pipeline, report, settings, watcher  # noqa: E402
+from woocheol import (  # noqa: E402
+    backup,
+    case_generator,
+    db,
+    estimate_parser,
+    github_sync,
+    photo_sanitizer,
+    pipeline,
+    report,
+    settings,
+    watcher,
+)
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
@@ -76,6 +89,25 @@ def resolve_pipeline(name: str, pipelines_dir: Path) -> Path:
     if not candidate.is_file():
         raise DashboardError(f"파이프라인 파일이 없습니다: {candidate.name}")
     return candidate
+
+
+def resolve_work_path(raw: Any, work_root: str | os.PathLike[str], *, label: str = "경로") -> Path:
+    """작업 폴더(work_root) 안의 경로만 허용합니다 (경로 탈출 방지).
+
+    상대 경로는 ``work_root`` 기준으로 풀고, 기호 링크는 ``resolve()`` 로 펼친 뒤
+    최종 위치가 작업 폴더 안인지 확인합니다.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        raise DashboardError(f"{label}가 필요합니다")
+    candidate = Path(text).expanduser()
+    root = Path(work_root).expanduser().resolve()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    resolved = candidate.resolve()
+    if resolved != root and root not in resolved.parents:
+        raise DashboardError(f"작업 폴더 밖은 열 수 없습니다: {text}")
+    return resolved
 
 
 def spawn_pipeline(path: Path, db_path: Path) -> int:
@@ -257,6 +289,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/backup":
             self._backup_now(payload)
+            return
+        if path == "/api/sanitize-photos":
+            self._with_db(lambda conn: self._sanitize_photos(conn, payload))
+            return
+        if path == "/api/parse-estimate":
+            self._with_db(lambda conn: self._parse_estimate(conn, payload))
             return
         if path == "/api/config/budget":
             try:
@@ -545,6 +583,71 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self._json(result, status=201)
 
+    def _sanitize_photos(self, conn, payload: Mapping[str, Any]) -> None:
+        """사진 폴더의 EXIF·GPS 구간을 정리합니다 (기본은 사본)."""
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        folder = resolve_work_path(payload.get("folder"), root, label="사진 폴더")
+        if not folder.is_dir():
+            raise DashboardError(f"폴더가 없습니다: {folder.name}")
+        dry_run = bool(payload.get("dry_run"))
+        inplace = bool(payload.get("inplace"))
+        if inplace and not payload.get("confirm_inplace"):
+            raise DashboardError("원본을 덮어쓰려면 confirm_inplace: true 를 함께 보내세요")
+        try:
+            strip_name = photo_sanitizer.normalize_strip(payload.get("strip") or "default")
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        out_dir: Path | None = None
+        if not inplace:
+            raw_out = _text(payload.get("out_dir"))
+            out_dir = (
+                resolve_work_path(raw_out, root, label="출력 폴더")
+                if raw_out
+                else folder.parent / f"{folder.name}_clean"
+            )
+            if out_dir.resolve() == folder.resolve():
+                raise DashboardError("출력 폴더가 원본 폴더와 같습니다")
+        try:
+            summary = photo_sanitizer.sanitize_folder(
+                conn,
+                folder,
+                out_dir=out_dir,
+                inplace=inplace,
+                dry_run=dry_run,
+                recursive=bool(payload.get("recursive", True)),
+                strip=strip_name,
+            )
+        except (ValueError, OSError) as exc:
+            raise DashboardError(str(exc)) from None
+        summary["folder"] = folder.name
+        summary["out_dir"] = _display_path(out_dir, root) if out_dir else None
+        self._json(summary)
+
+    def _parse_estimate(self, conn, payload: Mapping[str, Any]) -> None:
+        """공사내역서를 읽어 미리보기(기본) 또는 현장·사례로 반영합니다."""
+        root = Path(self.server.work_root)  # type: ignore[attr-defined]
+        path = resolve_work_path(payload.get("path"), root, label="내역서 파일")
+        if not path.is_file():
+            raise DashboardError(f"파일이 없습니다: {path.name}")
+        if path.suffix.lower() not in estimate_parser.EXTENSIONS:
+            raise DashboardError("내역서는 .xlsx · .csv · .json 만 읽습니다")
+        raw_dry = payload.get("dry_run")
+        dry_run = True if raw_dry is None else bool(raw_dry)
+        try:
+            estimate = estimate_parser.parse_estimate(path, sheet=_text(payload.get("sheet")))
+            result = estimate_parser.run_import(
+                conn,
+                estimate,
+                dry_run=dry_run,
+                site_key=_text(payload.get("site_key")),
+                case_key=_text(payload.get("case_key")),
+            )
+        except estimate_parser.EstimateError as exc:
+            raise DashboardError(str(exc)) from None
+        data = estimate.as_dict()
+        data["source"] = path.name
+        self._json({"ok": True, "path": path.name, "estimate": data, "import": result})
+
     def _serve_index(self) -> None:
         try:
             body = INDEX_PATH.read_bytes()
@@ -618,6 +721,14 @@ def _text(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _display_path(path: Path, root: Path) -> str:
+    """작업 폴더 안이면 상대 경로로, 바깥이면 파일 이름만 보여 줍니다."""
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix() or "."
+    except (ValueError, OSError):
+        return path.name
 
 
 def create_server(

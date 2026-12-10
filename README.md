@@ -20,6 +20,8 @@ Claude Code와 Codex가 서로의 계획·코드를 검토하는 흐름(Claudex 
 | 끊긴 실행 재개 | `python scripts/run_pipeline.py resume 12` | 완료 단계는 건너뜀 |
 | 화면 일괄 검사 | `python scripts/qa_batch.py --urls-file data/qa_urls.txt` | 스크린샷 + `findings` |
 | 현장·사례 동기화 | `python scripts/sync_cases.py import 현장데이터.json` | `sites` · `cases` |
+| 사진 EXIF·GPS 정리 | `python scripts/sanitize_photos.py 현장사진` | 사본 + `runs`(sanitize) + GPS 알림 |
+| 공사내역서 가져오기 | `python scripts/parse_estimate.py 작업내역서/견적서.xlsx` | `sites` · `cases` |
 | 폴더 감시 | `python scripts/run_watcher.py --once` | 새 파일 알림 · 자동 동기화 |
 | 채널별 초안 | `python scripts/generate_case_draft.py --case c1` | 당근·스레드·카카오맵·블로그 글 + PII 가드 |
 | GitHub 감시 | `python scripts/check_github.py` | PR·실패 CI 알림 |
@@ -47,6 +49,8 @@ woocheol/
 │  ├─ github_sync.py     # gh CLI 로 PR·실패 워크플로 감시
 │  ├─ backup.py          # SQLite 온라인 백업·복원·보관 개수 정리
 │  ├─ upgrade.py         # 백업 → git pull --ff-only → 검사 → 되돌리기
+│  ├─ photo_sanitizer.py # JPEG EXIF·GPS·XMP 구간 제거 (화소 보존 확인)
+│  ├─ estimate_parser.py # 공사내역서(.xlsx/.csv/.json) → 현장·사례
 │  └─ settings.py        # config/*.json 읽기·쓰기 (예산·가드·감시·저장소)
 ├─ config/
 │  ├─ budget.json        # 하루 사용량 예산 · 상한(70%)
@@ -73,6 +77,8 @@ woocheol/
 │  ├─ check_github.py    # GitHub PR · CI 감시
 │  ├─ backup_db.py       # DB 백업 · 목록 · 복원
 │  ├─ upgrade_jin.py     # 백업 후 안전하게 업그레이드
+│  ├─ sanitize_photos.py # 사진 EXIF·GPS 정리 (사본 / --inplace)
+│  ├─ parse_estimate.py  # 공사내역서 읽기 → 현장·사례
 │  ├─ verify_page.py     # 한 페이지 검증 (overflow · console 옵션)
 │  ├─ test_alert.py      # 운영부 연결 확인용 테스트 알림
 │  ├─ start_all.ps1 / stop_all.ps1   # Windows 백그라운드 · 작업 스케줄러
@@ -177,12 +183,13 @@ python .\scripts\run_dashboard.py                 # http://127.0.0.1:8787
 python .\scripts\run_dashboard.py --port 8788 --open
 ```
 
-탭 다섯 개입니다.
+탭 여섯 개입니다.
 
 | 탭 | 보이는 것 |
 |---|---|
 | 운영 홈 | 요약 카드(실행·성공률·알림·오늘 사용량 70%·현장·사례), 실행 목록 → 단계·지적 사항, 파이프라인 **실행**, 알림 **확인** |
 | 현장·사례 | `sites`·`cases` 목록, **현장/사례 추가** 폼, **채널별 초안 만들기** + 가드 결과(막힘/주의)와 복사 버튼 |
+| 사진·내역서 | 사진 폴더 **EXIF·GPS 정리**(미리보기·하위 폴더·APPn 전부), **공사내역서 읽기**(.xlsx/.csv/.json → 미리보기/반영, 품목 표) |
 | 파이프라인 로그 | 실행을 고르면 단계별 출력과 `data/pipeline_logs/...` 산출물 로그를 브라우저에서 보기 |
 | GitHub·워처 | 감시 폴더 설정 확인, **워처 1회 실행/미리보기**, **GitHub 검사**, 결과 목록 |
 | 설정·백업 | 하루 예산·상한 저장, **지금 백업**, 백업 목록·크기 |
@@ -216,7 +223,8 @@ for row in conn.execute("SELECT id, kind, title FROM alerts WHERE status = 'open
 ```
 
 운영부는 **읽기만** 하세요. 쓰기는 `run_loop.py` · `run_pipeline.py` · `qa_batch.py` · `sync_cases.py` ·
-`run_watcher.py` · `check_github.py` · `backup_db.py` 만 합니다.
+`run_watcher.py` · `check_github.py` · `backup_db.py` · `sanitize_photos.py` · `parse_estimate.py` 만 합니다.
+`runs.kind` 는 `pipeline` `review` `build` `inspect` `check` `verify` `qa` `sync` `sanitize` `estimate` 등입니다.
 
 ## Playwright 화면 검사
 
@@ -298,6 +306,54 @@ python .\scripts\generate_case_draft.py --case c1 --require-safe   # 막힌 초�
 
 고객 이름처럼 **공개하면 안 되는 값**은 `config/guard_rules.local.json` 에 적으세요 (gitignore 대상).
 초안 파일(`data/case_drafts/`)에는 가리기 전 원문 일부가 남을 수 있으니 커밋하지 마세요.
+
+## 사진 EXIF · GPS 정리
+
+현장사진에는 찍은 위치(GPS)·기기 이름·촬영 시각이 EXIF 로 들어 있습니다. 게시하기 전에
+**화소는 그대로 두고 메타데이터 구간만** 떼어 낸 사본을 만듭니다.
+
+```powershell
+python .\scripts\sanitize_photos.py 현장사진                    # 사본 → 현장사진_clean\
+python .\scripts\sanitize_photos.py 현장사진 --dry-run          # 무엇이 지워질지만
+python .\scripts\sanitize_photos.py 현장사진 --out-dir data\사진_정리 --json
+python .\scripts\sanitize_photos.py 현장사진 --inplace          # 원본 덮어쓰기 (되돌릴 수 없음)
+```
+
+- JPEG 구간(SOI · APPn · DQT · SOF · SOS+압축 데이터 · EOI)을 직접 읽어 **APP1(EXIF·XMP) ·
+  APP13(IPTC) · COM(주석)** 을 지웁니다. `--strip all` 이면 APP0~APP15 + COM 까지 지웁니다
+  (색 프로파일이 빠져 일부 뷰어에서 색이 달라 보일 수 있습니다).
+- 지운 뒤 **다시 파싱해 남은 구간이 원본과 바이트 단위로 같은지** 확인한 다음에만 씁니다.
+  본문 화소 데이터는 그대로입니다.
+- EOI 뒤에 붙은 **내장 JPEG**(삼성·구글 모션포토)도 그 안의 메타데이터만 한 번 더 정리합니다.
+  정리 전 사진은 꼬리 이미지에 GPS 가 남아 있을 수 있으니, 이 처리가 중요합니다.
+  화소는 그대로지만 모션포토 재생은 안 될 수 있습니다. JPEG 이 아닌 꼬리(동영상 등)는 건드리지 않습니다.
+- 원본은 기본적으로 그대로 둡니다. `--inplace` 는 원본을 덮어쓰므로 먼저 사본을 떠 두세요.
+- `runs`(kind=`sanitize`)에 폴더 한 번 = 한 줄, GPS 위치 태그를 찾으면 `alerts`(severity=`warning`)에
+  남깁니다. **GPS 좌표 값 자체는 저장하지 않습니다.**
+- 출력 폴더(`현장사진_clean/`)는 `.gitignore` 로 막혀 있습니다.
+
+## 공사내역서 · 견적서 가져오기
+
+`.xlsx` · `.csv` · `.json` 내역서에서 **현장명 · 날짜 · 품목(품명·규격·수량·단가·금액) · 합계**를
+읽어 `sites` · `cases` 에 넣습니다. xlsx 는 `zipfile` + `xml.etree.ElementTree` 로 직접 읽어
+외부 패키지가 필요 없습니다 (공유 문자열·날짜 서식 포함).
+
+```powershell
+python .\scripts\parse_estimate.py 작업내역서\견적서.xlsx --dry-run
+python .\scripts\parse_estimate.py 작업내역서\견적서.xlsx
+python .\scripts\parse_estimate.py 내역.csv --sheet 1 --json
+python .\scripts\parse_estimate.py 내역.json --site-key s1 --case-key c1
+```
+
+- 현장명·품목 표를 못 찾으면 `warnings` 에 이유를 남기고, 합계가 없으면 품목 금액을 더합니다.
+  합계와 품목 합이 다르면 알려 줍니다.
+- 키는 이름에서 만들어 **추가·갱신만** 합니다 (같은 파일을 다시 넣어도 중복이 생기지 않음).
+  `--site-key` · `--case-key` 로 직접 지정할 수 있습니다.
+- CSV 는 `utf-8-sig` → `cp949` 순서로 읽어 Windows 한글 엑셀 저장본도 처리합니다.
+- `runs`(kind=`estimate`)에 한 줄, 사례 `data` 에 품목·합계 JSON, `notes` 에 "내역 N건 · 합계 …원"만
+  남깁니다. 원본 절대 경로·고객 연락처는 저장하지 않습니다.
+- 대시보드 **사진·내역서** 탭에서 폴더/파일 경로를 적고 미리보기 → 반영할 수 있습니다.
+  대시보드는 저장소 폴더 밖의 경로를 거절합니다.
 
 ## GitHub PR · CI 감시
 
@@ -385,7 +441,7 @@ Claude/Codex 에 맡길 감사 프롬프트는 [docs/클로드_코덱스_작업�
 
 이 저장소는 **공개**입니다. 전화번호·이메일·비밀번호·API 키·고객/현장 자료를 커밋하지 마세요.
 
-- `data/`, `현장데이터*.json`, 로그, `.env` 는 `.gitignore` 로 막혀 있습니다.
+- `data/`, `현장데이터*.json`, `현장사진_clean/`, 로그, `.env` 는 `.gitignore` 로 막혀 있습니다.
 - 실행 산출물에는 계획 원문과 코드 diff 가 들어갑니다. 커밋하지 않습니다.
 - `python -m unittest discover -s tests` 의 `test_no_secrets_in_public_files` 가 커밋 전에
   전화번호·이메일·키 모양의 문자열을 잡아냅니다.

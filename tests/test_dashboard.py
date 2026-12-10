@@ -10,10 +10,13 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+FIXTURES = ROOT / "tests" / "fixtures"
+for path in (str(ROOT), str(FIXTURES)):
+    if path not in sys.path:
+        sys.path.insert(0, path)
 
 from dashboard.server import create_server  # noqa: E402
+from sample_files import build_exif, estimate_rows, jpeg_bytes, make_xlsx  # noqa: E402
 from woocheol import db  # noqa: E402
 
 
@@ -434,3 +437,197 @@ class DashboardPhase2Tests(unittest.TestCase):
 
         # 다른 테스트에 영향이 없게 원래 값으로 되돌립니다.
         self.request("/api/config/budget", method="POST", payload={"usage_budget_daily": 50, "max_usage_pct": 70})
+
+
+class DashboardPhase3Tests(unittest.TestCase):
+    """사진 EXIF·GPS 정리와 공사내역서 가져오기 API."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix="woocheol-dash3-")
+        base = Path(cls.tmp.name)
+        cls.db_path = base / "data" / "loop_runs.db"
+        cls.config_root = base / "config"
+        cls.config_root.mkdir()
+        (cls.config_root / "budget.json").write_text(
+            json.dumps({"usage_budget_daily": 50, "max_usage_pct": 70}), encoding="utf-8"
+        )
+        cls.work_root = base / "work"
+        cls.photos = cls.work_root / "사진"
+        cls.photos.mkdir(parents=True)
+        (cls.photos / "a.jpg").write_bytes(jpeg_bytes(build_exif()))
+        (cls.photos / "b.jpg").write_bytes(jpeg_bytes())
+        cls.sheets = cls.work_root / "내역서"
+        cls.sheets.mkdir()
+        (cls.sheets / "견적서.xlsx").write_bytes(make_xlsx(estimate_rows()))
+        (cls.work_root / "메모.txt").write_text("메모", encoding="utf-8")
+
+        cls.server = create_server(
+            db_path=cls.db_path, host="127.0.0.1", port=0,
+            launcher=lambda path, db: 777, config_root=cls.config_root, work_root=cls.work_root,
+        )
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+        cls.tmp.cleanup()
+
+    def request(self, path, method="GET", payload=None, raw=False):
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            response = urllib.request.urlopen(request, timeout=15)
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            return exc.code, dict(exc.headers), body if raw else json.loads(body)
+        body = response.read().decode("utf-8", "replace")
+        return response.status, dict(response.headers), body if raw else json.loads(body)
+
+    def db_counts(self):
+        conn = db.connect(self.db_path)
+        try:
+            return db.counts(conn)
+        finally:
+            conn.close()
+
+    def test_index_has_phase3_tab(self):
+        status, _, body = self.request("/", raw=True)
+        self.assertEqual(status, 200)
+        for label in ("사진·내역서", "사진 EXIF", "공사내역서", "사진 정리", "내역서 읽기", "APPn 전부"):
+            with self.subTest(label=label):
+                self.assertIn(label, body)
+
+    def test_sanitize_dry_run(self):
+        before = self.db_counts()["runs"]
+        status, _, payload = self.request(
+            "/api/sanitize-photos", method="POST", payload={"folder": "사진", "dry_run": True}
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertTrue(payload["dry_run"])
+        self.assertEqual(payload["counts"]["scanned"], 2)
+        self.assertEqual(payload["counts"]["gps"], 1)
+        self.assertEqual(payload["counts"]["sanitized"], 0)
+        self.assertEqual(payload["folder"], "사진")
+        self.assertFalse((self.work_root / "사진_clean").exists())
+        self.assertEqual(self.db_counts()["runs"], before + 1)
+
+    def test_sanitize_creates_clean_copy(self):
+        status, _, payload = self.request(
+            "/api/sanitize-photos", method="POST",
+            payload={"folder": "사진", "out_dir": "정리본"},
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertFalse(payload["dry_run"])
+        self.assertEqual(payload["out_dir"], "정리본")
+        cleaned = (self.work_root / "정리본" / "a.jpg").read_bytes()
+        self.assertNotIn(b"Exif", cleaned)
+        self.assertIn(b"Exif", (self.photos / "a.jpg").read_bytes())
+        self.assertEqual(payload["counts"]["sanitized"], 1)
+
+        conn = db.connect(self.db_path)
+        try:
+            run = db.recent_runs(conn, limit=1, kind="sanitize")[0]
+            self.assertEqual(run["status"], "completed")
+            self.assertEqual(run["detail"]["gps"], 1)
+            alerts = db.list_alerts(conn)
+            self.assertTrue(any("GPS" in alert["title"] for alert in alerts))
+        finally:
+            conn.close()
+
+    def test_sanitize_rejects_paths_outside_work_root(self):
+        for folder in ("../밖", "C:/Windows", "사진/../../밖"):
+            with self.subTest(folder=folder):
+                status, _, payload = self.request(
+                    "/api/sanitize-photos", method="POST", payload={"folder": folder}
+                )
+                self.assertEqual(status, 400, payload)
+                self.assertFalse(payload["ok"])
+        status, _, payload = self.request("/api/sanitize-photos", method="POST", payload={})
+        self.assertEqual(status, 400)
+
+    def test_sanitize_requires_confirm_for_inplace(self):
+        status, _, payload = self.request(
+            "/api/sanitize-photos", method="POST", payload={"folder": "사진", "inplace": True}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("confirm_inplace", payload["error"])
+        self.assertIn(b"Exif", (self.photos / "a.jpg").read_bytes())
+
+    def test_sanitize_rejects_out_dir_equal_to_source(self):
+        status, _, payload = self.request(
+            "/api/sanitize-photos", method="POST",
+            payload={"folder": "사진", "out_dir": "사진"},
+        )
+        self.assertEqual(status, 400)
+
+    def test_sanitize_missing_folder(self):
+        status, _, payload = self.request(
+            "/api/sanitize-photos", method="POST", payload={"folder": "없는폴더"}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("폴더가 없습니다", payload["error"])
+
+    def test_parse_estimate_preview_by_default(self):
+        before = self.db_counts()
+        status, _, payload = self.request(
+            "/api/parse-estimate", method="POST", payload={"path": "내역서/견적서.xlsx"}
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertTrue(payload["import"]["dry_run"])
+        self.assertEqual(payload["estimate"]["site_name"], "둔산동 101동 욕실")
+        self.assertEqual(payload["estimate"]["total"], 660000)
+        self.assertEqual(payload["path"], "견적서.xlsx")
+        self.assertEqual(self.db_counts()["sites"], before["sites"])
+        self.assertEqual(self.db_counts()["cases"], before["cases"])
+
+    def test_parse_estimate_imports(self):
+        status, _, payload = self.request(
+            "/api/parse-estimate", method="POST",
+            payload={"path": "내역서/견적서.xlsx", "dry_run": False},
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertFalse(payload["import"]["dry_run"])
+        self.assertTrue(payload["import"]["site"]["created"])
+        self.assertTrue(payload["import"]["case"]["created"])
+        self.assertEqual(self.db_counts()["sites"], 1)
+        self.assertEqual(self.db_counts()["cases"], 1)
+
+        status, _, sites = self.request("/api/sites")
+        self.assertEqual(sites["sites"][0]["name"], "둔산동 101동 욕실")
+        status, _, cases = self.request("/api/cases")
+        self.assertEqual(cases["cases"][0]["work_date"], "2026-12-05")
+
+        # 같은 파일을 다시 가져오면 갱신입니다 (중복 생성 없음).
+        status, _, again = self.request(
+            "/api/parse-estimate", method="POST",
+            payload={"path": "내역서/견적서.xlsx", "dry_run": False},
+        )
+        self.assertFalse(again["import"]["site"]["created"])
+        self.assertEqual(self.db_counts()["sites"], 1)
+
+    def test_parse_estimate_rejects_bad_paths(self):
+        for path in ("../밖.xlsx", "메모.txt", "내역서/없음.xlsx"):
+            with self.subTest(path=path):
+                status, _, payload = self.request(
+                    "/api/parse-estimate", method="POST", payload={"path": path, "dry_run": True}
+                )
+                self.assertEqual(status, 400, payload)
+        status, _, payload = self.request("/api/parse-estimate", method="POST", payload={})
+        self.assertEqual(status, 400)
+
+    def test_parse_estimate_unknown_sheet(self):
+        status, _, payload = self.request(
+            "/api/parse-estimate", method="POST",
+            payload={"path": "내역서/견적서.xlsx", "sheet": "없는시트"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("시트", payload["error"])

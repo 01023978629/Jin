@@ -145,6 +145,7 @@
   <nav class="tabs" id="tabs">
     <button data-tab="home" class="active">운영 홈</button>
     <button data-tab="cases">현장·사례</button>
+    <button data-tab="photos">사진·내역서</button>
     <button data-tab="logs">파이프라인 로그</button>
     <button data-tab="watch">GitHub·워처</button>
     <button data-tab="settings">설정·백업</button>
@@ -244,6 +245,37 @@
         <span class="status" id="draft-status"></span>
       </div>
       <div class="drafts" id="drafts"><p class="empty">사례를 고르고 초안 만들기를 누르세요.</p></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-photos">
+    <div class="split">
+      <div class="panel">
+        <h2>사진 EXIF · GPS 정리</h2>
+        <p class="muted">JPEG 의 EXIF·GPS·XMP·IPTC·주석을 떼어 낸 <strong>사본</strong>을 만듭니다. 원본은 그대로 둡니다 (원본 덮어쓰기는 CLI 의 <code>--inplace</code>).</p>
+        <div class="controls">
+          <label for="photo-folder">폴더</label>
+          <input id="photo-folder" type="text" placeholder="현장사진" style="min-width:180px" />
+          <label><input id="photo-recursive" type="checkbox" checked /> 하위 폴더</label>
+          <label><input id="photo-all" type="checkbox" /> APPn 전부</label>
+          <label><input id="photo-dry" type="checkbox" /> 미리보기</label>
+          <button class="primary" id="photo-run">사진 정리</button>
+          <span class="status" id="photo-status"></span>
+        </div>
+        <div id="photo-result"><p class="empty">아직 실행하지 않았습니다.</p></div>
+      </div>
+      <div class="panel">
+        <h2>공사내역서 가져오기</h2>
+        <p class="muted">.xlsx · .csv · .json 에서 현장명·날짜·품목·금액을 읽어 현장·사례로 저장합니다.</p>
+        <div class="controls">
+          <label for="estimate-path">파일</label>
+          <input id="estimate-path" type="text" placeholder="작업내역서/견적서.xlsx" style="min-width:200px" />
+          <label><input id="estimate-dry" type="checkbox" checked /> 미리보기</label>
+          <button class="primary" id="estimate-run">내역서 읽기</button>
+          <span class="status" id="estimate-status"></span>
+        </div>
+        <div id="estimate-result"><p class="empty">아직 읽지 않았습니다.</p></div>
+      </div>
     </div>
   </section>
 
@@ -590,6 +622,118 @@
     });
   }
 
+  // ------------------------------------------------------------ 사진·내역서
+
+  function money(value) {
+    if (value == null || value === "") return "-";
+    const number = Number(value);
+    return Number.isFinite(number) ? number.toLocaleString("ko-KR") + "원" : esc(value);
+  }
+
+  function plainNumber(value) {
+    if (value == null || value === "") return "-";
+    const number = Number(value);
+    return Number.isFinite(number) ? number.toLocaleString("ko-KR") : esc(value);
+  }
+
+  async function runSanitize() {
+    const folder = $("#photo-folder").value.trim();
+    if (!folder) { say("#photo-status", "폴더를 적으세요 (예: 현장사진).", true); return; }
+    $("#photo-run").disabled = true;
+    say("#photo-status", "사진을 확인하는 중…");
+    try {
+      const result = await post("/api/sanitize-photos", {
+        folder: folder,
+        dry_run: $("#photo-dry").checked,
+        recursive: $("#photo-recursive").checked,
+        strip: $("#photo-all").checked ? "all" : "default"
+      });
+      renderPhotoResult(result);
+      const counts = result.counts || {};
+      say("#photo-status", (result.dry_run ? "미리보기" : "정리") + " · " + (counts.scanned || 0) + "장 중 정리 "
+        + (counts.sanitized || 0) + " · GPS " + (counts.gps || 0) + "장"
+        + (counts.failed ? " · 실패 " + counts.failed : ""), Boolean(counts.failed));
+      if (!result.dry_run) await refresh();
+    } catch (error) {
+      say("#photo-status", error.message, true);
+    } finally {
+      $("#photo-run").disabled = false;
+    }
+  }
+
+  function renderPhotoResult(result) {
+    const files = result.files || [];
+    const mode = result.dry_run ? "미리보기" : (result.inplace ? "원본 덮어쓰기" : "사본");
+    const head = "<p><strong>" + esc(result.folder) + "</strong> · " + mode
+      + (result.out_dir ? ' <span class="muted">→ ' + esc(result.out_dir) + "</span>" : "") + "</p>";
+    if (!files.length) {
+      $("#photo-result").innerHTML = head + '<p class="empty">JPEG 사진이 없습니다.</p>';
+      return;
+    }
+    $("#photo-result").innerHTML = head
+      + "<table><thead><tr><th>파일</th><th>결과</th><th>지운 구간</th><th>크기</th></tr></thead><tbody>"
+      + files.map((item) => {
+        const pill = item.ok
+          ? '<span class="pill ' + (item.changed ? "completed" : "skipped") + '">'
+            + (item.changed ? (result.dry_run ? "지울 것 있음" : "정리됨") : "그대로") + "</span>"
+          : '<span class="pill failed">실패</span> <span class="muted">' + esc(item.error || "") + "</span>";
+        const stripped = (item.stripped || []).map((part) => part.kind + " (" + part.bytes + "B)").join(", ");
+        return "<tr><td>" + esc(item.path) + (item.gps ? ' <span class="pill warn">GPS</span>' : "") + "</td>"
+          + "<td>" + pill + "</td>"
+          + "<td>" + esc(stripped || "-") + "</td>"
+          + "<td>" + bytes(item.bytes_in) + " → " + bytes(item.bytes_out) + "</td></tr>";
+      }).join("") + "</tbody></table>";
+  }
+
+  async function runEstimate() {
+    const path = $("#estimate-path").value.trim();
+    if (!path) { say("#estimate-status", "파일 경로를 적으세요 (예: 작업내역서/견적서.xlsx).", true); return; }
+    $("#estimate-run").disabled = true;
+    say("#estimate-status", "내역서를 읽는 중…");
+    try {
+      const result = await post("/api/parse-estimate", {
+        path: path,
+        dry_run: $("#estimate-dry").checked
+      });
+      renderEstimate(result);
+      const estimate = result.estimate || {};
+      const info = result.import || {};
+      say("#estimate-status", (info.dry_run ? "미리보기" : "반영") + " · "
+        + (estimate.site_name || "현장명 없음") + " · 품목 " + (estimate.item_count || 0) + "건", !estimate.site_name);
+      if (!info.dry_run) { await loadSites(); await loadCases(); await refresh(); }
+    } catch (error) {
+      say("#estimate-status", error.message, true);
+    } finally {
+      $("#estimate-run").disabled = false;
+    }
+  }
+
+  function renderEstimate(result) {
+    const estimate = result.estimate || {};
+    const items = estimate.items || [];
+    const info = result.import || {};
+    let html = "<p><strong>" + esc(estimate.site_name || "(현장명 없음)") + "</strong>"
+      + ' <span class="muted">' + esc(estimate.date || "날짜 없음")
+      + (estimate.work_type ? " · " + esc(estimate.work_type) : "")
+      + (estimate.sheet ? " · 시트 " + esc(estimate.sheet) : "") + "</span></p>";
+    html += '<p class="muted">품목 ' + items.length + "건 · 소계 " + money(estimate.subtotal)
+      + " · 부가세 " + money(estimate.vat) + " · <strong>합계 " + money(estimate.total) + "</strong></p>";
+    if ((estimate.warnings || []).length) {
+      html += '<p style="color:var(--warn)">' + estimate.warnings.map(esc).join("<br />") + "</p>";
+    }
+    html += items.length
+      ? "<table><thead><tr><th>품명</th><th>규격</th><th>수량</th><th>단가</th><th>금액</th></tr></thead><tbody>"
+        + items.map((item) => "<tr><td>" + esc(item.name) + "</td><td>" + esc(item.spec || "-") + "</td>"
+          + "<td>" + plainNumber(item.qty) + "</td><td>" + money(item.unit_price) + "</td><td>" + money(item.amount) + "</td></tr>").join("")
+        + "</tbody></table>"
+      : '<p class="empty">품목을 찾지 못했습니다.</p>';
+    html += "<p>" + (info.dry_run ? "미리보기" : "반영") + " · 현장 <code>" + esc(info.site_key || "-") + "</code> "
+      + (info.site && info.site.created ? "새로 만듦" : "갱신") + " · 사례 <code>" + esc(info.case_key || "-") + "</code> "
+      + (info.case && info.case.created ? "새로 만듦" : "갱신") + "</p>";
+    if (info.dry_run) html += '<p class="muted">반영하려면 미리보기 체크를 풀고 다시 누르세요.</p>';
+    $("#estimate-result").innerHTML = html;
+  }
+
   // ------------------------------------------------------------ 로그
 
   async function loadLogs() {
@@ -798,6 +942,8 @@
   });
 
   $("#draft-run").addEventListener("click", () => makeDraft());
+  $("#photo-run").addEventListener("click", runSanitize);
+  $("#estimate-run").addEventListener("click", runEstimate);
   $("#log-load").addEventListener("click", loadLogs);
   $("#watch-once").addEventListener("click", () => runWatcher(false));
   $("#watch-dry").addEventListener("click", () => runWatcher(true));
