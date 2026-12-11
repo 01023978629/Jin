@@ -600,7 +600,7 @@ def _prepare_run(
 
     detail = _resume_detail(conn, int(resume))
     previous_path = detail.get("pipeline_path")
-    if previous_path and Path(previous_path).resolve() != definition.path:
+    if previous_path and Path(previous_path).resolve() != Path(definition.path).resolve():
         raise PipelineError(
             f"run #{resume} 는 다른 파이프라인입니다: {previous_path} (지금: {definition.path})"
         )

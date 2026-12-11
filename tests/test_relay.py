@@ -125,7 +125,8 @@ class EngineTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="woocheol-relay2-")
         self.conn = db.connect(Path(self.tmp.name) / "t.db")
         self.calls = []
-        self.now = 1000.0
+        # 가짜 시계는 2001년(지난 시각 — not_before 를 실제 지금과 비교하는 곳이 있다)으로 둔다. 1970년 근처(1000초)는 Windows 의 datetime.astimezone() 이 OSError 를 낸다.
+        self.now = 1_000_000_000.0
 
     def tearDown(self):
         self.conn.close()
