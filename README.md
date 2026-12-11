@@ -10,7 +10,8 @@
   python3 -m http.server 8080
   # http://localhost:8080
   ```
-- GitHub Pages: <https://01023978629.github.io/Jin/>
+- GitHub Pages: 저장소 **Settings → Pages → Source: `Deploy from a branch` / Branch `main` / `/ (root)`**를 켜면
+  <https://01023978629.github.io/Jin/> 에서 열립니다. (현재 저장소 설정에서는 아직 꺼져 있습니다.)
 
 ## 화면
 | 탭 | 내용 |
