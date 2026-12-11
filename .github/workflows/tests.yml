@@ -1,0 +1,42 @@
+name: tests
+
+# Jin 검사(문법·벤더 체크섬·단위 테스트·스모크)를 push·PR 마다 Linux·Windows 에서 돌린다.
+# 내용은 docs/클로드_코덱스_작업명령.md §6 의 YAML 에 스모크 단계와 UTF-8 출력 설정을 더한 것.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · py${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.10', '3.12']
+    env:
+      # Windows 콘솔 기본 인코딩(cp1252)으로는 한글·✔ 출력이 깨지거나 오류가 난다
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 문법 검사
+        run: python -m compileall -q scripts woocheol dashboard tests vendor/claudex-loop/skills/claudex-loop/scripts
+
+      - name: 벤더 체크섬
+        run: python scripts/verify_vendor.py
+
+      - name: 단위 테스트
+        run: python -m unittest discover -s tests -v
+
+      - name: 스모크 (임시 폴더·가상 현장, 모델 호출 없음)
+        run: python scripts/smoke_e2e.py
