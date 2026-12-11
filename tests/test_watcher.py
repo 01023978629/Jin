@@ -19,7 +19,8 @@ class WatcherTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="woocheol-watch-")
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name) / "work"
+        # 감시기는 경로를 resolve() 해서 적는다. Windows 임시 폴더는 짧은 이름(RUNNER~1)이라 테스트도 풀어 쓴 경로로 비교한다.
+        self.root = Path(self.tmp.name).resolve() / "work"
         self.photos = self.root / "현장사진"
         self.photos.mkdir(parents=True)
         self.db_path = Path(self.tmp.name) / "loop_runs.db"

@@ -340,13 +340,18 @@ def connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(target), timeout=30)
     conn.row_factory = sqlite3.Row
     try:
-        # WAL 은 동시 읽기에 유리하지만 네트워크·동기화 폴더에서는 실패할 수 있습니다.
-        conn.execute("PRAGMA journal_mode=WAL")
-    except sqlite3.DatabaseError:
-        pass
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=30000")
-    ensure_schema(conn)
+        try:
+            # WAL 은 동시 읽기에 유리하지만 네트워크·동기화 폴더에서는 실패할 수 있습니다.
+            conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.DatabaseError:
+            pass
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=30000")
+        ensure_schema(conn)
+    except BaseException:
+        # 스키마가 안 맞는 등으로 못 열면 연결을 닫습니다. 안 닫으면 Windows 에서 DB 파일이 잠긴 채로 남습니다.
+        conn.close()
+        raise
     return conn
 
 

@@ -161,58 +161,62 @@ def main(argv: Sequence[str] | None = None) -> int:
         shot = default_shot_path(shot_dir, args.url)
 
     conn = db.connect(args.db)
-    run_id = db.start_run(
-        conn,
-        kind="verify",
-        mode="verify",
-        detail={
-            "url": args.url,
-            "expect": args.expect,
-            "selector": args.selector,
-            "timeout_ms": args.timeout_ms,
-            "width": width,
-            "height": height,
-            "check_overflow": args.check_overflow,
-            "console_errors": args.console_errors,
-            "screenshot": str(shot) if shot else None,
-        },
-    )
-
     try:
-        result = check_page(
-            args.url,
-            expect=args.expect,
-            selector=args.selector,
-            timeout_ms=args.timeout_ms,
-            settle_ms=args.settle_ms,
-            screenshot=shot,
-            width=width,
-            height=height,
-            check_overflow=args.check_overflow,
-            collect_console=args.console_errors,
+        run_id = db.start_run(
+            conn,
+            kind="verify",
+            mode="verify",
+            detail={
+                "url": args.url,
+                "expect": args.expect,
+                "selector": args.selector,
+                "timeout_ms": args.timeout_ms,
+                "width": width,
+                "height": height,
+                "check_overflow": args.check_overflow,
+                "console_errors": args.console_errors,
+                "screenshot": str(shot) if shot else None,
+            },
         )
-    except MissingDependency as exc:
-        db.finish_run(conn, run_id, "failed", exit_code=3, error=str(exc))
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
-        return 3
 
-    status = "completed" if result["ok"] else "failed"
-    db.finish_run(conn, run_id, status, exit_code=0 if result["ok"] else 1,
-                  error=result.get("error"), detail={**result, "run_id": run_id})
+        try:
+            result = check_page(
+                args.url,
+                expect=args.expect,
+                selector=args.selector,
+                timeout_ms=args.timeout_ms,
+                settle_ms=args.settle_ms,
+                screenshot=shot,
+                width=width,
+                height=height,
+                check_overflow=args.check_overflow,
+                collect_console=args.console_errors,
+            )
+        except MissingDependency as exc:
+            db.finish_run(conn, run_id, "failed", exit_code=3, error=str(exc))
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+            return 3
 
-    if args.json:
-        print(json.dumps(result, ensure_ascii=False))
-    elif result["ok"]:
-        print(f"✔ {result['url']} · HTTP {result['http_status']} · {result['title']}")
-        if result.get("overflow_px"):
-            print(f"  가로 넘침: {result['overflow_px']}px")
-        if result.get("screenshot"):
-            print(f"  스크린샷: {result['screenshot']}")
-    else:
-        print(f"✘ {result['url']} · {result['error']}", file=sys.stderr)
-        if result.get("screenshot"):
-            print(f"  스크린샷: {result['screenshot']}", file=sys.stderr)
-    return 0 if result["ok"] else 1
+        status = "completed" if result["ok"] else "failed"
+        db.finish_run(conn, run_id, status, exit_code=0 if result["ok"] else 1,
+                      error=result.get("error"), detail={**result, "run_id": run_id})
+
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        elif result["ok"]:
+            print(f"✔ {result['url']} · HTTP {result['http_status']} · {result['title']}")
+            if result.get("overflow_px"):
+                print(f"  가로 넘침: {result['overflow_px']}px")
+            if result.get("screenshot"):
+                print(f"  스크린샷: {result['screenshot']}")
+        else:
+            print(f"✘ {result['url']} · {result['error']}", file=sys.stderr)
+            if result.get("screenshot"):
+                print(f"  스크린샷: {result['screenshot']}", file=sys.stderr)
+        return 0 if result["ok"] else 1
+    finally:
+        # Windows 에서는 연결이 열린 채면 DB 파일을 지우거나 옮길 수 없습니다.
+        conn.close()
 
 
 if __name__ == "__main__":
