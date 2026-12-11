@@ -69,6 +69,8 @@
         if (saved.relay.queue) base.relay.queue = saved.relay.queue;
         if (saved.relay.logs) base.relay.logs = saved.relay.logs;
         if (saved.relay.workers) base.relay.workers = saved.relay.workers;
+        if (saved.relay.routines) base.relay.routines = saved.relay.routines;
+        if (saved.relay.approvals) base.relay.approvals = saved.relay.approvals;
       }
       if (saved.ui) {
         if (TABS.indexOf(saved.ui.tab) >= 0) ui.tab = saved.ui.tab;
@@ -90,7 +92,9 @@
           budget: S.relay.budget,
           queue: S.relay.queue,
           logs: S.relay.logs,
-          workers: S.relay.workers
+          workers: S.relay.workers,
+          routines: S.relay.routines,
+          approvals: S.relay.approvals
         },
         cases: S.cases.map(function (c) {
           var ch = {};
@@ -597,6 +601,129 @@
   }
 
   /* ── 7. 24시 AI ──────────────────────────────────────────────────── */
+  /* 지시 대상: '자동 배정'이면 한도가 남은 AI 중 사용률이 가장 낮은 쪽 */
+  function pickWorker(pref) {
+    var ws = S.relay.workers || [];
+    if (pref && pref !== 'auto') {
+      var named = ws.filter(function (x) { return x.name === pref; })[0];
+      if (named) return named.name;
+    }
+    var live = ws.filter(function (x) { return x.state !== 'limit'; });
+    if (!live.length) live = ws.slice();
+    live.sort(function (a, b) { return (a.usage || 0) - (b.usage || 0); });
+    return live[0] ? live[0].name : '클로드';
+  }
+
+  var QUICK_ORDERS = ['드라이브 새 사진 정리', '만물웹 PR 점검', '미수금 안내문 생성', '유튜브 예약 확인'];
+
+  function orderCard() {
+    var targets = ['자동 배정', '클로드', '코덱스1', '코덱스2'];
+    var opts = targets.map(function (t, i) {
+      return '<option value="' + (i === 0 ? 'auto' : esc(t)) + '">' + esc(t) + '</option>';
+    }).join('');
+    var chips = QUICK_ORDERS.map(function (t) {
+      return '<button type="button" class="quick" data-act="order-chip" data-text="' + esc(t) + '">' +
+        icon('plus') + esc(t) + '</button>';
+    }).join('');
+
+    return '' +
+      '<section class="card order-card">' +
+        '<div class="card-head">' +
+          '<h2>' + icon('bolt') + 'AI 작업 지시</h2>' +
+          '<span class="sub">바로 큐 맨 위에 넣기</span>' +
+        '</div>' +
+        '<form class="order-form" id="order-form" autocomplete="off">' +
+          '<input class="input order-input" id="order-input" maxlength="90" ' +
+            'placeholder="예: 내동 창가 바닥 쇼츠 9:16 만들어 줘" aria-label="AI 작업 지시" />' +
+          '<select class="order-select" id="order-target" aria-label="지시 대상">' + opts + '</select>' +
+          '<button class="btn btn-primary order-add" type="submit">' + icon('plus') + '지시 추가</button>' +
+        '</form>' +
+        '<div class="order-chips">' + chips + '</div>' +
+        '<p class="order-hint">빠른 지시를 누르면 입력창에 채워집니다 · 넣은 지시는 아래 작업 큐 맨 위에서 바로 시작해요</p>' +
+      '</section>';
+  }
+
+  function routineCard() {
+    var r = S.relay;
+    var list = r.routines || [];
+    var onCount = list.filter(function (x) { return x.on; }).length;
+    var rows = list.map(function (it) {
+      return '' +
+        '<div class="routine' + (it.on ? '' : ' off') + '">' +
+          '<div class="routine-main">' +
+            '<div class="routine-line">' +
+              '<span class="routine-cadence">' + esc(it.cadence) + '</span>' +
+              '<strong class="routine-name">' + esc(it.name) + '</strong>' +
+              '<span class="routine-tag ' + (it.on ? 'on' : 'off') + '">' + (it.on ? 'ON' : 'OFF') + '</span>' +
+            '</div>' +
+            '<p class="routine-desc">' + esc(it.desc) + '</p>' +
+            '<div class="routine-times">' +
+              '<span>마지막 실행 <b>' + esc(it.last) + '</b></span><i>·</i>' +
+              '<span>다음 실행 <b>' + (it.on ? esc(it.next) : '꺼짐') + '</b></span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="routine-side">' +
+            '<button class="switch" role="switch" aria-checked="' + (it.on ? 'true' : 'false') + '" ' +
+              'aria-label="' + esc(it.name) + ' 자동 실행" data-act="routine-toggle" data-id="' + esc(it.id) + '"></button>' +
+            '<button class="btn btn-sm routine-run" data-act="routine-run" data-id="' + esc(it.id) + '"' +
+              (it.on ? '' : ' disabled title="루틴을 켜야 실행할 수 있어요"') + '>' + icon('play') + '지금 실행</button>' +
+          '</div>' +
+        '</div>';
+    }).join('');
+
+    return '' +
+      '<section class="card" id="routines">' +
+        '<div class="card-head">' +
+          '<h2>' + icon('refresh') + '24시 자동 운영 루틴</h2>' +
+          '<span class="sub">' + onCount + ' / ' + list.length + ' 켜짐</span>' +
+        '</div>' +
+        '<div class="routines">' + rows + '</div>' +
+      '</section>';
+  }
+
+  function approvalCard() {
+    var list = S.relay.approvals || [];
+    var pending = list.filter(function (x) { return x.state !== 'deferred'; });
+    var deferred = list.filter(function (x) { return x.state === 'deferred'; });
+
+    var items = pending.length ? pending.map(function (a) {
+      return '' +
+        '<article class="approval">' +
+          '<div class="approval-top">' +
+            '<span class="chip amber">' + esc(a.kind) + '</span>' +
+            '<span class="approval-wait">' + esc(a.wait) + '</span>' +
+          '</div>' +
+          '<strong class="approval-title">' + esc(a.title) + '</strong>' +
+          '<p class="approval-detail">' + esc(a.detail) + '</p>' +
+          '<div class="approval-actions">' +
+            '<button class="btn btn-primary btn-sm" data-act="approve" data-id="' + esc(a.id) + '">' + icon('check') + '승인 실행</button>' +
+            '<button class="btn btn-sm" data-act="defer" data-id="' + esc(a.id) + '">보류</button>' +
+          '</div>' +
+        '</article>';
+    }).join('') : '<p class="approvals-empty">' +
+      (deferred.length ? '대기 중인 건이 없어요. 보류한 건은 아래에서 다시 올릴 수 있어요.' : '승인 대기 중인 건이 없어요. AI가 끝까지 알아서 처리합니다.') +
+      '</p>';
+
+    var held = deferred.map(function (a) {
+      return '' +
+        '<div class="approval deferred">' +
+          '<span class="badge held"><span class="badge-dot"></span>보류</span>' +
+          '<span class="approval-title">' + esc(a.title) + '</span>' +
+          '<button class="btn btn-sm" data-act="undefer" data-id="' + esc(a.id) + '">다시 올리기</button>' +
+        '</div>';
+    }).join('');
+
+    return '' +
+      '<section class="card" id="approvals">' +
+        '<div class="card-head">' +
+          '<h2>' + icon('shield') + 'AI 운영 승인 대기함</h2>' +
+          '<span class="sub">' + pending.length + '건 · 대표님 확인 1번' + (deferred.length ? ' · 보류 ' + deferred.length : '') + '</span>' +
+        '</div>' +
+        '<div class="approvals">' + items + held + '</div>' +
+        '<p class="order-hint">머지·재게시·발송처럼 되돌리기 힘든 건은 여기서 한 번만 눌러 주세요.</p>' +
+      '</section>';
+  }
+
   function viewAI() {
     var r = S.relay;
     var pct = Math.round(r.budget.used / r.budget.limit * 100);
@@ -634,20 +761,28 @@
         '</div>';
     }).join('') : '<p class="muted" style="padding:16px 8px;font-size:13px">대기 중인 작업이 없어요. 새 작업은 설정에서 자동으로 들어옵니다.</p>';
 
-    var flagLabel = { ok: '완료', warn: '확인', hold: '보류', limit: '한도' };
-    var logs = r.logs.slice(0, 9).map(function (l) {
+    var flagLabel = { ok: '완료', warn: '확인', hold: '보류', limit: '한도', error: '오류' };
+    var errorCount = r.logs.filter(function (l) { return l.result === 'error'; }).length;
+    var logs = r.logs.slice(0, 9).map(function (l, i) {
+      var retry = l.result === 'error'
+        ? (l.retried
+          ? '<span class="retry-note">' + icon('check') + '재시도 예약</span>'
+          : '<button class="btn btn-sm btn-warn log-retry" data-act="log-retry" data-idx="' + i + '">' + icon('refresh') + '재시도</button>')
+        : '';
       return '' +
-        '<div class="log-row">' +
+        '<div class="log-row' + (l.result === 'error' ? ' is-error' : '') + '">' +
           '<span class="log-at">' + esc(l.at) + '</span>' +
           '<span class="log-worker">' + esc(l.worker) + '</span>' +
           '<span class="log-text">' + esc(l.text) + '</span>' +
           '<span class="log-flag ' + esc(l.result) + '">' + (flagLabel[l.result] || l.result) + '</span>' +
+          retry +
         '</div>';
     }).join('');
 
     return '' +
       '<div class="stack">' +
         '<div class="workers">' + workers + '</div>' +
+        orderCard() +
         '<div class="ai-grid">' +
           '<section class="card budget-card">' +
             '<div class="card-head"><h2>' + icon('bolt') + '일일 한도</h2><span class="sub">상한 ' + S.settings.maxUsagePct + '%</span></div>' +
@@ -672,8 +807,15 @@
             '<div class="card-head"><h2>' + icon('list') + '작업 큐</h2><span class="sub">' + r.queue.length + '건</span></div>' +
             '<div class="queue">' + queue + '</div>' +
           '</section>' +
-          '<section class="card" style="grid-column:1/-1">' +
-            '<div class="card-head"><h2>' + icon('clock') + '최근 실행 로그</h2><span class="sub">밤사이</span></div>' +
+        '</div>' +
+        routineCard() +
+        '<div class="ai-ops-grid">' +
+          approvalCard() +
+          '<section class="card" id="ai-logs">' +
+            '<div class="card-head">' +
+              '<h2>' + icon('clock') + '최근 실행 로그</h2>' +
+              '<span class="sub">밤사이' + (errorCount ? ' · 오류 ' + errorCount + '건' : '') + '</span>' +
+            '</div>' +
             '<div class="logs">' + logs + '</div>' +
           '</section>' +
         '</div>' +
@@ -957,6 +1099,109 @@
     toast(q.worker + ' · "' + q.title.slice(0, 18) + '…" 완료 (데모)');
   }
 
+  /* AI 운영 — 지시 넣기 · 루틴 실행 · 승인 · 재시도 */
+  function addOrder() {
+    var input = el('order-input');
+    var sel = el('order-target');
+    if (!input) return;
+    var text = (input.value || '').trim();
+    if (!text) {
+      toast('지시할 내용을 먼저 적어 주세요', 'alert');
+      input.focus();
+      return;
+    }
+    var worker = pickWorker(sel ? sel.value : 'auto');
+    S.relay.queue.unshift({
+      id: 'q' + Date.now(),
+      title: text,
+      worker: worker,
+      kind: '지시',
+      waited: '방금'
+    });
+    S.relay.updatedAt = nowHM();
+    persist();
+    render();
+    toast(worker + '에게 지시를 넣었어요 · 큐 맨 위');
+    var again = el('order-input');
+    if (again) again.focus();
+  }
+
+  function runRoutine(id) {
+    var it = (S.relay.routines || []).filter(function (x) { return x.id === id; })[0];
+    if (!it) return;
+    if (!it.on) { toast('꺼진 루틴이에요 — 먼저 켜 주세요', 'alert'); return; }
+    var worker = pickWorker('auto');
+    var at = nowHM();
+    it.last = at;
+    S.relay.queue.unshift({
+      id: 'q' + Date.now(),
+      title: it.name,
+      worker: worker,
+      kind: '루틴',
+      waited: '방금'
+    });
+    S.relay.logs.unshift({ at: at, worker: worker, text: '수동 실행 · ' + it.name, result: 'ok' });
+    S.relay.logs = S.relay.logs.slice(0, 12);
+    S.relay.updatedAt = at;
+    persist();
+    render();
+    toast('루틴을 지금 실행했어요 · 큐에 넣었습니다');
+  }
+
+  function approveItem(id) {
+    var it = (S.relay.approvals || []).filter(function (x) { return x.id === id; })[0];
+    if (!it) return;
+    S.relay.approvals = S.relay.approvals.filter(function (x) { return x.id !== id; });
+    S.relay.budget.used = Math.min(S.relay.budget.limit, S.relay.budget.used + 1);
+    S.relay.logs.unshift({ at: nowHM(), worker: '클로드', text: '대표 승인 → 실행 · ' + it.title, result: 'ok' });
+    S.relay.logs = S.relay.logs.slice(0, 12);
+    S.relay.updatedAt = nowHM();
+    persist();
+    render();
+    toast(it.title + ' — 승인해서 실행했어요');
+  }
+
+  function deferItem(id) {
+    var it = (S.relay.approvals || []).filter(function (x) { return x.id === id; })[0];
+    if (!it) return;
+    it.state = 'deferred';
+    S.relay.logs.unshift({ at: nowHM(), worker: '클로드', text: '대표 보류 · ' + it.title, result: 'hold' });
+    S.relay.logs = S.relay.logs.slice(0, 12);
+    persist();
+    render();
+    toast(it.title + ' — 보류로 내렸어요');
+  }
+
+  function undeferItem(id) {
+    var it = (S.relay.approvals || []).filter(function (x) { return x.id === id; })[0];
+    if (!it) return;
+    it.state = 'pending';
+    persist();
+    render();
+    toast(it.title + ' — 승인 대기함으로 다시 올렸어요');
+  }
+
+  function retryLog(idx) {
+    var l = S.relay.logs[idx];
+    if (!l || l.result !== 'error') return;
+    if (l.retried) { toast('이미 재시도를 예약했어요', 'alert'); return; }
+    l.retried = true;
+    var at = nowHM();
+    S.relay.queue.unshift({
+      id: 'q' + Date.now(),
+      title: '재시도 · ' + l.text,
+      worker: l.worker,
+      kind: '재시도',
+      waited: '방금'
+    });
+    S.relay.logs.unshift({ at: at, worker: l.worker, text: '재시도 예약 · ' + l.text, result: 'warn' });
+    S.relay.logs = S.relay.logs.slice(0, 12);
+    S.relay.updatedAt = at;
+    persist();
+    render();
+    toast('재시도를 예약했어요 · 다음 실행에서 다시 시도합니다');
+  }
+
   function copyNotice(siteId) {
     var s = siteById(siteId);
     if (!s) return;
@@ -1048,6 +1293,33 @@
 
       case 'run-next': runNext(); break;
 
+      case 'order-chip': {
+        var oi = el('order-input');
+        if (oi) {
+          oi.value = t.getAttribute('data-text') || '';
+          oi.focus();
+          oi.setSelectionRange(oi.value.length, oi.value.length);
+        }
+        break;
+      }
+
+      case 'routine-toggle': {
+        var ri = (S.relay.routines || []).filter(function (x) { return x.id === t.getAttribute('data-id'); })[0];
+        if (!ri) break;
+        ri.on = !ri.on;
+        persist(); render();
+        toast(ri.name + ' ' + (ri.on ? '자동 실행 켜짐' : '자동 실행 꺼짐'));
+        break;
+      }
+
+      case 'routine-run': runRoutine(t.getAttribute('data-id')); break;
+
+      case 'approve': approveItem(t.getAttribute('data-id')); break;
+      case 'defer': deferItem(t.getAttribute('data-id')); break;
+      case 'undefer': undeferItem(t.getAttribute('data-id')); break;
+
+      case 'log-retry': retryLog(Number(t.getAttribute('data-idx'))); break;
+
       case 'conn-toggle': {
         var id = t.getAttribute('data-id');
         var c = S.settings.connections.filter(function (x) { return x.id === id; })[0];
@@ -1117,6 +1389,13 @@
         toast('데모 데이터로 초기화했어요');
         break;
       }
+    }
+  });
+
+  document.addEventListener('submit', function (e) {
+    if (e.target && e.target.id === 'order-form') {
+      e.preventDefault();
+      addOrder();
     }
   });
 

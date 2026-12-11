@@ -497,10 +497,23 @@ window.MOCK_STATE = {
       { id: "q3", title: "홍보_게시기록 원장 12/11 누락 30줄 대조", worker: "코덱스2", kind: "원장", waited: "25분" },
       { id: "q4", title: "manmool PR #266 CI 재확인", worker: "클로드", kind: "깃허브", waited: "3분" }
     ],
+    routines: [
+      { id: "photo", name: "드라이브 새 사진 감지 → 7채널 초안 생성", desc: "새 사진 묶음이 올라오면 EXIF·GPS 지운 사본으로 7개 채널 초안까지", cadence: "상시", on: true, last: "02:31", next: "사진 올라오면" },
+      { id: "brief", name: "매일 06:15 현장·날씨 브리핑", desc: "대전 날씨 + 오늘·내일 현장 일정 요약을 아침에 준비", cadence: "매일 06:15", on: true, last: "12/11 06:15", next: "12/12 06:15" },
+      { id: "shorts", name: "매일 10:30 유튜브 예약 쇼츠 업로드", desc: "예약 대기 쇼츠를 10:30에 올리고 게시기록 원장에 남김", cadence: "매일 10:30", on: true, last: "12/11 10:30", next: "12/12 10:30" },
+      { id: "ci", name: "깃허브 PR · CI 상태 점검", desc: "열린 PR·CI 실패를 확인하고 손대야 할 건 승인 대기함에 올림", cadence: "1시간마다", on: true, last: "02:00", next: "03:00" },
+      { id: "unpaid", name: "미수금 D+3 안내문 대기열 확인", desc: "D+3이 지난 미수금 고객 안내문을 대기열에 올림", cadence: "매일 09:00", on: false, last: "12/11 09:00", next: "12/12 09:00" }
+    ],
+    approvals: [
+      { id: "ap1", title: "manmool PR #266 머지", detail: "대종로 환기구 사례 · CI 통과 · 머지하면 만물웹에 바로 반영", kind: "깃허브", wait: "1시간 12분 대기", state: "pending" },
+      { id: "ap2", title: "스레드 12/11 사례 글 수정·재게시", detail: "치수 문구 수정본으로 다시 올리기 (기존 글 삭제 후)", kind: "재게시", wait: "48분 대기", state: "pending" },
+      { id: "ap3", title: "미수금 안내문 2건 발송", detail: "내동 · 도안동 · 금액과 계좌는 확인 완료", kind: "발송", wait: "25분 대기", state: "pending" }
+    ],
     logs: [
       { at: "02:05", worker: "코덱스1", text: "스레드 초안 4건 생성 · 가드 위반 0건", result: "ok" },
       { at: "01:48", worker: "클로드", text: "대종로 사례 만물웹 PR 준비 → 보류 처리", result: "hold" },
       { at: "01:20", worker: "코덱스2", text: "유튜브 예약 10편 등록 · 12/12~12/14 10:30", result: "ok" },
+      { at: "01:12", worker: "코덱스1", text: "네이버 블로그 로그인 차단 → 수동 캡처 전환 안내", result: "error", retry: true },
       { at: "00:57", worker: "코덱스1", text: "드라이브 새 사진 2묶음 감지 · EXIF/GPS 제거", result: "ok" },
       { at: "00:31", worker: "클로드", text: "미수금 2건 안내문 초안 생성", result: "ok" },
       { at: "23:52", worker: "코덱스2", text: "인스타 릴스 캡션 2건 수정 반영", result: "ok" },
