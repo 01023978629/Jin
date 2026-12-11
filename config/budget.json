@@ -1,5 +1,0 @@
-{
-  "usage_budget_daily": 50,
-  "max_usage_pct": 70,
-  "_note": "하루 모델 호출 예산과 상한. 대시보드 '설정·백업' 에서도 바꿀 수 있습니다. 환경 변수 WOOCHEOL_USAGE_BUDGET · WOOCHEOL_MAX_USAGE_PCT 가 이 파일보다 우선합니다."
-}

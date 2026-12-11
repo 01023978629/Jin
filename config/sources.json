@@ -1,8 +1,0 @@
-{
-  "kakaobot": { "path": "", "enabled": false },
-  "field_app": { "path": "", "enabled": false },
-  "manmool": { "path": "", "enabled": false },
-  "case_folders": { "path": "", "enabled": false },
-  "partners": ["누수나라", "더케이", "집담"],
-  "_note": "원싸이클 자료원 경로와 협력사 이름. PC 경로·다른 협력사·사람 이름은 config/sources.local.json 에 적으세요(gitignore). 예: {\"kakaobot\": {\"path\": \"C:/Users/<이름>/Documents/mm-kakaobot\", \"enabled\": true}}. 경로가 비어 있으면 그 자료원은 건너뜁니다."
-}
