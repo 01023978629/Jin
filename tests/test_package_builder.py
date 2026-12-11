@@ -76,6 +76,7 @@ class PhotoTests(unittest.TestCase):
         self.assertEqual(len(split["before"]), 2)
         self.assertEqual(len(split["after"]), 2)
 
+    @unittest.skipUnless(PIL, "Pillow 없음")  # setUp/make_case 가 Pillow 로 사진을 만든다
     def test_list_photos_skips_blog_folder_and_estimate(self):
         folder = make_case(self.base / "case")
         (folder / "블로그사진").mkdir()
@@ -219,6 +220,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result["out_dir"], str(out))
         self.assertNotIn("shorts", result)
 
+    @unittest.skipUnless(PIL, "Pillow 없음")  # setUp/make_case 가 Pillow 로 사진을 만든다
     def test_missing_folder_raises(self):
         with self.assertRaises(FileNotFoundError):
             package_builder.build_package(self.base / "없음")

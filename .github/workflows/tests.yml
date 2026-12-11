@@ -24,6 +24,9 @@ jobs:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
     steps:
+      # Windows 러너의 git 은 줄끝을 CRLF 로 바꿔 받아 vendor 체크섬이 어긋난다. 저장소 그대로 받는다.
+      - name: 줄끝 그대로 받기
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
