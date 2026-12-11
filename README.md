@@ -534,6 +534,7 @@ python .\scripts\run_loop.py status --mark-stale   # 3시간 넘게 running 인 
 ```
 
 테스트는 가짜 러너·가짜 에이전트·임시 DB 만 씁니다. 모델을 호출하지 않으므로 구독 한도를 쓰지 않습니다.
+GitHub Actions(`.github/workflows/tests.yml`)가 push·PR 마다 Windows·Linux, Python 3.10·3.12 로 같은 테스트와 스모크(`scripts/smoke_e2e.py`)를 돌립니다.
 Playwright 브라우저가 없으면 브라우저 테스트만 건너뜁니다.
 
 ## 기능을 줄이고 싶을 때
