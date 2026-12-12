@@ -4343,10 +4343,10 @@
       '<pre class="run-pre run-prompt">' + esc(run.prompt || '(없음)') + '</pre>' +
       (run.stdout ? '<p class="run-label">' + icon('list') + '터미널 출력</p><pre class="run-pre run-term">' + esc(run.stdout) + '</pre>' : '') +
       (run.stderr ? '<p class="run-label">' + icon('alert') + '표준 오류</p><pre class="run-pre run-err">' + esc(run.stderr) + '</pre>' : '') +
-      ((run.diffStat || run.gitStatus)
+      ((run.kind === 'coding' || run.diffStat || run.gitStatus)
         ? '<p class="run-label">' + icon('branch') + 'git diff · status</p><pre class="run-pre run-diff">' +
-          esc((run.diffStat ? 'diff --stat\n' + run.diffStat + '\n\n' : '') +
-              (run.gitStatus ? 'status --short\n' + run.gitStatus : '') ) + '</pre>'
+          esc('diff --stat\n' + (run.diffStat || '변경 없음 (clean)') + '\n\nstatus --short\n' +
+              (run.gitStatus || '변경 없음 (clean)')) + '</pre>'
         : '') +
       (checks.length
         ? '<p class="run-label">' + icon('shield') + '점검 항목 <em>' + okN + '/' + checks.length + '</em></p>' +
