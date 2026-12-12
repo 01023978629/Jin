@@ -20,11 +20,20 @@ Python 3 하나로 바로 뜹니다.
   · POST /api/actions/command 대표님 작업 지시를 data/command-queue.json 에 기록
   · GET  /api/queue           큐 워커 상태 · 작업 목록 · 통계 (2~3초 폴링용)
   · POST /api/actions/command/{id}/cancel · /retry   대기 취소 · 다시 실행
+  · GET  /api/runs · /api/runs/{id}   AI 실행 기록 목록 · 상세 (v5.5)
+  · GET  /api/outputs/{id}    실행이 만든 초안 본문 (data/generated/{id}.md, v5.5)
   · POST /api/actions/decision 승인/보류/재시도 결정을 기록하고 필요하면 후속 작업을 큐에 넣습니다
   · GET  /api/scheduler       24시 자동 루프 설정 · 지금 단계 · 팀 사용률 · 다음 실행
   · POST /api/scheduler       켜기/끄기 · 동기화 주기 변경 · 지금 1회 사이클(run_now)
   · GET  /api/doctor          PC 환경 자가 진단(scripts/doctor.py) 결과
   · GET  /api/logs            최근 백엔드 실행 로그 (data/server-logs.json)
+
+v5.5 — 실제 AI 코딩 · 초안 실행 엔진
+  · scripts/ai_runner.py 가 지시 유형(auto · coding · content · sync · doctor)과
+    대상 저장소(Jin · manmool · hyeonjang)를 받아 실제로 실행합니다.
+    coding 은 claude/codex CLI(live-cli, 60초) 또는 git·py_compile·unittest 점검(local-check),
+    content 는 data/generated/{run_id}.md 초안과 금지어 가드를 만듭니다(게시는 하지 않음).
+  · 모든 실행 상세는 data/ai-runs/{run_id}.json 에 남기고 화면은 API 로만 읽습니다.
 
 v5.4 — 24시 자율 실행 엔진
   · CommandWorker  background thread: command-queue.json 의 queued 항목을 오래된 것부터
@@ -75,10 +84,22 @@ LIVE_NEXT = DATA / ".live-state.next.json"
 RUNTIME_FILE = DATA / "runtime-state.json"
 QUEUE_FILE = DATA / "command-queue.json"
 LOGS_FILE = DATA / "server-logs.json"
+AI_RUNS_DIR = DATA / "ai-runs"
+GENERATED_DIR = DATA / "generated"
 DOCTOR_SCRIPT = SCRIPTS / "doctor.py"
 
+# v5.5 실행 엔진 — scripts/ai_runner.py (표준 라이브러리만)
+sys.path.insert(0, str(SCRIPTS))
+try:
+    import ai_runner                                        # noqa: E402
+    AI_ENGINE = True
+except Exception as _ai_err:                                # noqa: BLE001
+    ai_runner = None
+    AI_ENGINE = False
+    print("[ai_runner] 불러오지 못했습니다: %s" % _ai_err, flush=True)
+
 SERVER_NAME = "jin-local-backend"
-SERVER_VERSION = "1.4"
+SERVER_VERSION = "1.5"
 MODE = "local-backend"
 MAX_BODY = 2 * 1024 * 1024          # 2MB — 브라우저 상태 한 덩어리면 충분합니다
 LOG_KEEP = 200
@@ -97,6 +118,7 @@ SOURCE_MARKERS = [
 
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
+DENY_DIRS = {("data", "ai-runs"), ("data", "generated")}      # 실행 상세·초안은 API 로만
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json"}
 
 STATE_LOCK = threading.RLock()          # 파일 읽기/쓰기 직렬화
@@ -515,8 +537,13 @@ def queue_stats(items):
     return st
 
 
-def enqueue_command(text, team="auto", who="", source="api", kind="지시", ref="", item_id=None):
-    """큐에 새 지시를 넣고 워커를 깨웁니다. 이미 열려 있는 큐 문서를 안전하게 다룹니다."""
+def enqueue_command(text, team="auto", who="", source="api", kind="지시", ref="", item_id=None,
+                    run_kind="", repo=""):
+    """큐에 새 지시를 넣고 워커를 깨웁니다. 이미 열려 있는 큐 문서를 안전하게 다룹니다.
+
+    run_kind 는 실행 유형(auto · coding · content · sync · doctor), repo 는 코딩 대상 저장소입니다.
+    kind 는 화면에 보이는 분류 라벨(지시 · 후속)이고, 둘은 다른 값입니다.
+    """
     import uuid
     item = {
         "id": (item_id or ("c" + uuid.uuid4().hex[:10]))[:40],
@@ -529,6 +556,10 @@ def enqueue_command(text, team="auto", who="", source="api", kind="지시", ref=
         "status": "queued",
         "attempts": 0,
     }
+    if run_kind:
+        item["run_kind"] = run_kind[:20]
+    if repo:
+        item["repo"] = repo[:20]
     if ref:
         item["ref"] = ref[:80]
     with STATE_LOCK:
@@ -591,7 +622,11 @@ def content_guard(text):
 
 
 def run_command_action(item):
-    """지시 하나를 실제로 처리합니다. (ok, mode, summary, detail) 를 돌려줍니다."""
+    """지시 하나를 실제로 처리합니다. (ok, mode, summary, detail) 를 돌려줍니다.
+
+    v5.5 — 실행은 scripts/ai_runner.py 로 넘기고, 결과 상세는 data/ai-runs/{run_id}.json 에
+    남깁니다. 여기서 돌려주는 detail 에는 runId 가 들어 있어 큐 화면이 상세를 열 수 있습니다.
+    """
     text = item.get("text") or ""
 
     # 승인 · 재시도 결정이 넣은 후속 작업 — 이 PC 안에서 가드만 다시 봅니다.
@@ -604,6 +639,22 @@ def run_command_action(item):
         return (True, "local-check",
                 "게시 전 가드 통과 · 금지 문구 0 · 개인정보 0", {"guard": g})
 
+    if ai_runner is not None:
+        doc = ai_runner.run(kind=item.get("run_kind") or "auto",
+                            repo=item.get("repo") or "Jin",
+                            text=text,
+                            queue_id=item.get("id") or "",
+                            executor=item.get("executor") or "",
+                            executor_who=item.get("executor_who") or "",
+                            adapters={"sync": do_sync, "doctor": run_doctor})
+        detail = dict(doc.get("detail") or {})
+        detail["runId"] = doc.get("id")
+        detail["kind"] = doc.get("kind")
+        detail["repo"] = doc.get("repo")
+        detail["exitCode"] = doc.get("exitCode")
+        return bool(doc.get("ok")), doc.get("mode") or "error", doc.get("summary") or "", detail
+
+    # 엔진을 불러오지 못한 PC — 예전처럼 안전한 점검만 합니다.
     kind = classify_command(text)
 
     if kind == "sync":
@@ -664,7 +715,7 @@ def finish_item(item):
                 "%s%% ≥ %s%% 기준" % (handoff.get("fromPct", 0), handoff.get("threshold", DEFAULT_THRESHOLD)))
 
     add_log("command", "작업 실행 · " + (item.get("executor_who") or ""),
-            "%s · %s" % (classify_command(item.get("text")), tail(item.get("text"), 80)))
+            "%s · %s" % (item.get("run_kind") or classify_command(item.get("text")), tail(item.get("text"), 80)))
     t0 = time.time()
     ok, mode, summary, detail = True, "dry-run", "", {}
     try:
@@ -689,6 +740,7 @@ def finish_item(item):
                     "result_summary": (("실행 중 취소 요청 — " if canceled else "") + (summary or ""))[:300],
                     "result": detail if isinstance(detail, dict) else {},
                     "mode": mode,
+                    "run_id": (detail.get("runId") if isinstance(detail, dict) else "") or "",
                     "executor": item.get("executor"),
                     "executor_who": item.get("executor_who"),
                 })
@@ -749,7 +801,7 @@ def retry_item(iid):
             new["at"] = now_iso()
             new["retried"] = int(cur.get("retried") or 0) + 1
             for k in ("started_at", "finished_at", "duration_ms", "result_summary", "result",
-                      "mode", "handoff", "cancel_requested"):
+                      "mode", "handoff", "cancel_requested", "run_id"):
                 new.pop(k, None)
             doc["items"][idx] = new
             doc["updatedAt"] = now_iso()
@@ -1187,6 +1239,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_decision()
         if path == "/api/queue":
             return self._api_queue()
+        if path == "/api/runs":
+            return self._api_runs(query)
+        if path.startswith("/api/runs/"):
+            return self._api_run_detail(path)
+        if path.startswith("/api/outputs/"):
+            return self._api_output(path)
         if path == "/api/scheduler":
             return self._api_scheduler(method)
         if path == "/api/doctor":
@@ -1226,6 +1284,9 @@ class Handler(BaseHTTPRequestHandler):
                 "logs": len(logs),
             },
             "queue": queue_stats(q.get("items") or []),
+            "ai": {"engine": AI_ENGINE,
+                    "runs": len(list(AI_RUNS_DIR.glob("*.json"))) if AI_RUNS_DIR.is_dir() else 0,
+                    "outputs": len(list(GENERATED_DIR.glob("*.md"))) if GENERATED_DIR.is_dir() else 0},
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
                        "current": WORKER.current, "pollSec": WORKER_POLL},
             "scheduler": {"enabled": bool((rt.get("scheduler") or {}).get("enabled")),
@@ -1329,12 +1390,20 @@ class Handler(BaseHTTPRequestHandler):
         team = str(body.get("team") or "auto")[:40]
         who = str(body.get("who") or "")[:60]
         wanted_id = str(body.get("id") or "").strip() or None
+        run_kind = str(body.get("kind") or "auto").strip().lower()
+        if run_kind not in ("auto", "coding", "content", "sync", "doctor"):
+            return self._err(400, "bad_kind", "kind 는 auto · coding · content · sync · doctor 중 하나입니다")
+        repo = str(body.get("repo") or "Jin").strip()
+        if repo not in ("Jin", "manmool", "hyeonjang"):
+            return self._err(400, "bad_repo", "repo 는 Jin · manmool · hyeonjang 중 하나입니다")
         item = enqueue_command(text, team=team, who=who,
-                               source=str(body.get("source") or "ui")[:40], item_id=wanted_id)
+                               source=str(body.get("source") or "ui")[:40], item_id=wanted_id,
+                               run_kind=run_kind, repo=repo)
         with STATE_LOCK:
             rt = load_runtime()
             order = {"id": item["id"], "at": item["at"][11:16], "text": item["text"],
-                     "team": item["team"], "who": item["who"], "status": "queued", "origin": "rep"}
+                     "team": item["team"], "who": item["who"], "status": "queued", "origin": "rep",
+                     "run_kind": run_kind, "repo": repo}
             rt["orders"] = ([order] + [o for o in rt["orders"] if o.get("id") != order["id"]])[:RUNTIME_KEEP]
             rt["savedAt"] = item["at"]
             write_json(RUNTIME_FILE, rt)
@@ -1381,6 +1450,42 @@ class Handler(BaseHTTPRequestHandler):
             "updatedAt": doc.get("updatedAt", ""),
             "at": now_iso(),
         })
+
+    def _api_runs(self, query):
+        """GET /api/runs — 최근 AI 실행 기록 목록 (본문 제외)."""
+        try:
+            limit = max(1, min(100, int((query.get("limit") or ["20"])[0])))
+        except (ValueError, IndexError):
+            limit = 20
+        if ai_runner is None:
+            return self._json({"ok": True, "runs": [], "engine": False,
+                               "message": "AI 실행 엔진을 불러오지 못했습니다"})
+        runs = ai_runner.list_runs(limit)
+        self._json({"ok": True, "engine": True, "runs": runs, "count": len(runs),
+                    "at": now_iso()})
+
+    def _api_run_detail(self, path):
+        """GET /api/runs/{id} — 실행 상세 (프롬프트 · 출력 · diff · 초안 ID · 가드)."""
+        rid = path[len("/api/runs/"):].strip("/")
+        if ai_runner is None:
+            return self._err(503, "engine_off", "AI 실행 엔진을 불러오지 못했습니다")
+        doc = ai_runner.load_run(rid)
+        if not isinstance(doc, dict):
+            return self._err(404, "not_found", "그 실행 기록을 찾지 못했습니다")
+        self._json({"ok": True, "run": doc})
+
+    def _api_output(self, path):
+        """GET /api/outputs/{id} — 실행이 만든 초안 본문 (안전 파일명만)."""
+        rid = path[len("/api/outputs/"):].strip("/")
+        if not rid or ".." in rid or "/" in rid or "\\" in rid:
+            return self._err(403, "forbidden", "허용되지 않은 초안 ID 입니다")
+        if ai_runner is None:
+            return self._err(503, "engine_off", "AI 실행 엔진을 불러오지 못했습니다")
+        text = ai_runner.output_text(rid)
+        if text is None:
+            return self._err(404, "not_found", "그 초안을 찾지 못했습니다")
+        self._json({"ok": True, "id": rid, "path": "data/generated/%s.md" % rid,
+                    "bytes": len(text.encode("utf-8")), "text": text})
 
     def _api_scheduler(self, method):
         if method == "GET":
@@ -1509,6 +1614,8 @@ class Handler(BaseHTTPRequestHandler):
         parts = Path(rel).parts
         if parts and parts[0] in DENY_TOP:
             return self._err(403, "forbidden", "원천 자료(sources/)는 서버가 내보내지 않습니다")
+        if len(parts) >= 2 and (parts[0], parts[1]) in DENY_DIRS:
+            return self._err(403, "forbidden", "실행 상세·초안은 API(/api/runs · /api/outputs)로만 읽습니다")
         if any(p.startswith(".") for p in parts) or (parts and parts[-1] in DENY_NAMES):
             return self._err(404, "not_found", "없는 파일입니다")
 

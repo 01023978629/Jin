@@ -49,6 +49,20 @@
     file: { icon: 'doc', label: '자료 정리' }
   };
 
+  /* v5.5 — 실행 유형 · 대상 저장소 · 실행 모드 */
+  var ORDER_KINDS = [
+    { id: 'auto', label: '자동', hint: '문장을 읽고 알맞은 실행기를 고릅니다' },
+    { id: 'coding', label: '💻 코딩·테스트', hint: '선택한 저장소에서 CLI 실행 또는 git · 문법 · 테스트를 실제로 돌립니다' },
+    { id: 'content', label: '📝 사례·초안', hint: '최신 현장 사진으로 7채널 초안 파일을 만들고 가드를 검증합니다 (게시는 승인 뒤)' },
+    { id: 'sync', label: '🔄 동기화', hint: '원천 수집 → data/live-state.json 생성을 실제로 돌립니다' },
+    { id: 'doctor', label: '🩺 PC 진단', hint: '이 PC의 Python · Git · CLI · 저장소 · 포트를 점검합니다' }
+  ];
+  var ORDER_REPOS = ['Jin', 'manmool', 'hyeonjang'];
+  var KIND_LABEL = { auto: '자동', coding: '💻 코딩·테스트', content: '📝 사례·초안', sync: '🔄 동기화',
+    doctor: '🩺 PC 진단', cli: 'CLI 점검', 'dry-run': '일반 지시', error: '오류' };
+  var RUN_MODE_LABEL = { 'live-cli': 'live-cli', 'local-check': 'local-check', 'generated-draft': '초안 생성',
+    'dry-run': 'dry-run', 'live-sync': '동기화', 'sync-fallback': '동기화 폴백', 'cli-check': 'CLI 점검', error: '오류' };
+
   var ui = {
     tab: 'loop',
     date: ANCHOR,
@@ -59,7 +73,11 @@
     probe: '',       /* 설정의 가드 미리보기 문구 */
     reel: null,      /* 릴스·쇼츠 미리보기 재생 상태 */
     palette: 0,      /* 커맨드 팔레트 선택 인덱스 */
-    paletteQuery: ''
+    paletteQuery: '',
+    orderKind: 'auto',   /* 24시 AI 지시 실행 유형 */
+    orderRepo: 'Jin',    /* 코딩 대상 저장소 */
+    aiKind: 'auto',      /* 지시 모달 실행 유형 */
+    aiRepo: 'Jin'
   };
 
   var S = loadState();
@@ -1124,20 +1142,40 @@
 
   var QUICK_ORDERS = ['드라이브 새 사진 정리', '만물웹 PR 점검', '미수금 안내문 생성', '유튜브 예약 확인'];
 
+  function orderKindChips(prefix, current) {
+    return ORDER_KINDS.map(function (k) {
+      var on = current === k.id;
+      return '<button type="button" class="kind-chip' + (on ? ' on' : '') + '" data-act="' + prefix + '-kind" data-kind="' + k.id + '" aria-pressed="' + on + '">' + esc(k.label) + '</button>';
+    }).join('');
+  }
+
+  function repoOptions(current) {
+    return ORDER_REPOS.map(function (r) {
+      return '<option value="' + r + '"' + (current === r ? ' selected' : '') + '>' + r + '</option>';
+    }).join('');
+  }
+
   function orderCard() {
     var opts = [['auto', '총괄 팀장 자동 배분']].concat(S.teams.map(function (t) { return [t.id, t.name]; }))
       .map(function (p) { return '<option value="' + esc(p[0]) + '">' + esc(p[1]) + '</option>'; }).join('');
     var chips = QUICK_ORDERS.map(function (q) {
       return '<button type="button" class="quick" data-act="order-chip" data-text="' + esc(q) + '">' + icon('plus') + esc(q) + '</button>';
     }).join('');
+    var kindHint = (ORDER_KINDS.filter(function (k) { return k.id === ui.orderKind; })[0] || ORDER_KINDS[0]).hint;
     return '' +
       '<section class="card order-card" id="order-card">' +
-        '<div class="card-head"><h2>' + icon('bolt') + '팀에 작업 지시</h2><span class="sub">배정하면 그 팀 큐와 오늘 루프에 바로 들어갑니다</span></div>' +
+        '<div class="card-head"><h2>' + icon('bolt') + '24시 AI에 작업 지시</h2><span class="sub">실행 유형을 고르면 엔진이 실제로 일합니다</span></div>' +
         '<form class="order-form" id="order-form" autocomplete="off">' +
-          '<input class="input order-input" id="order-input" maxlength="90" placeholder="예: 법동 방수 2차 사진으로 쇼츠 만들어 줘" aria-label="팀 작업 지시" />' +
+          '<input class="input order-input" id="order-input" maxlength="300" placeholder="예: 법동 방수 2차 사진으로 쇼츠 초안 만들어 줘" aria-label="팀 작업 지시" />' +
           '<select class="order-select" id="order-select" aria-label="담당 팀">' + opts + '</select>' +
-          '<button class="btn btn-primary order-add" type="submit">' + icon('plus') + '팀에 배정</button>' +
+          '<button class="btn btn-primary order-add" type="submit">' + icon('plus') + '지시 보내기</button>' +
         '</form>' +
+        '<div class="order-kinds" id="order-kinds" role="group" aria-label="실행 유형">' +
+          orderKindChips('order', ui.orderKind) +
+          '<label class="order-repo-wrap' + (ui.orderKind === 'coding' ? '' : ' is-off') + '" id="order-repo-wrap"><span class="sr-only">코딩 대상 저장소</span>' +
+            '<select class="order-select order-repo" id="order-repo" aria-label="코딩 대상 저장소">' + repoOptions(ui.orderRepo) + '</select></label>' +
+        '</div>' +
+        '<p class="order-mode-hint" id="order-mode-hint">' + icon('bolt') + '<span>' + esc(kindHint) + '</span></p>' +
         '<div class="order-chips">' + chips + '</div>' +
         '<p class="order-hint">빠른 지시를 누르면 입력창에 채워집니다 · 한도 대기 중인 팀에 배정하면 재개 후 실행됩니다</p>' +
         '<p class="order-store ' + (BK.state === 'server' ? 'ok' : 'local') + '" id="order-store">' +
@@ -1165,7 +1203,10 @@
           '<i class="dot ' + esc(q.team) + '"></i>' +
           '<div class="q-body">' +
             '<p class="q-title">' + esc(q.title) + '</p>' +
-            '<p class="q-sub">' + esc(q.who) + ' · ' + esc(q.kind) + (q.waited && q.waited !== '—' ? ' · ' + esc(q.waited) : '') + '</p>' +
+            '<p class="q-sub">' + esc(q.who) + ' · ' + esc(q.kind) +
+              (q.run_kind && q.run_kind !== 'auto' ? ' · ' + esc(KIND_LABEL[q.run_kind] || q.run_kind) : '') +
+              (q.repo && q.run_kind === 'coding' ? ' · ' + esc(q.repo) : '') +
+              (q.waited && q.waited !== '—' ? ' · ' + esc(q.waited) : '') + '</p>' +
             (q.error ? '<p class="q-error">' + icon('alert') + esc(q.error) + '</p>' : '') +
           '</div>' +
           '<span class="task-state ' + tone + '">' + esc(stTxt) + '</span>' +
@@ -1224,6 +1265,7 @@
         '</div>' +
         (pending ? bulkBar(pending) : '') +
         bkQueueCard(3, true, 'out-queue') +
+        bkRunsCard() +
         '<div class="filters">' + filters + '</div>' +
         (list.length
           ? '<div class="out-grid">' + list.map(outputCard).join('') + '</div>'
@@ -1690,6 +1732,7 @@
     afterRender(tab);
     bkRenderSched();
     bkRenderQueue();
+    bkRenderRuns();
     bkRenderDoctor();
   }
 
@@ -2421,25 +2464,31 @@
     return live[0] || teamById('lead');
   }
 
-  function addOrder() {
-    var input = el('order-input');
-    var sel = el('order-select');
-    if (!input) return;
-    var text = (input.value || '').trim();
-    if (!text) {
-      toast('지시할 내용을 먼저 적어 주세요', 'alert');
-      input.focus();
-      return;
-    }
-    var team = pickTeam(sel ? sel.value : 'auto');
+  /* 실행 유형에 맞는 기본 담당 팀 — 대표님이 팀을 직접 고르면 그 선택을 존중합니다. */
+  function autoTeamFor(kind) {
+    if (kind === 'content') return 'promo';
+    if (kind === 'coding' || kind === 'sync' || kind === 'doctor') return 'field';
+    return 'auto';
+  }
+
+  /* 24시 AI 지시 한 건을 화면 상태 · 큐 · 서버에 같이 넣습니다. */
+  function pushOrder(text, teamPref, runKind, repo) {
+    text = (text || '').trim();
+    if (!text) return null;
+    var kindId = runKind || 'auto';
+    var pool = (!teamPref || teamPref === 'auto') ? autoTeamFor(kindId) : teamPref;
+    var team = pickTeam(pool);
     var limited = team.usage >= teamLimitPct();
     var orderId = 'q' + Date.now();
+    var repoId = repo || 'Jin';
     S.queue.unshift({
       id: orderId,
       title: text,
       team: team.id,
       who: team.who,
       kind: '지시',
+      run_kind: kindId,
+      repo: repoId,
       status: limited ? '대기' : '진행 중',
       waited: '방금',
       at: nowHM(),
@@ -2464,12 +2513,124 @@
     S.handoffs = S.handoffs.slice(0, 12);
     persist();
     render();
-    var stored = bkQueueCommand(orderId, text, team);
-    toast(team.name + '에 배정했어요 · ' + n + '단계 루프와 작업 큐에 추가' + (limited ? ' (한도 대기 — 재개 후 실행)' : '') + ' · ' + stored, limited ? 'alert' : '');
+    var stored = bkQueueCommand(orderId, text, team, kindId, repoId);
+    return { team: team, n: n, limited: limited, stored: stored, kind: kindId };
+  }
+
+  function orderToast(r) {
+    if (!r) return;
+    var kindBit = r.kind && r.kind !== 'auto' ? (KIND_LABEL[r.kind] || r.kind) + ' · ' : '';
+    toast(kindBit + r.team.name + '에 지시했어요 · ' + r.n + '단계 루프와 작업 큐에 추가' +
+      (r.limited ? ' (한도 대기 — 재개 후 실행)' : '') + ' · ' + r.stored, r.limited ? 'alert' : '');
+  }
+
+  function addOrder() {
+    var input = el('order-input');
+    var sel = el('order-select');
+    if (!input) return;
+    var text = (input.value || '').trim();
+    if (!text) {
+      toast('지시할 내용을 먼저 적어 주세요', 'alert');
+      input.focus();
+      return;
+    }
+    var repoEl = el('order-repo');
+    if (repoEl) ui.orderRepo = repoEl.value || ui.orderRepo;
+    var r = pushOrder(text, sel ? sel.value : 'auto', ui.orderKind, ui.orderRepo);
+    if (!r) return;
+    orderToast(r);
     /* 방금 넣은 지시가 실시간 큐에 바로 뜨게 */
     window.setTimeout(bkLoadQueue, 500);
     var again = el('order-input');
     if (again) again.focus();
+  }
+
+  /* 실행 유형 칩 — 화면을 다시 그리지 않고 상태만 바꿉니다 (입력 중인 글 보존). */
+  function setOrderKind(kind) {
+    ui.orderKind = kind || 'auto';
+    var box = el('order-kinds');
+    if (box) {
+      box.querySelectorAll('.kind-chip').forEach(function (b) {
+        var on = b.getAttribute('data-kind') === ui.orderKind;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    var wrap = el('order-repo-wrap');
+    if (wrap) wrap.classList.toggle('is-off', ui.orderKind !== 'coding');
+    var hint = el('order-mode-hint');
+    if (hint) {
+      var k = ORDER_KINDS.filter(function (x) { return x.id === ui.orderKind; })[0] || ORDER_KINDS[0];
+      hint.innerHTML = icon('bolt') + '<span>' + esc(k.hint) + '</span>';
+    }
+  }
+
+  function setAiKind(kind) {
+    ui.aiKind = kind || 'auto';
+    var box = el('ai-kinds');
+    if (box) {
+      box.querySelectorAll('.kind-chip').forEach(function (b) {
+        var on = b.getAttribute('data-kind') === ui.aiKind;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    var wrap = el('ai-repo-wrap');
+    if (wrap) wrap.classList.toggle('is-off', ui.aiKind !== 'coding');
+    var hint = el('ai-mode-hint');
+    if (hint) {
+      var k = ORDER_KINDS.filter(function (x) { return x.id === ui.aiKind; })[0] || ORDER_KINDS[0];
+      hint.innerHTML = icon('bolt') + '<span>' + esc(k.hint) + '</span>';
+    }
+    var lab = el('ai-kind-label');
+    if (lab) {
+      var kk = ORDER_KINDS.filter(function (x) { return x.id === ui.aiKind; })[0] || ORDER_KINDS[0];
+      lab.textContent = kk.label;
+    }
+  }
+
+  /* 24시 AI 지시 모달 — 모바일 빠른 지시(＋)와 팀 화면에서 엽니다. */
+  function openAiOrderSheet() {
+    var opts = [['auto', '총괄 팀장 자동 배분']].concat(S.teams.map(function (t) { return [t.id, t.name]; }))
+      .map(function (p) { return '<option value="' + esc(p[0]) + '">' + esc(p[1]) + '</option>'; }).join('');
+    var body = '' +
+      '<div class="ai-order">' +
+        '<div class="ai-order-top">' + icon('bolt') + '<b>24시 AI에 지시</b>' +
+          '<small>실행 유형을 고르면 서버가 실제로 일하고, 상세는 결과·승인함에 남습니다</small></div>' +
+        '<label class="sheet-label" for="ai-input"><span>지시 내용</span><b>한 줄이면 충분합니다</b></label>' +
+        '<textarea class="sheet-area ai-order-area" id="ai-input" maxlength="300" spellcheck="false" placeholder="예: 대종로 방수 2차 사진으로 쇼츠 초안 만들어 줘"></textarea>' +
+        '<p class="sheet-label"><span>실행 유형</span><b id="ai-kind-label">' + esc((ORDER_KINDS.filter(function (k) { return k.id === ui.aiKind; })[0] || ORDER_KINDS[0]).label) + '</b></p>' +
+        '<div class="order-kinds" id="ai-kinds" role="group" aria-label="실행 유형">' + orderKindChips('ai', ui.aiKind) + '</div>' +
+        '<div class="ai-order-grid">' +
+          '<label class="sc-field"><span>담당</span><select class="order-select" id="ai-team" aria-label="담당 팀">' + opts + '</select></label>' +
+          '<label class="sc-field' + (ui.aiKind === 'coding' ? '' : ' is-off') + '" id="ai-repo-wrap"><span>코딩 대상</span>' +
+            '<select class="order-select" id="ai-repo" aria-label="코딩 대상 저장소">' + repoOptions(ui.aiRepo) + '</select></label>' +
+        '</div>' +
+        '<p class="order-mode-hint" id="ai-mode-hint">' + icon('bolt') + '<span>' +
+          esc((ORDER_KINDS.filter(function (k) { return k.id === ui.aiKind; })[0] || ORDER_KINDS[0]).hint) + '</span></p>' +
+      '</div>';
+    var foot = '<button class="btn" data-act="sheet-close">닫기</button>' +
+      '<button class="btn btn-primary" data-act="ai-order-send">' + icon('bolt') + '지시 보내기</button>';
+    openSheet('24시 AI 지시', body, foot, { kicker: 'v5.5 · 실제 실행 엔진', wide: true });
+    var inp = el('ai-input');
+    if (inp) window.setTimeout(function () { inp.focus(); }, 120);
+  }
+
+  function submitAiOrder() {
+    var inp = el('ai-input');
+    var text = inp ? (inp.value || '').trim() : '';
+    if (!text) {
+      toast('지시할 내용을 먼저 적어 주세요', 'alert');
+      if (inp) inp.focus();
+      return;
+    }
+    var teamSel = el('ai-team');
+    var repoEl = el('ai-repo');
+    if (repoEl) ui.aiRepo = repoEl.value || ui.aiRepo;
+    closeSheet();
+    var r = pushOrder(text, teamSel ? teamSel.value : 'auto', ui.aiKind, ui.aiRepo);
+    orderToast(r);
+    window.setTimeout(bkLoadQueue, 500);
   }
 
   function approveCore(id) {
@@ -2937,6 +3098,12 @@
       case 'log-close': bkCloseLog(); break;
       case 'q-cancel': bkQueueAction(t.getAttribute('data-id'), 'cancel'); break;
       case 'q-retry': bkQueueAction(t.getAttribute('data-id'), 'retry'); break;
+      case 'run-open': openRunSheet(t.getAttribute('data-run'), t.getAttribute('data-id')); break;
+      case 'run-copy': runCopy(); break;
+      case 'run-retry': runRetry(t.getAttribute('data-id')); break;
+      case 'order-kind': setOrderKind(t.getAttribute('data-kind')); break;
+      case 'ai-kind': setAiKind(t.getAttribute('data-kind')); break;
+      case 'ai-order-send': submitAiOrder(); break;
       case 'sched-toggle': bkSchedToggle(); break;
       case 'sched-run': bkSchedRun(); break;
       case 'sched-stage': {
@@ -2956,12 +3123,7 @@
       case 'fab-toggle': fabSet(!el('fab').classList.contains('open')); break;
       case 'fab-order': {
         fabSet(false);
-        go('team');
-        var oi = el('order-input');
-        var oc = el('order-card');
-        if (oc) oc.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        if (oi) window.setTimeout(function () { oi.focus(); }, 220);
-        toast('빠른 지시 — 팀을 고르고 한 줄 적어 주세요');
+        openAiOrderSheet();
         break;
       }
       case 'fab-approve': fabSet(false); go('outputs', { filter: 'pending' }); break;
@@ -3369,6 +3531,11 @@
       if (btn) btn.click();
       return;
     }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target && e.target.id === 'ai-input') {
+      e.preventDefault();
+      submitAiOrder();
+      return;
+    }
     var tag = (e.target && e.target.tagName) || '';
     if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
     if (e.key >= '1' && e.key <= '4') {
@@ -3401,6 +3568,8 @@
     loaded: false,          /* 서버 상태를 한 번이라도 읽었는지 — 읽기 전에는 서버에 덮어쓰지 않음 */
     pushTimer: 0,
     queue: { items: [], stats: {}, at: '', worker: null },
+    runs: [],               /* GET /api/runs — 최근 AI 실행 기록 */
+    runsAt: 0,
     sched: null,            /* GET /api/scheduler 결과 (설정 · 지금 단계 · 팀 사용률) */
     doctor: null,           /* GET /api/doctor 결과 */
     doctorAt: 0,
@@ -3458,6 +3627,7 @@
     bkUpdateBadges();
     bkRenderSched();
     bkRenderQueue();
+    bkRenderRuns();
     bkRenderDoctor();
     if (BK.open) bkRenderLog();
   }
@@ -3481,6 +3651,7 @@
       bkLoadLogs();
       bkLoadRuntime();
       bkLoadQueue();
+      bkLoadRuns();
       bkPollStart();
       bkLoadDoctor();
       render();
@@ -3518,7 +3689,8 @@
   /* 서버에 두는 것 = 대표님이 만든 지시 · 설정 · 체크. 전부 작게 줄여 보냅니다. */
   function bkRuntimePayload() {
     var orders = S.queue.filter(function (q) { return q.origin === 'rep'; }).slice(0, 60).map(function (q) {
-      return { id: q.id, text: q.title, team: q.team, who: q.who, status: q.status, at: q.at };
+      return { id: q.id, text: q.title, team: q.team, who: q.who, status: q.status, at: q.at,
+               run_kind: q.run_kind || '', repo: q.repo || '' };
     });
     var st = S.settings || {};
     return {
@@ -3611,7 +3783,9 @@
         waited: '서버',
         at: o.at || nowHM(),
         added: true,
-        origin: 'rep'
+        origin: 'rep',
+        run_kind: o.run_kind || '',
+        repo: o.repo || ''
       });
       changed = true;
     });
@@ -3635,19 +3809,24 @@
     return changed;
   }
 
-  function bkQueueCommand(id, text, team) {
+  function bkQueueCommand(id, text, team, runKind, repo) {
+    var kindId = runKind || 'auto';
+    var repoId = repo || 'Jin';
     if (BK.state !== 'server') {
-      bkLog('command', '지시 · ' + text, (team.name || '') + ' · 브라우저 임시 저장');
+      bkLog('command', '지시 · ' + text, (team.name || '') + ' · ' + (KIND_LABEL[kindId] || kindId) +
+        ' · 브라우저 임시 저장');
       return '브라우저 임시 저장';
     }
     bkJson('/api/actions/command', {
       method: 'POST',
-      body: JSON.stringify({ id: id, text: text, team: team.id, who: team.who, source: 'team-order' })
+      body: JSON.stringify({ id: id, text: text, team: team.id, who: team.who, source: 'team-order',
+                             kind: kindId, repo: repoId })
     }).then(function (doc) {
       if (doc && doc.ok) {
         BK.savedAt = (doc.item && doc.item.at) || BK.savedAt;
         bkUpdateBadges();
         bkLoadLogs();
+        window.setTimeout(bkLoadRuns, 900);
       }
     }).catch(function () { bkLog('error', '지시를 서버에 저장하지 못했어요', text); });
     return '서버 저장됨';
@@ -3697,16 +3876,21 @@
     if (it.handoff && it.handoff.from && it.handoff.from !== it.handoff.to) {
       sub.push('한도 교대 ' + it.handoff.fromWho + '→' + it.handoff.toWho);
     }
+    if (it.run_kind && it.run_kind !== 'auto') sub.push(KIND_LABEL[it.run_kind] || it.run_kind);
+    if (it.repo && it.run_kind === 'coding') sub.push(it.repo);
     if (it.mode) sub.push(it.mode);
     if (it.duration_ms) sub.push((it.duration_ms / 1000).toFixed(1) + 's');
     if (it.retried) sub.push('재실행 ' + it.retried + '회');
     var acts = '';
+    if (it.run_id) {
+      acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="run-open" data-run="' + esc(it.run_id) + '" data-id="' + esc(it.id) + '" title="AI 실행 상세 · 터미널 출력 · diff · 초안">' + icon('eye') + '상세·결과</button>';
+    }
     if (it.status === 'queued') {
-      acts = '<button class="btn btn-sm btn-ghost sq-act" data-act="q-cancel" data-id="' + esc(it.id) + '" title="대기 중인 작업을 취소">' + icon('x') + '취소</button>';
+      acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="q-cancel" data-id="' + esc(it.id) + '" title="대기 중인 작업을 취소">' + icon('x') + '취소</button>';
     } else if (it.status === 'running') {
-      acts = '<button class="btn btn-sm btn-ghost sq-act" data-act="q-cancel" data-id="' + esc(it.id) + '" title="지금 단계까지만 마치고 멈춤">' + icon('x') + '취소 요청</button>';
+      acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="q-cancel" data-id="' + esc(it.id) + '" title="지금 단계까지만 마치고 멈춤">' + icon('x') + '취소 요청</button>';
     } else {
-      acts = '<button class="btn btn-sm btn-ghost sq-act" data-act="q-retry" data-id="' + esc(it.id) + '" title="이 작업을 다시 실행">' + icon('refresh') + '재실행</button>';
+      acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="q-retry" data-id="' + esc(it.id) + '" title="이 작업을 다시 실행">' + icon('refresh') + '재실행</button>';
     }
     var when = bkClock(it.finished_at || it.started_at || it.at);
     return '<div class="sq-row is-' + esc(it.status || '') + '">' +
@@ -3781,6 +3965,7 @@
       if (doc.scheduler) BK.sched = doc.scheduler;
       bkRenderQueue();
       bkRenderSched();
+      if (Date.now() - (BK.runsAt || 0) > 5000) bkLoadRuns();
     }).catch(function () { BK.pollBusy = false; });
   }
 
@@ -4041,6 +4226,213 @@
         bkLoadLogs();
       } else {
         toast((doc && doc.message) || '지금은 할 수 없어요', 'alert');
+      }
+    }).catch(function () { toast('서버에 연결하지 못했어요', 'alert'); });
+  }
+
+  /* ── AI 실행 기록 · 상세 (v5.5) ─────────────────────────────── */
+  var RUN_SHEET = { doc: null, draft: '' };
+
+  function runModeBadge(mode) {
+    var m = String(mode || '');
+    var cls = m.replace(/[^a-z0-9-]/g, '') || 'dry-run';
+    var label = RUN_MODE_LABEL[m] || m || '—';
+    return '<span class="mode-badge mode-' + cls + '">' + esc(label) + '</span>';
+  }
+
+  function bkRunRow(r) {
+    var ok = !!r.ok;
+    return '<div class="run-row">' +
+      runModeBadge(r.mode) +
+      '<div class="run-row-body">' +
+        '<p class="run-row-title">' + esc(r.summary || '(요약 없음)') + '</p>' +
+        '<p class="run-row-sub">' + esc(KIND_LABEL[r.kind] || r.kind || '실행') + ' · ' + esc(r.repo || 'Jin') +
+          ' · ' + esc(bkClock(r.startedAt) || '') + ' · ' + ((Number(r.durationMs) || 0) / 1000).toFixed(1) + 's' +
+          (r.executorWho ? ' · ' + esc(r.executorWho) : '') + '</p>' +
+      '</div>' +
+      '<span class="task-state ' + (ok ? 'done' : 'error') + '">' + (ok ? '완료' : '확인') + '</span>' +
+      '<button class="btn btn-sm btn-ghost sq-act" data-act="run-open" data-run="' + esc(r.id) + '" data-id="' + esc(r.queueId || '') + '" title="실행 상세 보기">' + icon('eye') + '상세</button>' +
+    '</div>';
+  }
+
+  function bkRunsCard() {
+    return '<section class="card runs-card" id="runs-card">' +
+      '<div class="card-head"><h2>' + icon('bolt') + 'AI 실행 기록</h2>' +
+      '<span class="sub">' + (BK.state === 'server' ? '최근 실행 · 상세에서 출력 · diff · 초안' : '서버를 켜면 실행 상세가 이곳에 쌓입니다') + '</span></div>' +
+      '<div id="runs-body"></div>' +
+    '</section>';
+  }
+
+  function bkRenderRuns() {
+    var host = el('runs-body');
+    if (!host) return;
+    if (BK.state !== 'server') {
+      host.innerHTML = '<p class="sq-static">' + icon('cloud') +
+        '<span>server.py 를 켜면 <b>코딩·테스트</b>와 <b>사례·초안</b> 실행이 실제 결과와 함께 이곳에 쌓이고,<br>모드 · 터미널 출력 · git diff · 초안 본문 · 재실행을 상세에서 바로 봅니다.</span></p>';
+      return;
+    }
+    var list = BK.runs || [];
+    if (!list.length) {
+      host.innerHTML = '<div class="sq-empty">' + icon('list') + '<b>아직 실행 기록이 없어요</b>' +
+        '<small>팀에 <b>코딩·테스트</b> 또는 <b>사례·초안</b>으로 지시하면 여기에 결과가 쌓입니다.</small></div>';
+      return;
+    }
+    host.innerHTML = '<div class="run-list">' + list.slice(0, 8).map(bkRunRow).join('') + '</div>';
+  }
+
+  function bkLoadRuns() {
+    if (BK.state !== 'server') return Promise.resolve([]);
+    return bkJson('/api/runs?limit=8', { timeout: 6000 }).then(function (doc) {
+      if (doc && doc.ok && Array.isArray(doc.runs)) {
+        BK.runs = doc.runs;
+        BK.runsAt = Date.now();
+        bkRenderRuns();
+      }
+      return BK.runs;
+    }).catch(function () { return BK.runs; });
+  }
+
+  function runGuardChips(g) {
+    g = g || {};
+    if (!g.checked) return '';
+    return '<div class="run-guard">' +
+      (g.ok
+        ? '<span class="gc ok">' + icon('shield') + '가드 통과</span>'
+        : '<span class="gc bad">' + icon('alert') + '가드 확인 필요 · ' + esc((g.problems || []).join(', ')) + '</span>') +
+      '<span class="gc ' + (g.dongho ? 'bad' : 'ok') + '">동·호수 ' + (g.dongho || 0) + '</span>' +
+      '<span class="gc ' + ((g.phrases || []).length ? 'bad' : 'ok') + '">금지 문구 ' + ((g.phrases || []).length || 0) + '</span>' +
+      '<span class="gc ' + ((g.names || []).length ? 'bad' : 'ok') + '">고객명·원청명 ' + ((g.names || []).length || 0) + '</span>' +
+      '<span class="gc ' + (g.phones ? 'bad' : 'ok') + '">연락처 ' + (g.phones || 0) + '</span>' +
+    '</div>';
+  }
+
+  function runDraftBox(run, text) {
+    var gen = (run && run.generated) || {};
+    if (!gen.id) return '';
+    var html = '<p class="run-label">' + icon('doc') + '생성된 초안 <em>' + esc(gen.path || ('data/generated/' + gen.id + '.md')) + '</em></p>';
+    html += runGuardChips(run.guard);
+    if (text == null) {
+      html += '<p class="run-loading sm">' + icon('clock') + '<span>초안 본문을 불러오는 중입니다…</span></p>';
+    } else {
+      html += '<pre class="run-pre run-draft" id="run-draft-text">' + esc(text) + '</pre>';
+    }
+    return html;
+  }
+
+  function renderRunSheet(run, qid) {
+    var checks = run.checks || [];
+    var okN = checks.filter(function (c) { return c.ok; }).length;
+    var gen = run.generated || {};
+    var body = '' +
+      '<div class="run-top">' +
+        runModeBadge(run.mode) +
+        '<span class="run-kind">' + esc(KIND_LABEL[run.kind] || run.kind || '실행') + '</span>' +
+        '<span class="run-repo">' + icon('branch') + esc(run.repo || 'Jin') + '</span>' +
+        '<span class="badge status ' + (run.ok ? 'done' : 'error') + '"><i class="badge-dot"></i>' + (run.ok ? '성공' : '확인 필요') + '</span>' +
+        '<span class="run-at">' + icon('clock') + esc(bkClock(run.startedAt) || '—') + ' · ' +
+          ((Number(run.durationMs) || 0) / 1000).toFixed(1) + 's · 종료 ' + esc(String(run.exitCode == null ? '—' : run.exitCode)) + '</span>' +
+      '</div>' +
+      '<p class="run-sum">' + esc(run.summary || '') + '</p>' +
+      '<div class="run-meta">' +
+        '<div><span>담당</span><b>' + esc(run.executorWho || '—') + '</b></div>' +
+        '<div><span>실행 유형</span><b>' + esc(KIND_LABEL[run.kind] || run.kind || '—') + '</b></div>' +
+        '<div><span>큐 작업</span><b>' + esc(qid || run.queueId || '—') + '</b></div>' +
+        '<div><span>실행 ID</span><b class="run-id">' + esc(run.id || '—') + '</b></div>' +
+      '</div>' +
+      '<p class="run-label">' + icon('bolt') + '프롬프트</p>' +
+      '<pre class="run-pre run-prompt">' + esc(run.prompt || '(없음)') + '</pre>' +
+      (run.stdout ? '<p class="run-label">' + icon('list') + '터미널 출력</p><pre class="run-pre run-term">' + esc(run.stdout) + '</pre>' : '') +
+      (run.stderr ? '<p class="run-label">' + icon('alert') + '표준 오류</p><pre class="run-pre run-err">' + esc(run.stderr) + '</pre>' : '') +
+      ((run.diffStat || run.gitStatus)
+        ? '<p class="run-label">' + icon('branch') + 'git diff · status</p><pre class="run-pre run-diff">' +
+          esc((run.diffStat ? 'diff --stat\n' + run.diffStat + '\n\n' : '') +
+              (run.gitStatus ? 'status --short\n' + run.gitStatus : '') ) + '</pre>'
+        : '') +
+      (checks.length
+        ? '<p class="run-label">' + icon('shield') + '점검 항목 <em>' + okN + '/' + checks.length + '</em></p>' +
+          '<ul class="run-checks">' + checks.map(function (c) {
+            return '<li class="' + (c.ok ? 'ok' : 'bad') + '"><i></i><b>' + esc(c.name) + '</b><span>' + esc(c.detail || '') + '</span></li>';
+          }).join('') + '</ul>'
+        : '') +
+      '<div id="run-draft-box">' + runDraftBox(run, null) + '</div>';
+    var foot = '<button class="btn" data-act="sheet-close">닫기</button>' +
+      (gen.id ? '<button class="btn" data-act="run-copy" data-run="' + esc(run.id) + '">' + icon('copy') + '초안 복사</button>' : '') +
+      (qid ? '<button class="btn btn-primary" data-act="run-retry" data-id="' + esc(qid) + '">' + icon('refresh') + '재실행</button>' : '');
+    openSheet('AI 실행 상세', body, foot,
+      { kicker: 'AI 실행 · ' + (KIND_LABEL[run.kind] || run.kind || '') + ' · ' + (RUN_MODE_LABEL[run.mode] || run.mode || ''), wide: true });
+  }
+
+  function openRunSheet(runId, queueId) {
+    if (!runId) {
+      toast('이 작업에는 실행 기록이 아직 없어요', 'alert');
+      return;
+    }
+    if (BK.state !== 'server') {
+      openSheet('AI 실행 상세',
+        '<p class="run-loading">' + icon('cloud') + '<span>정적 미리보기에서는 실행 상세를 서버에서 읽습니다.<br><b>python3 server.py</b> 로 열면 모드 · 터미널 출력 · diff · 초안이 여기에 나타납니다.</span></p>',
+        '<button class="btn" data-act="sheet-close">닫기</button>', { kicker: 'v5.5 · 실행 상세' });
+      return;
+    }
+    RUN_SHEET = { doc: null, draft: '' };
+    openSheet('AI 실행 상세',
+      '<p class="run-loading">' + icon('clock') + '<span>실행 기록을 불러오는 중입니다…</span></p>',
+      '<button class="btn" data-act="sheet-close">닫기</button>',
+      { kicker: 'AI 실행 · ' + runId, wide: true });
+    bkJson('/api/runs/' + encodeURIComponent(runId), { timeout: 8000 }).then(function (doc) {
+      if (!doc || !doc.ok || !doc.run) {
+        toast((doc && doc.message) || '실행 기록을 찾지 못했어요', 'alert');
+        return;
+      }
+      RUN_SHEET.doc = doc.run;
+      renderRunSheet(doc.run, queueId || doc.run.queueId || '');
+      var gen = doc.run.generated || {};
+      if (gen.id) {
+        bkJson('/api/outputs/' + encodeURIComponent(gen.id), { timeout: 8000 }).then(function (o) {
+          if (!o || !o.ok) return;
+          RUN_SHEET.draft = o.text || '';
+          var box = el('run-draft-box');
+          if (box && RUN_SHEET.doc) box.innerHTML = runDraftBox(RUN_SHEET.doc, RUN_SHEET.draft);
+        }).catch(function () { /* 초안은 없어도 상세는 봅니다 */ });
+      }
+    }).catch(function () { toast('실행 기록을 불러오지 못했어요 — 서버 연결을 확인해 주세요', 'alert'); });
+  }
+
+  function runCopy() {
+    var gen = (RUN_SHEET.doc || {}).generated || {};
+    if (!gen.id) {
+      toast('복사할 초안이 없어요', 'alert');
+      return;
+    }
+    function done(text) {
+      copyText(text).then(function (ok) {
+        toast(ok ? '초안을 클립보드에 복사했어요' : '복사하지 못했어요 — 본문을 직접 선택해 주세요', ok ? '' : 'alert');
+      });
+    }
+    if (RUN_SHEET.draft) { done(RUN_SHEET.draft); return; }
+    bkJson('/api/outputs/' + encodeURIComponent(gen.id)).then(function (o) {
+      if (o && o.ok) { RUN_SHEET.draft = o.text || ''; done(RUN_SHEET.draft); }
+      else toast('초안을 불러오지 못했어요', 'alert');
+    }).catch(function () { toast('초안을 불러오지 못했어요', 'alert'); });
+  }
+
+  function runRetry(qid) {
+    if (!qid) {
+      toast('이 실행에는 연결된 큐 작업이 없어요', 'alert');
+      return;
+    }
+    if (BK.state !== 'server') {
+      toast('server.py 를 켜면 재실행할 수 있어요', 'alert');
+      return;
+    }
+    bkJson('/api/actions/command/' + encodeURIComponent(qid) + '/retry', { method: 'POST', body: '{}' }).then(function (doc) {
+      if (doc && doc.ok) {
+        toast('재실행 대기열에 넣었어요 — 곧 워커가 집어 갑니다');
+        closeSheet();
+        bkLoadQueue();
+        bkLoadLogs();
+        window.setTimeout(bkLoadRuns, 1200);
+      } else {
+        toast((doc && doc.message) || '지금은 다시 실행할 수 없어요', 'alert');
       }
     }).catch(function () { toast('서버에 연결하지 못했어요', 'alert'); });
   }

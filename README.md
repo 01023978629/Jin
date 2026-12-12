@@ -283,3 +283,65 @@ powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Unregister
   지금 1회 사이클 · 승인 후속 큐 · 진단 12항목 · 드로어 큐 패널 · 정적 모드 안내.
 - 스크린샷: `downloads/jin_v54_pc.png` · `jin_v54_team_queue.png` · `jin_v54_log.png` · `jin_v54_mobile.png` ·
   `jin_v54_mobile_queue.png` · `jin_v54_doctor.png` · `jin_v54_sched.png`
+
+---
+
+## v5.5 — 실제 AI 코딩 · 초안 실행 엔진 (2026-12-12)
+
+v5.4 가 큐와 스케줄러로 **일을 굴리는 틀**이었다면, v5.5 는 그 일을 **실제로 하는 엔진**입니다.
+일반 지시가 `dry-run` 기록만 남기던 자리에 `scripts/ai_runner.py` 가 들어갔습니다. 표준 라이브러리만 쓰고 외부 패키지는 0개입니다.
+
+### 1. 실행 유형 · 대상 저장소
+지시 한 줄과 함께 **실행 유형**을 고릅니다 (`24시 AI에 작업 지시` 카드 · 모바일 `빠른 지시` 모달).
+
+| 유형 | 하는 일 | 모드 |
+| --- | --- | --- |
+| `자동` | 문장을 읽어 아래 중 알맞은 실행기를 고릅니다 | — |
+| `💻 코딩·테스트` | `claude`/`codex` CLI 가 있으면 비대화형(60초 제한)으로 실행하고, 없으면 `git status`·최근 커밋·`git diff --stat`·`py_compile`·`unittest`·`data/*.json`·`node --check` 를 실제로 돌립니다 | `live-cli` / `local-check` |
+| `📝 사례·초안` | `data/live-state.json` 의 최신 현장과 금지 규칙으로 **7채널 마크다운 초안 파일**을 만들고 가드를 검증합니다. 게시는 하지 않고 초안만 남깁니다 | `generated-draft` |
+| `🔄 동기화` | 원천 수집 → `data/live-state.json` 생성을 실제로 돌립니다 | `live-sync` / `sync-fallback` |
+| `🩺 PC 진단` | `scripts/doctor.py` 12항목을 돌립니다 | `local-check` |
+
+- 코딩 대상은 `Jin` · `manmool` · `hyeonjang` 중에서 고릅니다.
+- 대상을 고르지 않으면 `자동` 이고, `자동` 일 때 코딩·동기화·진단은 **코덱스2(현장·정산·개발팀)**, 사례·초안은 **코덱스1(홍보·콘텐츠팀)** 로 배정됩니다.
+- 대표님이 팀을 직접 고르면 그 선택을 그대로 씁니다.
+
+### 2. 실행 상세 (`상세·결과 보기`)
+큐 워커 줄과 `팀 결과·승인함` 의 **AI 실행 기록** 카드에서 상세를 엽니다.
+
+- **모드 배지** — `live-cli` · `local-check` · `초안 생성` · `dry-run` · `동기화` · `sync-fallback`
+- **프롬프트 · 터미널 출력 · 표준 오류** — 실제 stdout/stderr (경로 · 토큰 · 개인정보 마스킹)
+- **`git diff --stat` · `git status --short`** — 저장소에 남은 변경
+- **점검 항목** — git · py_compile · unittest · JSON · CLI 실행 결과를 정상/확인으로
+- **생성된 초안** — 본문 그대로 + **가드 칩**(동·호수 · 금지 문구 · 고객명·원청명 · 연락처) + **`초안 복사`**
+- **`재실행`** — 연결된 큐 작업을 다시 대기열에 넣습니다
+
+### 3. 저장 위치
+| 파일 | 내용 |
+| --- | --- |
+| `data/ai-runs/{run_id}.json` | 실행 상세(프롬프트 · 모드 · 종료코드 · 소요시간 · 출력 · diff · 초안 ID · 가드) — **API 로만** 읽습니다 |
+| `data/generated/{run_id}.md` | 사례·블로그·쇼츠 초안 본문 — **API 로만** 읽습니다 (`/api/outputs/{id}`) |
+| `data/repo-paths.json` | (선택) 대상 저장소 경로. 없으면 형제 폴더 · `JIN_REPO_<NAME>` 환경변수 순으로 찾습니다 |
+
+두 폴더는 `.gitignore` 에 있고 HTTP 로는 403 입니다. `data/live-state.json` 은 동기화가 성공했을 때만 새 파일로 바꿔치기하며, 레포 원본은 커밋에서 건드리지 않습니다.
+
+### 4. API (v5.5 추가분)
+| API | 하는 일 |
+| --- | --- |
+| `POST /api/actions/command` | `text` · `team` · `who` 에 **`kind`**(auto/coding/content/sync/doctor) · **`repo`**(Jin/manmool/hyeonjang) 추가 |
+| `GET /api/runs?limit=20` | 최근 실행 기록 목록(요약 · 모드 · ok · 초안 ID) |
+| `GET /api/runs/{id}` | 실행 상세 전체 |
+| `GET /api/outputs/{id}` | 생성된 초안 본문 (안전 파일명만) |
+| `GET /api/health` | `ai.engine` · `ai.runs` · `ai.outputs` 추가 |
+
+### 5. 안전
+- 외부 **게시 · 전송 · 결제 · 푸시 · 커밋**은 하지 않습니다. 초안과 점검 결과만 만듭니다.
+- 실행 기록의 절대 경로 · 홈 경로 · 토큰(`ghp_` · `sk-` · `xox` · `Bearer`) · 주민번호 · 동·호수 · 이메일은 마스킹합니다.
+- CLI 가 없는 PC 에서도 죽지 않고 `local-check` 로 내려갑니다.
+- `data/ai-runs/` · `data/generated/` · `sources/` · 런타임 JSON 은 정적 서빙에서 403/404 입니다.
+
+### 6. 검증 (2026-12-12)
+- **API 통합 46/46** · **UI 전수 54/54** 통과. PC 1280×800 · 모바일 390×844 · 정적 폴백(`http.server`) 모두 **JS 콘솔 오류 0건 · 가로 넘침 0px**.
+- 확인한 것: content 초안 7채널 + 가드 통과 · coding local-check(git/py_compile/unittest/JSON) · 다른 저장소(manmool) · 없는 저장소 실패 기록 · auto 추론 · doctor · sync 실행기 · 가짜 `claude` CLI 로 live-cli · 민감정보 마스킹 · `/api/runs` · `/api/outputs` · 정적 403.
+- UI: 실행 유형 칩 5개 · 저장소 선택 · 지시 모달(모바일) · 상세 모달의 모드 배지/터미널/diff/점검/초안/복사/재실행 · 실행 기록 카드.
+- 스크린샷: `downloads/jin_v55_pc_coding.png` · `jin_v55_pc_detail.png` · `jin_v55_pc_draft.png` · `jin_v55_mobile.png` · `jin_v55_mobile_detail.png` · `jin_v55_static.png`

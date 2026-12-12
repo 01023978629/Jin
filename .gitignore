@@ -10,6 +10,13 @@ data/.live-state.next.json
 data/*.tmp
 data/.live-backup.json
 
+# v5.5 AI 실행 엔진 — 실행 상세와 생성 초안은 이 PC에만 남깁니다 (API 로만 읽음)
+data/ai-runs/
+data/generated/
+
+# 대상 저장소 경로 설정(절대 경로가 들어갈 수 있음)
+data/repo-paths.json
+
 # 도구 부산물
 __pycache__/
 *.pyc
