@@ -2,6 +2,14 @@
 sources/
 .live-deny.txt
 
+# 로컬 백엔드(server.py)가 만드는 런타임 파일 — 이 PC에서만 쓰는 값입니다.
+data/runtime-state.json
+data/command-queue.json
+data/server-logs.json
+data/.live-state.next.json
+data/*.tmp
+data/.live-backup.json
+
 # 도구 부산물
 __pycache__/
 *.pyc

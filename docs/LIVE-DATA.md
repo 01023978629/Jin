@@ -38,6 +38,10 @@ python scripts/build_live_state.py --sources sources          # 2) data/live-sta
 python scripts/build_live_state.py --check                    # 3) 개인정보 검사만
 ```
 
+화면의 **`↻ 지금 동기화`** 버튼은 `server.py` 가 위 1·2번을 그대로 실행합니다(`POST /api/sync`).
+수집이 길어도 화면은 멈추지 않고 `/api/health` 의 `syncing` 을 지켜보다가 결과를 받습니다.
+원천이 하나도 없거나 빌드가 실패하면 **기존 파일을 지우지 않고** 그대로 두고 이유만 로그에 남깁니다.
+
 * `collect_live_sources.py` 는 `gog --readonly`, `weather`, `gh` 를 호출합니다. 이미 있는 `sources/*` 중 실패한 것만 건너뜁니다.
 * Windows 작업 스케줄러에 위 두 줄을 30분 간격으로 걸어 두면 화면은 항상 30분 안쪽 데이터로 뜹니다.
 * `git push` 는 `data/live-state.json` 만 하면 됩니다. `sources/` 는 `.gitignore` 에 있습니다.
@@ -104,3 +108,24 @@ python scripts/build_live_state.py --check                     # 개인정보 �
 python /workspace/scratch/test_live.py                         # PC 1280×800 · 모바일 390×844 전수 테스트 (레포 밖)
 python /workspace/scratch/test_pins_storage.py                 # 인계 핀 겹침 · 모드별 저장 분리 검사 (레포 밖)
 ```
+
+## 7. 로컬 백엔드 (`server.py`)
+
+```bash
+python3 server.py --port 8765 --open     # macOS · Linux
+start_jin.bat                            # Windows
+```
+
+| 파일 | 누가 쓰나 | Git |
+| --- | --- | --- |
+| `data/live-state.json` | `build_live_state.py` (동기화 버튼 · 스케줄) | 커밋 |
+| `data/runtime-state.json` | `server.py` — 지시 큐 · 승인 결정 · 설정 · 체크 | 제외 |
+| `data/command-queue.json` | `server.py` — 대표님 작업 지시 원장 | 제외 |
+| `data/server-logs.json` | `server.py` — 실행 로그 (화면 드로어) | 제외 |
+
+* 서버는 `index.html` 을 내보낼 때 `<meta name="jin-backend" content="local-backend">` 를 넣습니다.
+  화면은 이 표시가 있을 때만 `/api/health` 를 확인하고, GitHub Pages 처럼 백엔드가 없는 곳에서는
+  404 요청 없이 곧바로 **정적 미리보기**(localStorage)로 갑니다.
+* **`sources/` 는 서버가 절대 내보내지 않습니다.** 정적 파일 경로에 `..` 가 있거나 숨김 파일이어도 403/404 입니다.
+* 서버는 기본 `127.0.0.1` 에만 엽니다. 같은 네트워크에 열려면 `--host 0.0.0.0` 을 직접 주세요.
+  그때는 `sources/` 가 막혀 있어도 런타임 파일에 지시·설정이 담기므로, 신뢰하는 네트워크에서만 쓰세요.

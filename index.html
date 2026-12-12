@@ -99,8 +99,19 @@
         <button class="topbar-search" data-act="palette-open" aria-label="빠른 검색 (Ctrl K)" aria-keyshortcuts="Control+K Meta+K">
           <svg><use href="#i-search"/></svg><span>검색</span><kbd>⌘K</kbd>
         </button>
-        <span class="pill pill-live" id="live-pill"><i></i>4AI 팀 가동</span>
-        <span class="pill pill-muted" id="demo-pill">DEMO</span>
+        <span class="conn" id="conn-badge" data-state="checking" title="백엔드 연결을 확인하는 중입니다" aria-live="polite">
+          <i></i><b id="conn-text">연결 확인 중</b>
+        </span>
+        <button class="sync-btn" id="sync-btn" data-act="sync-now" aria-label="지금 동기화">
+          <svg class="sync-ico"><use href="#i-refresh"/></svg><span class="sync-label">지금 동기화</span>
+        </button>
+        <button class="log-btn" id="log-btn" data-act="log-open" aria-label="실행 로그 열기" aria-haspopup="dialog">
+          <svg><use href="#i-list"/></svg><span class="log-label">실행 로그</span><em id="log-count"></em>
+        </button>
+        <span class="topbar-pills">
+          <span class="pill pill-live" id="live-pill"><i></i>4AI 팀 가동</span>
+          <span class="pill pill-muted" id="demo-pill">DEMO</span>
+        </span>
       </div>
     </header>
 
@@ -115,6 +126,26 @@
     <button class="tab-item" data-tab="settings"><svg><use href="#i-gear"/></svg><span>설정</span></button>
   </nav>
 </div>
+
+<!-- ── 실행 로그 드로어 (백엔드가 실제로 한 일) ─────────────────── -->
+<div class="log-backdrop" id="log-backdrop" hidden></div>
+<aside class="log-drawer" id="log-drawer" role="dialog" aria-modal="false" aria-labelledby="log-drawer-title" hidden>
+  <div class="log-head">
+    <div class="log-head-text">
+      <p class="log-kicker">실행 콘솔 · server.py</p>
+      <h2 id="log-drawer-title">실행 로그</h2>
+    </div>
+    <div class="log-head-acts">
+      <button class="btn btn-sm sync-btn log-sync" id="log-sync" data-act="sync-now">
+        <svg class="sync-ico"><use href="#i-refresh"/></svg><span>지금 동기화</span>
+      </button>
+      <button class="icon-btn" id="log-close" data-act="log-close" aria-label="실행 로그 닫기"><svg><use href="#i-x"/></svg></button>
+    </div>
+  </div>
+  <div class="log-status" id="log-status"></div>
+  <div class="log-list" id="log-list" role="log" aria-live="polite" aria-relevant="additions"></div>
+  <div class="log-foot" id="log-foot"></div>
+</aside>
 
 <!-- ── 토스트 ─────────────────────────────────────────────────────── -->
 <div class="toast-stack" id="toasts" aria-live="polite" aria-atomic="false"></div>

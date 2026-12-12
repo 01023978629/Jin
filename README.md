@@ -74,12 +74,20 @@ v5는 "실전 운영실"을 목표로 네 가지를 더했습니다.
   하단 탭바를 가리지 않는 위치에서 한 손으로 누릅니다. 승인 대기 건수 배지가 붙습니다.
 
 ## 미리보기
-- 파일로 바로 열기: `index.html`을 브라우저로 엽니다.
-- 로컬 서버(권장):
+- **로컬 백엔드 (권장 · 버튼이 실제로 서버에서 돌아갑니다)**
+  ```bash
+  python3 server.py --port 8765 --open     # macOS · Linux
+  start_jin.bat                            # Windows (더블클릭)
+  # http://127.0.0.1:8765
+  ```
+  헤더에 `● 서버 연결됨` · `↻ 지금 동기화` · `실행 로그` 가 붙고, 지시·승인·설정·체크가
+  `data/runtime-state.json` 에 남습니다. 5장 참고.
+- 정적 서버 (백엔드 없이 화면만):
   ```bash
   python3 -m http.server 8080
-  # http://localhost:8080
+  # http://localhost:8080 — 자동으로 '정적 미리보기' 모드, 저장은 브라우저 localStorage
   ```
+- 파일로 바로 열기: `index.html`을 브라우저로 엽니다 (DEMO).
 - GitHub Pages: **Settings → Pages → Branch `main` / `/ (root)`** 를 켜면 <https://01023978629.github.io/Jin/> 에서 열립니다.
 
 ## 구조
@@ -87,6 +95,8 @@ v5는 "실전 운영실"을 목표로 네 가지를 더했습니다.
 index.html             화면 골격 (아이콘 스프라이트 · 사이드바 · 하단 탭바 · 시트 · 팔레트 · 퀵 액션)
 styles.css             반응형 스타일 — 860px 이하에서 하단 탭바 4개
 app.js                 렌더 · 상호작용 · 단계 상태 계산 · 초안 가드 · 시트 · 팔레트 · 전후 슬라이더
+server.py              로컬 백엔드 — 정적 서빙 + /api/health · sync · runtime · actions · logs (표준 라이브러리만)
+start_jin.bat          Windows용 실행 파일 (server.py 를 띄우고 브라우저를 엽니다)
 data/boot.js           시작할 데이터 고르기 (LIVE fetch → 실패하면 DEMO)
 data/live-state.json   실제 연결 데이터로 만든 상태 (LIVE)
 data/mock-state.js     데모 데이터 (DEMO)
@@ -94,6 +104,9 @@ data/site-art.js       공정별 커스텀 SVG 현장 일러스트 (vent · wate
 scripts/collect_live_sources.py   원천 수집 (캘린더·날씨·깃허브·드라이브 → sources/)
 scripts/build_live_state.py       LIVE 상태 생성 + 개인정보 검사 (sources/ → data/live-state.json)
 docs/LIVE-DATA.md      연동 구조 · 갱신 방법 · 무엇이 실제 값인지
+data/runtime-state.json  (서버가 만듦 · Git 제외) 지시 큐 · 승인 결정 · 설정 · 체크
+data/command-queue.json  (서버가 만듦 · Git 제외) 대표님 작업 지시 원장
+data/server-logs.json    (서버가 만듦 · Git 제외) 실행 로그 (화면의 '실행 로그' 드로어)
 ```
 
 ### 데모 / LIVE 전환
@@ -149,3 +162,37 @@ LIVE `manmul-jin.v5.live` · DEMO `manmul-jin.v5.demo` (고른 모드는 `manmul
 - 테스트: `python /workspace/scratch/test_pins_storage.py` — PC 1280×800 · 모바일 390×844에서
   핀 5개가 서로 겹치지 않고 각자 열리는지, DEMO↔LIVE를 두 번 오가도 각자 체크·문구가 남는지, 옛 키 이동까지 **63/63 통과**.
   스크린샷: `downloads/jin_v52_pins_pc.png` · `jin_v52_pins_mobile.png`
+
+### 로컬 백엔드 + 실시간 UX (v5.3)
+
+화면만 있던 v5.2 에 **실제로 도는 백엔드**(`server.py`)와, 그게 도는 걸 눈으로 보는 UX 를 붙였습니다.
+외부 패키지 없이 Python 3 표준 라이브러리만 씁니다.
+
+| API | 하는 일 |
+| --- | --- |
+| `GET /api/health` | 서버 연결 · 모드(`local-backend`) · 마지막 동기화 · 큐/로그 건수 · 원천 파일 목록 |
+| `POST /api/sync` | `collect_live_sources.py` → `build_live_state.py` 를 **실제로 실행**해 `data/live-state.json` 을 새로 만듭니다 |
+| `GET/POST /api/runtime` | 브라우저에서 내린 **지시 큐 · 승인 결정 · 가드/자율 설정 · 체크리스트**를 `data/runtime-state.json` 에 영속 저장 |
+| `POST /api/actions/command` | 작업 지시를 `data/command-queue.json` 에 기록하고 실행 로그를 돌려줍니다 |
+| `POST /api/actions/decision` | 승인 / 보류 / 재시도 / 다시 올림 결정을 기록합니다 |
+| `GET /api/logs` | 최근 백엔드 실행 로그 (동기화 · 지시 · 결정 · 저장) |
+
+**화면 쪽**
+- 헤더: `● 서버 연결됨` / `정적 미리보기` 상태 점(모바일은 `연결`·`정적` 글자) · **`↻ 지금 동기화`**(로딩 스피너 → 완료 토스트
+  "최신 데이터로 동기화했어요") · **`실행 로그`**(건수 배지).
+- **실행 로그 드로어**(PC 좌측 / 모바일 아래에서 올라옴): 서버가 실제로 실행한 일이 시간순으로 쌓입니다
+  — `원천 수집 시작 → 원천 N개 저장 → LIVE 상태 생성 시작 → 동기화 완료(초)` · `작업 지시 접수` · `대표 결정 · 승인`.
+- 작업 지시·승인에는 저장 위치가 붙습니다 — 서버 연결 시 **`서버 저장됨`**, 정적 모드면 **`브라우저 임시 저장`**.
+  새로고침해도 서버에 남은 지시·설정·체크가 되살아납니다(`localStorage` 를 지워도 복원).
+
+**안전장치**
+- `sources/` 는 **서버가 절대 내보내지 않습니다**(동·호수·고객 이름이 들어갈 수 있는 원천).
+- 원천이 하나도 없거나 빌드가 실패하면 **기존 `data/live-state.json` 을 지우지 않고** 그대로 둡니다(안전 폴백).
+  새 파일은 임시 파일에 만든 뒤 형식·개인정보 검사를 통과해야 바꿔치기합니다.
+- 런타임 파일 3종은 `.gitignore` 에 있어 커밋되지 않습니다. 서버가 없으면 화면은 지금처럼 `localStorage` 로 계속 돕니다.
+- 서버는 기본 `127.0.0.1` 에만 열립니다. 같은 와이파이에 공개하려면 `--host 0.0.0.0` 을 직접 주세요.
+
+**검증 (2026-12-12)** — 서버를 실제로 띄우고 Playwright 로 PC 1280×800 · 모바일 390×844 **43/43 통과**:
+`/api/health` 배지 · `↻ 지금 동기화` → `/api/sync` → 실행 로그 증가 · 지시가 `command-queue.json` 에 기록 ·
+승인이 `runtime-state.json` 결정 로그에 기록 · `localStorage` 삭제 후 새로고침 복원 · 정적 모드(`http.server`) 폴백 콘솔 오류 0건 ·
+가로 넘침 0px · JS 콘솔 오류 0건. 스크린샷: `downloads/jin_ux_backend_pc.png` · `downloads/jin_ux_backend_mobile.png`.
