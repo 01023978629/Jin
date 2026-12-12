@@ -577,6 +577,9 @@ def _coding(repo, text):
         mode = "live-cli"
         prompt = _cli_prompt(text, repo)
         args = [cli_exe, "-p", prompt] if cli_name == "claude" else [cli_exe, "exec", prompt]
+        # Windows 에서는 claude.cmd / codex.cmd 를 cmd /c 로 감싸야 실행됩니다.
+        if os.name == "nt" and str(cli_exe).lower().endswith((".cmd", ".bat")):
+            args = ["cmd", "/c"] + args
         rc, out, err, ms = run_cmd(args, path, timeout=CLI_TIMEOUT,
                                    env={"CI": "1", "NO_COLOR": "1"})
         duration_cli = ms
