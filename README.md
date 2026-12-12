@@ -95,7 +95,7 @@ v5는 "실전 운영실"을 목표로 네 가지를 더했습니다.
 index.html             화면 골격 (아이콘 스프라이트 · 사이드바 · 하단 탭바 · 시트 · 팔레트 · 퀵 액션)
 styles.css             반응형 스타일 — 860px 이하에서 하단 탭바 4개
 app.js                 렌더 · 상호작용 · 단계 상태 계산 · 초안 가드 · 시트 · 팔레트 · 전후 슬라이더
-server.py              로컬 백엔드 — 정적 서빙 + /api/health · sync · runtime · actions · logs (표준 라이브러리만)
+server.py              로컬 백엔드 — 정적 서빙 + 24시 큐 워커 · 자동 스케줄러 + /api (표준 라이브러리만)
 start_jin.bat          Windows용 실행 파일 (server.py 를 띄우고 브라우저를 엽니다)
 data/boot.js           시작할 데이터 고르기 (LIVE fetch → 실패하면 DEMO)
 data/live-state.json   실제 연결 데이터로 만든 상태 (LIVE)
@@ -103,6 +103,8 @@ data/mock-state.js     데모 데이터 (DEMO)
 data/site-art.js       공정별 커스텀 SVG 현장 일러스트 (vent · waterproof · pipe · valve · floor)
 scripts/collect_live_sources.py   원천 수집 (캘린더·날씨·깃허브·드라이브 → sources/)
 scripts/build_live_state.py       LIVE 상태 생성 + 개인정보 검사 (sources/ → data/live-state.json)
+scripts/doctor.py                 PC 환경 자가 진단 (python · git · gog · gh · weather · CLI · 저장소 · 포트 · HTTP 가드)
+scripts/register_task.ps1         Windows 작업 스케줄러에 JinServer 상주 등록 / 해제 / 상태
 docs/LIVE-DATA.md      연동 구조 · 갱신 방법 · 무엇이 실제 값인지
 data/runtime-state.json  (서버가 만듦 · Git 제외) 지시 큐 · 승인 결정 · 설정 · 체크
 data/command-queue.json  (서버가 만듦 · Git 제외) 대표님 작업 지시 원장
@@ -196,3 +198,88 @@ LIVE `manmul-jin.v5.live` · DEMO `manmul-jin.v5.demo` (고른 모드는 `manmul
 `/api/health` 배지 · `↻ 지금 동기화` → `/api/sync` → 실행 로그 증가 · 지시가 `command-queue.json` 에 기록 ·
 승인이 `runtime-state.json` 결정 로그에 기록 · `localStorage` 삭제 후 새로고침 복원 · 정적 모드(`http.server`) 폴백 콘솔 오류 0건 ·
 가로 넘침 0px · JS 콘솔 오류 0건. 스크린샷: `downloads/jin_ux_backend_pc.png` · `downloads/jin_ux_backend_mobile.png`.
+
+### 24시 자율 실행 엔진 · 큐 워커 · PC 진단 (v5.4)
+
+v5.3 까지는 `POST /api/actions/command` 가 지시를 `data/command-queue.json` 에 **쌓기만** 했습니다.
+v5.4 는 그 큐를 실제로 집어 가는 **워커**, 시간이 되면 스스로 도는 **24시 스케줄러**, 이 PC 가 돌 수 있는지 보는 **진단**을 붙였습니다.
+여전히 Python 3 표준 라이브러리만 씁니다 (`pip install` 0개).
+
+**① 작업 큐 워커 (`CommandWorker`, 백그라운드 스레드)**
+- `queued` 항목을 **오래된 것부터** 집어 `running` → `done` / `failed` 로 옮기고
+  `started_at` · `finished_at` · `duration_ms` · `result_summary` · `executor`(누가 맡았는지)를 남깁니다.
+- 지시 한 줄을 읽어 실행기를 고릅니다.
+
+| 지시에 이런 말이 있으면 | 실행기 | `mode` | 하는 일 |
+| --- | --- | --- | --- |
+| 동기화 · 새로고침 · sync · 수집 · 업데이트 | 동기화 | `live-sync` / `sync-fallback` | `collect_live_sources.py` → `build_live_state.py` 실제 실행 (원천이 없거나 줄면 기존 LIVE 보존) |
+| 진단 · doctor · 점검 · PC 상태 | PC 진단 | `local-check` | `scripts/doctor.py --json` 결과를 요약 (`정상 N · 확인 N · 실패 N`) |
+| claude · 클로드 · codex · 코덱스 · cli | CLI 점검 | `live-cli` / `local-check` | CLI 가 있으면 `--version` 으로 연결 확인, 없으면 내장 로컬 점검으로 **명확히 구분** |
+| 그 밖의 지시 | 초안 | `dry-run` | 외부로 아무것도 보내지 않고 초안만 기록 (연락처·동호수·주민번호 표현은 감지해 알림) |
+| 승인·재시도 결정이 넣은 후속 작업 | 게시 전 가드 | `local-check` | 건 제목으로 금지 문구 · 연락처 · 동·호수 · 주민번호를 다시 봐 `통과` / `확인 필요` 로 남깁니다 |
+
+- **AI 팀 70% 자동 교대**: 팀별 오늘 사용률 = LIVE 팀 사용률(기준값) + 오늘 워커가 맡은 작업 × 5%p.
+  설정 상한(기본 70%)에 닿은 팀이면 **클로드 → 코덱스1 → 코덱스2 → 피클** 순서로 다음 가용 팀에 넘기고,
+  실행 로그에 `한도 교대 · 클로드 → 코덱스1 (클로드 100% ≥ 70% 기준)` 처럼 **사유를 남깁니다**.
+  (실제 모델 콘솔의 잔여량을 읽는 값이 아니라, 이 허브가 아는 작업량으로 만든 추정치입니다.)
+- `POST /api/actions/command/{id}/cancel` — 대기 중이면 바로 취소(실행 안 함), 실행 중이면 **취소 요청**을 남겨
+  하던 단계까지만 마치고 `canceled` 로 끝냅니다.
+- `POST /api/actions/command/{id}/retry` — 끝난 작업을 **대기열 맨 앞**으로 되돌리고 `재실행 N회` 를 남깁니다.
+
+**② 24시 루프 스케줄러 (`LoopScheduler`, 백그라운드 스레드)**
+- `runtime-state.json` 의 `scheduler` 설정을 따릅니다 — `enabled`(기본 켜짐) · `sync_interval_min`(기본 30분) · `auto_stage_check`.
+- `nextAt` 이 되면 **동기화 1회 + 지금 루프 단계 점검**(1~5단계: 00:00 야간 점검 · 06:17 아침 브리핑 · 09:00 낮 현장·홍보 ·
+  18:00 저녁 정산 · 22:00 마감 점검은 LIVE 시간표 값을 따릅니다)을 돌고 `lastCycleAt` · `nextAt` · `cycles` · `lastCycle` 을 남깁니다.
+- `POST /api/scheduler` 로 켜기/끄기 · 주기 변경 · `run_now`(지금 1회) 를 할 수 있고, 모든 사이클은 실행 로그에 남습니다.
+
+**③ PC 환경 자가 진단 (`scripts/doctor.py` + `GET /api/doctor`)**
+- 12항목: `python` · `git`(저장소 여부) · `gh` · `gog` · `weather` · `claude` · `codex` · `data/live-state.json`(신선도·형식) ·
+  `sources/`(원천 개수) · `data/` 쓰기 권한 · 포트 바인딩(이 서버가 쓰는지 / 비었는지) · HTTP 가드(`sources/` · 런타임 JSON 이 403/404 인지).
+- 응답은 **절대 경로 · 사용자 이름 · 계정 · 토큰을 내보내지 않습니다.** 경로는 `data/live-state.json` 같은 저장소 기준 이름만 씁니다.
+- 없는 CLI 는 실패가 아니라 `확인`으로 두고, 계속 돕는 방법(내장 로컬 점검)을 힌트로 답니다.
+
+**④ 승인 결정 후속 연동**
+- `POST /api/actions/decision` 에서 `approve` 는 **`승인 후속 · {제목} 게시 전 점검`**, `retry` 는 **`재점검 · {제목}`** 을
+  큐에 넣고(`source: decision`) 실행 로그에 바로 남깁니다. 그 후속 작업은 워커가 **게시 전 가드**(금지 문구 · 연락처 · 동·호수 ·
+  주민번호)를 다시 보고 `통과` 또는 `확인 필요(1인 직접 시공)` 로 결과를 남깁니다. 승인함 화면의 큐 패널에서 도는 모습을 볼 수 있습니다.
+
+**API (v5.4 추가분)**
+
+| API | 하는 일 |
+| --- | --- |
+| `GET /api/queue` | 큐 항목 + 통계(대기/실행/완료/실패/취소) + 워커 상태 + 스케줄러 상태 (화면이 2.5초마다 폴링) |
+| `GET /api/scheduler` | 스케줄러 설정 · 지금 단계 · 다음 실행 · 팀별 사용률 · 교대 기준 |
+| `POST /api/scheduler` | `enabled` · `sync_interval_min` · `auto_stage_check` · `run_now` |
+| `GET /api/doctor` | PC 진단 12항목 JSON (짧게 캐시) |
+
+**화면 (v5.4)**
+- **헤더 아래 24시 바** — `24시 자동 루프 ON/OFF` 스위치, `다음 18:21 · 15분마다 동기화 · 4단계 저녁 정산`, 팀별 사용률 칩과
+  70% 기준선이 그어진 게이지, `주기(15/30/60/120분)` · `지금 1회` · `PC 진단` 버튼.
+- **실시간 작업 큐 카드** — `AI 팀 체계`(전체 8건)와 `팀 결과·승인함`(최근 3건) 화면. 방금 보낸 지시가
+  **대기 중 → 실행 중 → 완료/실패/취소**로 2.5초 폴링으로 바뀌고, 각 줄에 **취소 · 재실행** 버튼이 있습니다.
+- **실행 로그 드로어** — 로그 위에 큐 패널(작업 · 팀 · mode · 소요 · 재실행 횟수)이 함께 뜨고, 로그 종류에 `루프 · 교대`가 추가됐습니다.
+- **설정 → PC 환경 진단** — `내 PC 연결 점검 (Doctor)` 를 누르면 12항목 체크리스트(정상/확인/실패 · 설치 힌트)가 뜹니다.
+- **설정 → 24시 자동 루프** — 켜기/끄기 · 주기 · 지금 단계 · 다음 실행 · 사이클 횟수 · 팀 사용률 표 · 단계 점검 스위치 · 지금 1회.
+
+**Windows 에 24시간 상주시키기**
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1            # 로그인할 때 자동 시작 (관리자 권한 불필요)
+powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Status    # 마지막/다음 실행 시각
+powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Unregister
+```
+`server.py` 하나에 워커 · 스케줄러가 같이 들어 있어서, 이 작업 하나만 살아 있으면 24시 엔진이 계속 돕니다.
+잠깐 점검만 하고 싶으면 `python server.py --no-worker` 로 HTTP 만 띄웁니다.
+
+**안전 (v5.4 에서도 그대로)**
+- 워커는 **이 PC 안에서 읽고 만드는 일만** 합니다. 게시 · 전송 · 결제 같은 외부 행동은 하지 않고 `dry-run` 으로 남깁니다.
+- 원천이 일부만 모여 사례·결과물이 크게 줄면(40% 미만) **기존 `data/live-state.json` 을 그대로 둡니다** (`source_gap` 안전 폴백).
+  24시 자동 루프가 드라이브 수집 실패를 만나도 대표님이 보던 화면이 망가지지 않습니다.
+- `sources/` · 런타임 JSON 3종 · `..` 경로는 계속 HTTP 로 나가지 않습니다(403/404). 서버는 기본 `127.0.0.1` 전용입니다.
+- `data/live-state.json` 은 테스트 · 동기화로 덮어써도 **레포 원본은 커밋에서 보존**합니다.
+
+**검증 (2026-12-12)** — 실제 `server.py` + Playwright.
+- API 통합 43/43 · UI 전수 68/68 통과. PC 1280×800 · 모바일 390×844 · 정적 폴백(`http.server`) 모두 **JS 콘솔 오류 0건 · 가로 넘침 0px**.
+- 확인한 것: 지시 → 워커 실행(동기화 12~15초 · 진단 · dry-run) · 한도 교대 로그 · 취소/재실행 · 스케줄러 켜기/끄기 · 주기 변경 ·
+  지금 1회 사이클 · 승인 후속 큐 · 진단 12항목 · 드로어 큐 패널 · 정적 모드 안내.
+- 스크린샷: `downloads/jin_v54_pc.png` · `jin_v54_team_queue.png` · `jin_v54_log.png` · `jin_v54_mobile.png` ·
+  `jin_v54_mobile_queue.png` · `jin_v54_doctor.png` · `jin_v54_sched.png`

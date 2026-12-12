@@ -18,8 +18,28 @@ Python 3 하나로 바로 뜹니다.
   · GET  /api/runtime         브라우저에서 내린 지시 큐 · 승인 결정 · 설정 · 체크리스트
   · POST /api/runtime         위 상태를 data/runtime-state.json 에 영속 저장 (병합)
   · POST /api/actions/command 대표님 작업 지시를 data/command-queue.json 에 기록
-  · POST /api/actions/decision 승인/보류/재시도 결정을 기록
+  · GET  /api/queue           큐 워커 상태 · 작업 목록 · 통계 (2~3초 폴링용)
+  · POST /api/actions/command/{id}/cancel · /retry   대기 취소 · 다시 실행
+  · POST /api/actions/decision 승인/보류/재시도 결정을 기록하고 필요하면 후속 작업을 큐에 넣습니다
+  · GET  /api/scheduler       24시 자동 루프 설정 · 지금 단계 · 팀 사용률 · 다음 실행
+  · POST /api/scheduler       켜기/끄기 · 동기화 주기 변경 · 지금 1회 사이클(run_now)
+  · GET  /api/doctor          PC 환경 자가 진단(scripts/doctor.py) 결과
   · GET  /api/logs            최근 백엔드 실행 로그 (data/server-logs.json)
+
+v5.4 — 24시 자율 실행 엔진
+  · CommandWorker  background thread: command-queue.json 의 queued 항목을 오래된 것부터
+    running → done / failed 로 옮기며 started_at · finished_at · duration_ms ·
+    result_summary · executor 를 남깁니다. 지시 내용을 읽어 동기화 · PC 진단 ·
+    Claude/Codex CLI 점검 · 내장 dry-run 중 알맞은 실행기로 보냅니다.
+  · AI 팀 70% 자동 교대: 팀별 일일 사용률(runtime-state.json teams 카운터 + LIVE 팀 사용률)이
+    설정 상한(기본 70%)에 닿으면 클로드 → 코덱스1 → 코덱스2 → 피클 순서로 넘기고
+    실행 로그에 교대 사유를 남깁니다.
+  · LoopScheduler background thread: scheduler.enabled 이면 sync_interval_min(기본 30분)마다
+    동기화 + 지금 루프 단계 점검을 돌리고 nextAt · cycles · lastCycle 을 기록합니다.
+
+계속 지키는 선
+  · 외부로 메시지 · 게시 · 결제를 보내지 않습니다. 워커는 이 PC 안에서 읽고 만드는 일만 합니다.
+  · CLI 가 없는 PC 에서도 죽지 않고 local-check / dry-run 으로 구분해 기록합니다.
 
 원칙
   · sources/ 에는 동·호수·고객 이름이 들어갈 수 있어 **절대 서빙하지 않습니다.**
@@ -55,9 +75,10 @@ LIVE_NEXT = DATA / ".live-state.next.json"
 RUNTIME_FILE = DATA / "runtime-state.json"
 QUEUE_FILE = DATA / "command-queue.json"
 LOGS_FILE = DATA / "server-logs.json"
+DOCTOR_SCRIPT = SCRIPTS / "doctor.py"
 
 SERVER_NAME = "jin-local-backend"
-SERVER_VERSION = "1.0"
+SERVER_VERSION = "1.4"
 MODE = "local-backend"
 MAX_BODY = 2 * 1024 * 1024          # 2MB — 브라우저 상태 한 덩어리면 충분합니다
 LOG_KEEP = 200
@@ -82,6 +103,21 @@ STATE_LOCK = threading.RLock()          # 파일 읽기/쓰기 직렬화
 SYNC_LOCK = threading.Lock()            # 동기화는 한 번에 하나
 SYNC_STATE = {"running": False, "last": None, "startedAt": ""}
 STARTED_AT = datetime.now(KST)
+
+# ── 24시 엔진 설정 ──────────────────────────────────────────────────────────
+TEAM_CHAIN = ["lead", "promo", "field", "publish"]      # 클로드 → 코덱스1 → 코덱스2 → 피클
+TEAM_WHO = {"lead": "클로드", "promo": "코덱스1", "field": "코덱스2", "publish": "피클"}
+STEP_TITLES = {1: "야간 점검", 2: "아침 브리핑", 3: "낮 현장·홍보", 4: "저녁 정산", 5: "마감 점검"}
+TEAM_CALL_WEIGHT = 5            # 작업 1건 = 일일 한도의 5%p 로 세는 추정치
+DEFAULT_THRESHOLD = 70
+WORKER_POLL = 0.9               # 큐 워커가 새 지시를 찾는 간격(초)
+SCHED_POLL = 2.0                # 스케줄러가 nextAt 을 보는 간격(초)
+BOUND_PORT = 8765
+STOP = threading.Event()        # 서버 종료 신호
+WAKE = threading.Event()        # 새 지시 · 재실행으로 워커를 깨우는 신호
+CYCLE_LOCK = threading.Lock()   # 24시 사이클은 한 번에 하나
+SCHED_STATE = {"running": False, "last": None}
+DOCTOR_CACHE = {"at": 0.0, "doc": None}
 
 
 # ── 공통 ────────────────────────────────────────────────────────────────────
@@ -133,6 +169,38 @@ def add_log(kind, message, detail="", ok=True, ms=None):
     return entry
 
 
+def scheduler_default():
+    return {
+        "enabled": True,                     # 24시 자동 루프 기본 ON (읽기·생성만 하는 일이라 안전)
+        "sync_interval_min": 30,
+        "auto_stage_check": True,
+        "lastCycleAt": "",
+        "nextAt": "",
+        "cycles": 0,
+        "lastCycle": {},
+        "note": "24시 자동 루프 — 주기마다 원천 동기화 + 지금 루프 단계 점검. 화면에서 언제든 끕니다.",
+    }
+
+
+def normalize_scheduler(v):
+    base = scheduler_default()
+    if isinstance(v, dict):
+        base.update({k: v[k] for k in base if k in v})
+    try:
+        base["sync_interval_min"] = max(5, min(720, int(base["sync_interval_min"])))
+    except (TypeError, ValueError):
+        base["sync_interval_min"] = 30
+    base["enabled"] = bool(base["enabled"])
+    base["auto_stage_check"] = bool(base["auto_stage_check"])
+    try:
+        base["cycles"] = max(0, int(base.get("cycles") or 0))
+    except (TypeError, ValueError):
+        base["cycles"] = 0
+    if not isinstance(base.get("lastCycle"), dict):
+        base["lastCycle"] = {}
+    return base
+
+
 def runtime_default():
     return {
         "schema": "jin-runtime/1",
@@ -142,6 +210,8 @@ def runtime_default():
         "checklist": {},
         "settings": {},
         "ui": {},
+        "scheduler": scheduler_default(),
+        "teams": {},
         "note": "브라우저에서 내린 작업 지시·승인·설정·체크를 서버에 두는 파일입니다. Git에 올리지 않습니다.",
     }
 
@@ -163,6 +233,9 @@ def load_runtime():
             base["settings"] = {}
         if not isinstance(base["ui"], dict):
             base["ui"] = {}
+        if not isinstance(base["teams"], dict):
+            base["teams"] = {}
+        base["scheduler"] = normalize_scheduler(base.get("scheduler"))
         return base
 
 
@@ -228,6 +301,618 @@ def run_cmd(args, timeout=240):
 def tail(text, n=600):
     text = (text or "").strip()
     return text[-n:] if len(text) > n else text
+
+
+# ── 24시 엔진 : 팀 · 한도 · 지시 해석 ────────────────────────────────────
+def team_roster():
+    """LIVE 데이터의 팀 이름을 쓰되, 체인 순서(클로드 → 코덱스1 → 코덱스2 → 피클)는 지킵니다."""
+    live = read_json(LIVE_FILE, {}) or {}
+    by_id = {}
+    for t in (live.get("teams") or []):
+        if isinstance(t, dict) and t.get("id"):
+            by_id[t["id"]] = t
+    out = []
+    for tid in TEAM_CHAIN:
+        t = by_id.get(tid) or {}
+        out.append({"id": tid, "who": t.get("who") or TEAM_WHO[tid], "name": t.get("name") or ""})
+    for tid, t in by_id.items():
+        if tid not in TEAM_CHAIN:
+            out.append({"id": tid, "who": t.get("who") or tid, "name": t.get("name") or ""})
+    return out
+
+
+def team_usage(rt=None):
+    """팀별 오늘 사용률 = LIVE 팀 사용률(기준값) + 오늘 워커가 맡은 작업 × 5%p.
+
+    실제 모델 콘솔의 잔여량을 읽는 것이 아니라, 이 허브가 아는 작업량으로 만든 추정치입니다.
+    그래도 '누가 한도에 가까운지' 를 화면에서 바로 보고 교대를 판단하기에 충분합니다.
+    """
+    live = read_json(LIVE_FILE, {}) or {}
+    base_usage = {}
+    for t in (live.get("teams") or []):
+        if isinstance(t, dict) and t.get("id"):
+            try:
+                base_usage[t["id"]] = int(t.get("usage") or 0)
+            except (TypeError, ValueError):
+                base_usage[t["id"]] = 0
+    rt = rt if isinstance(rt, dict) else load_runtime()
+    counters = rt.get("teams") if isinstance(rt.get("teams"), dict) else {}
+    today = datetime.now(KST).strftime("%Y-%m-%d")
+    out = []
+    for r in team_roster():
+        c = counters.get(r["id"]) if isinstance(counters.get(r["id"]), dict) else {}
+        try:
+            calls = int(c.get("calls") or 0) if c.get("day") == today else 0
+        except (TypeError, ValueError):
+            calls = 0
+        base = base_usage.get(r["id"], 0)
+        out.append({"id": r["id"], "who": r["who"], "name": r["name"],
+                    "calls": calls, "base": base, "pct": min(100, base + calls * TEAM_CALL_WEIGHT)})
+    return out
+
+
+def limit_threshold():
+    """교대 기준 % — 화면 설정(runtime) → LIVE 설정 → 기본 70."""
+    rt = load_runtime()
+    v = ((rt.get("settings") or {}).get("limit") or {}).get("threshold")
+    if not isinstance(v, (int, float)):
+        live = read_json(LIVE_FILE, {}) or {}
+        v = ((live.get("settings") or {}).get("limit") or {}).get("threshold")
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = DEFAULT_THRESHOLD
+    return max(10, min(100, n))
+
+
+def bump_team(tid):
+    """작업을 맡은 팀의 오늘 호출 카운터를 하나 올립니다."""
+    today = datetime.now(KST).strftime("%Y-%m-%d")
+    with STATE_LOCK:
+        rt = load_runtime()
+        teams = rt.get("teams") if isinstance(rt.get("teams"), dict) else {}
+        c = teams.get(tid) if isinstance(teams.get(tid), dict) else {}
+        if c.get("day") != today:
+            c = {"day": today, "calls": 0}
+        c["calls"] = int(c.get("calls") or 0) + 1
+        c["at"] = now_iso()
+        teams[tid] = c
+        rt["teams"] = teams
+        write_json(RUNTIME_FILE, rt)
+        return c["calls"]
+
+
+def pick_executor(requested):
+    """요청 팀이 한도(기본 70%)에 닿았으면 체인 순서로 다음 가용 팀에 넘깁니다."""
+    usage = team_usage()
+    order = [u["id"] for u in usage]
+    thr = limit_threshold()
+    start = order.index(requested) if requested in order else 0
+    for k in range(len(order)):
+        u = usage[(start + k) % len(order)]
+        if u["pct"] < thr:
+            handoff = None
+            if k:
+                handoff = {"from": order[start], "fromWho": usage[start]["who"],
+                           "fromPct": usage[start]["pct"], "to": u["id"], "toWho": u["who"],
+                           "threshold": thr}
+            return u, handoff
+    return usage[start], {"from": order[start], "fromWho": usage[start]["who"],
+                          "to": order[start], "toWho": usage[start]["who"],
+                          "fromPct": usage[start]["pct"], "allCapped": True, "threshold": thr}
+
+
+def classify_command(text):
+    """지시 한 줄을 실행기로 나뉩니다 — sync · doctor · cli · generic."""
+    t = (text or "").lower()
+
+    def has(*words):
+        return any(w in t for w in words)
+
+    if has("진단", "doctor"):
+        return "doctor"
+    if has("동기화", "새로고침", "sync", "수집", "업데이트"):
+        return "sync"
+    if has("점검", "환경", "pc 상태"):
+        return "doctor"
+    if has("claude", "클로드", "codex", "코덱스", "cli"):
+        return "cli"
+    return "generic"
+
+
+def privacy_scan(text):
+    """개인정보가 될 수 있는 표현이 들어 있는지만 셉니다(값은 저장하지 않습니다)."""
+    import re
+    hits = []
+    t = text or ""
+    if re.search(r"0\d{1,2}-?\d{3,4}-?\d{4}", t):
+        hits.append("연락처")
+    if re.search(r"\d{1,4}\s*동\s*\d{1,4}\s*호", t):
+        hits.append("동·호수")
+    if re.search(r"\d{6}\s*-\s*\d{7}", t):
+        hits.append("주민번호")
+    return hits
+
+
+def compute_stage(now=None):
+    """LIVE 의 5단계 시간표로 지금 몇 단계인지, 다음 단계는 언제인지 계산합니다."""
+    now = now or datetime.now(KST)
+    live = read_json(LIVE_FILE, {}) or {}
+    titles = {}
+    for s in (live.get("loopSteps") or []):
+        if isinstance(s, dict) and s.get("n"):
+            try:
+                titles[int(s["n"])] = s.get("title") or s.get("short") or ""
+            except (TypeError, ValueError):
+                pass
+    rows = []
+    for s in ((live.get("settings") or {}).get("schedule") or []):
+        if not isinstance(s, dict) or not s.get("start"):
+            continue
+        try:
+            hh, mm = str(s["start"]).split(":")[:2]
+            mins = (int(hh) % 24) * 60 + int(mm)
+            n = int(s.get("n") or 0)
+        except (ValueError, TypeError):
+            continue
+        rows.append((mins, n))
+    cur_min = now.hour * 60 + now.minute
+    if not rows:
+        return {"n": 0, "title": "", "start": "", "at": now.strftime("%H:%M"), "nextAt": ""}
+    rows.sort()
+    pick = rows[-1]
+    for r in rows:
+        if r[0] <= cur_min:
+            pick = r
+    nxt = None
+    for r in rows:
+        if r[0] > cur_min:
+            nxt = r
+            break
+    if nxt is None:
+        nxt = (rows[0][0] + 24 * 60, rows[0][1])
+    return {
+        "n": pick[1],
+        "title": titles.get(pick[1]) or STEP_TITLES.get(pick[1], ""),
+        "start": "%02d:%02d" % (pick[0] // 60, pick[0] % 60),
+        "at": now.strftime("%H:%M"),
+        "nextN": nxt[1],
+        "nextAt": "%02d:%02d" % ((nxt[0] % 1440) // 60, nxt[0] % 60),
+    }
+
+
+def run_doctor(port=None, cache_sec=3.0):
+    """scripts/doctor.py --json 을 돌려 결과를 받습니다 (짧게 캐시)."""
+    now = time.time()
+    if cache_sec and DOCTOR_CACHE["doc"] and (now - DOCTOR_CACHE["at"]) < cache_sec:
+        return DOCTOR_CACHE["doc"]
+    port = int(port or BOUND_PORT)
+    ok, out, err, ms = run_cmd([sys.executable, str(DOCTOR_SCRIPT), "--json", "--port", str(port)], timeout=90)
+    doc = None
+    try:
+        doc = json.loads(out) if out else None
+    except Exception:                                    # noqa: BLE001
+        doc = None
+    if not isinstance(doc, dict):
+        doc = {"ok": False, "schema": "jin-doctor/1", "at": now_iso(), "port": port,
+               "worst": "fail", "summary": {"ok": 0, "warn": 0, "fail": 1, "skip": 0, "total": 0},
+               "checks": [{"id": "doctor", "label": "진단 스크립트", "status": "fail",
+                            "detail": "실행하지 못했습니다", "hint": tail(err or out, 160)}],
+               "message": "scripts/doctor.py 를 실행하지 못했습니다", "elapsedMs": ms}
+    doc["elapsedMs"] = ms
+    DOCTOR_CACHE["at"], DOCTOR_CACHE["doc"] = now, doc
+    return doc
+
+
+# ── 24시 엔진 : 큐 ──────────────────────────────────────────────────────
+def queue_stats(items):
+    st = {"queued": 0, "running": 0, "done": 0, "failed": 0, "canceled": 0, "total": len(items)}
+    for i in items:
+        s = i.get("status") if isinstance(i, dict) else None
+        if s in st:
+            st[s] += 1
+    st["active"] = st["queued"] + st["running"]
+    return st
+
+
+def enqueue_command(text, team="auto", who="", source="api", kind="지시", ref="", item_id=None):
+    """큐에 새 지시를 넣고 워커를 깨웁니다. 이미 열려 있는 큐 문서를 안전하게 다룹니다."""
+    import uuid
+    item = {
+        "id": (item_id or ("c" + uuid.uuid4().hex[:10]))[:40],
+        "at": now_iso(),
+        "text": (text or "")[:500],
+        "team": (team or "auto")[:40],
+        "who": (who or "")[:60],
+        "source": (source or "api")[:40],
+        "kind": (kind or "지시")[:20],
+        "status": "queued",
+        "attempts": 0,
+    }
+    if ref:
+        item["ref"] = ref[:80]
+    with STATE_LOCK:
+        doc = queue_doc()
+        doc["items"] = ([item] + [i for i in doc["items"] if i.get("id") != item["id"]])[:RUNTIME_KEEP]
+        doc["updatedAt"] = item["at"]
+        write_json(QUEUE_FILE, doc)
+    WAKE.set()
+    return item
+
+
+def claim_next():
+    """가장 오래된 queued 항목을 running 으로 바꿔 옴깁니다 (워커 한 개만 씁니다)."""
+    with STATE_LOCK:
+        doc = queue_doc()
+        cands = [i for i in doc["items"] if isinstance(i, dict) and i.get("status") == "queued"]
+        if not cands:
+            return None
+        cands.sort(key=lambda i: (str(i.get("at") or ""), str(i.get("id") or "")))
+        head = dict(cands[0])
+        requested = str(head.get("team") or "auto")
+        if requested == "auto":
+            requested = TEAM_CHAIN[0]
+        pick, handoff = pick_executor(requested)
+        head.pop("finished_at", None)
+        head.pop("duration_ms", None)
+        head["status"] = "running"
+        head["started_at"] = now_iso()
+        head["attempts"] = int(head.get("attempts") or 0) + 1
+        head["requested_team"] = requested
+        head["executor"] = pick["id"]
+        head["executor_who"] = pick["who"]
+        head["handoff"] = handoff
+        for idx, cur in enumerate(doc["items"]):
+            if isinstance(cur, dict) and cur.get("id") == head["id"]:
+                new = dict(cur)
+                new.update({k: head[k] for k in ("status", "started_at", "attempts", "requested_team",
+                                                 "executor", "executor_who", "handoff")})
+                new.pop("finished_at", None)
+                new.pop("duration_ms", None)
+                doc["items"][idx] = new
+                break
+        doc["updatedAt"] = now_iso()
+        write_json(QUEUE_FILE, doc)
+        head["text"] = head.get("text") or ""
+        return head
+
+
+def content_guard(text):
+    """게시 전 가드 — 금지 문구 · 연락처 · 동·호수 · 주민번호 표현이 있는지만 셀니다."""
+    rt = load_runtime()
+    live = read_json(LIVE_FILE, {}) or {}
+    phrases = []
+    for src in ((rt.get("settings") or {}).get("phrases"), (live.get("settings") or {}).get("phrases")):
+        if isinstance(src, list):
+            phrases.extend([p for p in src if isinstance(p, str) and p])
+    hits = privacy_scan(text)
+    bad = sorted({p for p in phrases if p in (text or "")})
+    return {"phrases": bad, "private": hits}
+
+
+def run_command_action(item):
+    """지시 하나를 실제로 처리합니다. (ok, mode, summary, detail) 를 돌려줍니다."""
+    text = item.get("text") or ""
+
+    # 승인 · 재시도 결정이 넣은 후속 작업 — 이 PC 안에서 가드만 다시 봅니다.
+    if item.get("source") == "decision":
+        g = content_guard(text)
+        problems = list(g["private"]) + list(g["phrases"])
+        if problems:
+            return (True, "local-check",
+                    "게시 전 가드 · 확인 필요(%s) — 초안을 고친 뒤 승인해 주세요" % ", ".join(problems), {"guard": g})
+        return (True, "local-check",
+                "게시 전 가드 통과 · 금지 문구 0 · 개인정보 0", {"guard": g})
+
+    kind = classify_command(text)
+
+    if kind == "sync":
+        r = do_sync(days=14, quick=False)
+        live = r.get("live") or {}
+        if r.get("ok") and not r.get("fallback"):
+            summary = "동기화 완료 · " + (live.get("generatedLabel") or "")
+        else:
+            summary = "동기화 안전 폴백 · " + (r.get("message") or r.get("reason") or "")
+        detail = {"reason": r.get("reason", ""), "sources": len(r.get("sources") or []),
+                  "cases": (live.get("counts") or {}).get("cases", 0), "elapsedMs": r.get("elapsedMs", 0)}
+        return bool(r.get("ok")), ("live-sync" if not r.get("fallback") else "sync-fallback"), summary, detail
+
+    if kind == "doctor":
+        d = run_doctor()
+        s = d.get("summary") or {}
+        fails = [c.get("label") for c in (d.get("checks") or []) if c.get("status") == "fail"]
+        summary = "PC 진단 · 정상 %s · 확인 %s · 실패 %s" % (s.get("ok", 0), s.get("warn", 0), s.get("fail", 0))
+        detail = {"worst": d.get("worst"), "fail": fails[:4], "elapsedMs": d.get("elapsedMs", 0)}
+        return bool(d.get("ok")), "local-check", summary, detail
+
+    if kind == "cli":
+        found = []
+        import shutil as _shutil
+        for name, label in (("claude", "Claude CLI"), ("codex", "Codex CLI")):
+            exe = _shutil.which(name)
+            if not exe:
+                continue
+            rc, out, err, _ms = run_cmd([exe, "--version"], timeout=20)
+            first = ((out or err or "").splitlines() or [""])[0][:40]
+            if rc == 0:
+                found.append((label + " " + first).strip())
+        if found:
+            return True, "live-cli", "CLI 상태 점검 · " + " · ".join(found), {"cli": found}
+        d = run_doctor()
+        s = d.get("summary") or {}
+        return (bool(d.get("ok")), "local-check",
+                "CLI 없음 — 내장 로컬 점검으로 대체 (정상 %s · 확인 %s · 실패 %s)" % (
+                    s.get("ok", 0), s.get("warn", 0), s.get("fail", 0)),
+                {"cli": [], "worst": d.get("worst")})
+
+    # generic — 외부로 나가는 일은 하지 않습니다. 초안만 남기고 dry-run 으로 명시합니다.
+    hits = privacy_scan(text)
+    if hits:
+        return True, "dry-run", ("지시 접수 · 개인정보 표현 감지(%s) — 실행 전 확인이 필요합니다" % ", ".join(hits)),
+    return True, "dry-run", "지시 접수 · 초안만 기록 (dry-run · 외부 전송 없음)", {"guard": hits}
+
+
+def finish_item(item):
+    """워커가 집어 온 항목을 실행하고 결과를 큐 파일에 확정합니다."""
+    handoff = item.get("handoff") or None
+    if isinstance(handoff, dict) and handoff.get("from") and handoff.get("from") != handoff.get("to"):
+        add_log("shift", "한도 교대 · %s → %s" % (handoff.get("fromWho"), handoff.get("toWho")),
+                "%s %s%% ≥ %s%% 기준" % (handoff.get("fromWho"), handoff.get("fromPct", 0),
+                                         handoff.get("threshold", DEFAULT_THRESHOLD)))
+    elif isinstance(handoff, dict) and handoff.get("allCapped"):
+        add_log("shift", "모든 팀이 한도 — %s 가 그대로 맡습니다" % handoff.get("fromWho"),
+                "%s%% ≥ %s%% 기준" % (handoff.get("fromPct", 0), handoff.get("threshold", DEFAULT_THRESHOLD)))
+
+    add_log("command", "작업 실행 · " + (item.get("executor_who") or ""),
+            "%s · %s" % (classify_command(item.get("text")), tail(item.get("text"), 80)))
+    t0 = time.time()
+    ok, mode, summary, detail = True, "dry-run", "", {}
+    try:
+        ok, mode, summary, detail = run_command_action(item)
+    except Exception as e:                                # noqa: BLE001
+        traceback.print_exc()
+        ok, mode, summary, detail = False, "error", "실행 중 오류: " + str(e)[:140], {}
+    ms = round((time.time() - t0) * 1000)
+    bump_team(item.get("executor") or "lead")
+
+    final = "done" if ok else "failed"
+    with STATE_LOCK:
+        doc = queue_doc()
+        for idx, cur in enumerate(doc["items"]):
+            if isinstance(cur, dict) and cur.get("id") == item.get("id"):
+                new = dict(cur)
+                canceled = bool(cur.get("cancel_requested"))
+                new.update({
+                    "status": "canceled" if canceled else final,
+                    "finished_at": now_iso(),
+                    "duration_ms": ms,
+                    "result_summary": (("실행 중 취소 요청 — " if canceled else "") + (summary or ""))[:300],
+                    "result": detail if isinstance(detail, dict) else {},
+                    "mode": mode,
+                    "executor": item.get("executor"),
+                    "executor_who": item.get("executor_who"),
+                })
+                new.pop("cancel_requested", None)
+                doc["items"][idx] = new
+                break
+        doc["updatedAt"] = now_iso()
+        write_json(QUEUE_FILE, doc)
+
+    label = "취소됨" if (summary or "").startswith("실행 중 취소") else ("완료" if ok else "실패")
+    add_log("command", "작업 %s · %s" % (label, item.get("executor_who") or ""),
+            summary or "", ok=ok, ms=ms)
+    return ok
+
+
+def cancel_item(iid):
+    """대기 중이면 바로 취소, 실행 중이면 취소 요청을 남깁니다."""
+    with STATE_LOCK:
+        doc = queue_doc()
+        for idx, cur in enumerate(doc["items"]):
+            if not isinstance(cur, dict) or cur.get("id") != iid:
+                continue
+            st = cur.get("status")
+            if st == "queued":
+                new = dict(cur)
+                new.update({"status": "canceled", "finished_at": now_iso(), "duration_ms": 0,
+                            "result_summary": "대기 중 취소 — 실행하지 않았습니다"})
+                doc["items"][idx] = new
+                doc["updatedAt"] = now_iso()
+                write_json(QUEUE_FILE, doc)
+                add_log("command", "작업 취소 · 대기", tail(cur.get("text"), 80))
+                return {"ok": True, "mode": "canceled", "item": new}
+            if st == "running":
+                new = dict(cur)
+                new["cancel_requested"] = True
+                doc["items"][idx] = new
+                doc["updatedAt"] = now_iso()
+                write_json(QUEUE_FILE, doc)
+                add_log("command", "취소 요청 · 실행 중", tail(cur.get("text"), 80))
+                return {"ok": True, "mode": "cancel_requested", "item": new}
+            return {"ok": False, "error": "not_cancelable",
+                    "message": "이미 끝난 작업입니다 — 재실행을 눌러 주세요", "item": cur}
+    return {"ok": False, "error": "not_found", "message": "그 작업을 찾지 못했습니다"}
+
+
+def retry_item(iid):
+    """끝난 작업을 다시 대기열 맨 앞으로 되돌립니다."""
+    with STATE_LOCK:
+        doc = queue_doc()
+        for idx, cur in enumerate(doc["items"]):
+            if not isinstance(cur, dict) or cur.get("id") != iid:
+                continue
+            if cur.get("status") == "running":
+                return {"ok": False, "error": "already_running",
+                        "message": "지금 실행 중입니다 — 끝난 뒤에 다시 눌러 주세요", "item": cur}
+            new = dict(cur)
+            new["status"] = "queued"
+            new["at"] = now_iso()
+            new["retried"] = int(cur.get("retried") or 0) + 1
+            for k in ("started_at", "finished_at", "duration_ms", "result_summary", "result",
+                      "mode", "handoff", "cancel_requested"):
+                new.pop(k, None)
+            doc["items"][idx] = new
+            doc["updatedAt"] = now_iso()
+            write_json(QUEUE_FILE, doc)
+            add_log("command", "재실행 대기열에 넣음", tail(cur.get("text"), 80))
+            WAKE.set()
+            return {"ok": True, "item": new}
+    return {"ok": False, "error": "not_found", "message": "그 작업을 찾지 못했습니다"}
+
+
+# ── 24시 엔진 : 스케줄러 ────────────────────────────────────────────────
+def parse_iso(value):
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def scheduler_state():
+    rt = load_runtime()
+    sch = normalize_scheduler(rt.get("scheduler"))
+    return {
+        "ok": True,
+        "scheduler": sch,
+        "stage": compute_stage(),
+        "running": SCHED_STATE["running"],
+        "last": SCHED_STATE["last"],
+        "teams": team_usage(rt),
+        "threshold": limit_threshold(),
+        "at": now_iso(),
+    }
+
+
+def run_cycle(reason="auto"):
+    """24시 루프 한 사이클 — 동기화 1회 + 지금 단계 점검."""
+    if not CYCLE_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "cycle_running", "message": "이미 사이클이 돌고 있습니다"}
+    SCHED_STATE["running"] = True
+    t0 = time.time()
+    add_log("loop", "24시 루프 사이클 시작 · " + ("자동" if reason == "auto" else "수동"),
+            "원천 동기화 + 지금 단계 점검")
+    result = {"sync": None, "stage": None}
+    try:
+        if SYNC_LOCK.acquire(blocking=False):
+            try:
+                SYNC_STATE["running"] = True
+                result["sync"] = do_sync(days=14, quick=False)
+                SYNC_STATE["last"] = {
+                    "at": now_iso(),
+                    "ok": bool(result["sync"].get("ok")),
+                    "fallback": bool(result["sync"].get("fallback")),
+                    "message": result["sync"].get("message", ""),
+                    "label": (result["sync"].get("live") or {}).get("generatedLabel", ""),
+                    "elapsedMs": result["sync"].get("elapsedMs", 0),
+                    "by": "scheduler",
+                }
+            finally:
+                SYNC_STATE["running"] = False
+                SYNC_LOCK.release()
+        else:
+            add_log("loop", "동기화가 이미 돌고 있어 단계 점검만 합니다", "", ok=True)
+
+        rt = load_runtime()
+        sch = normalize_scheduler(rt.get("scheduler"))
+        if sch["auto_stage_check"]:
+            stage = compute_stage()
+            result["stage"] = stage
+            add_log("loop", "지금 단계 · %s단계 %s" % (stage.get("n"), stage.get("title", "")),
+                    "다음 %s단계 %s" % (stage.get("nextN", ""), stage.get("nextAt", "")), ok=True)
+
+        now = datetime.now(KST)
+        sch["lastCycleAt"] = now.isoformat(timespec="seconds")
+        sch["nextAt"] = (now + timedelta(minutes=sch["sync_interval_min"])).isoformat(timespec="seconds")
+        sch["cycles"] = int(sch.get("cycles") or 0) + 1
+        sync_doc = result.get("sync") or {}
+        sch["lastCycle"] = {
+            "at": sch["lastCycleAt"],
+            "reason": reason,
+            "ms": round((time.time() - t0) * 1000),
+            "ok": bool(sync_doc.get("ok", True)) if sync_doc else True,
+            "message": sync_doc.get("message", "") if sync_doc else "",
+        }
+        SCHED_STATE["last"] = sch["lastCycle"]
+        with STATE_LOCK:
+            rt["scheduler"] = sch
+            write_json(RUNTIME_FILE, rt)
+        add_log("loop", "24시 루프 사이클 완료", "다음 %s" % (sch["nextAt"][11:16] if len(sch["nextAt"]) > 16 else sch["nextAt"]),
+                ok=True, ms=sch["lastCycle"]["ms"])
+        return {"ok": True, "cycle": sch["lastCycle"], "stage": result.get("stage"),
+                "scheduler": sch,
+                "sync": ({k: sync_doc.get(k) for k in ("ok", "fallback", "message", "reason")}
+                         if sync_doc else None)}
+    finally:
+        SCHED_STATE["running"] = False
+        CYCLE_LOCK.release()
+
+
+class CommandWorker(threading.Thread):
+    """command-queue.json 의 queued 항목을 오래된 순서로 실행하는 백그라운드 스레드."""
+
+    def __init__(self):
+        super().__init__(name="jin-command-worker", daemon=True)
+        self.processed = 0
+        self.current = ""
+
+    def run(self):
+        print("[worker] 큐 워커 시작 · %.1f초마다 확인" % WORKER_POLL, flush=True)
+        while not STOP.is_set():
+            did = False
+            try:
+                item = claim_next()
+                if item:
+                    self.current = item.get("id") or ""
+                    try:
+                        finish_item(item)
+                    finally:
+                        self.current = ""
+                        self.processed += 1
+                    did = True
+            except Exception:                            # noqa: BLE001
+                traceback.print_exc()
+            if not did:
+                WAKE.wait(WORKER_POLL)
+                WAKE.clear()
+        print("[worker] 큐 워커 종료", flush=True)
+
+
+class LoopScheduler(threading.Thread):
+    """scheduler.nextAt 이 되면 동기화 + 단계 점검을 도는 백그라운드 스레드."""
+
+    def __init__(self):
+        super().__init__(name="jin-loop-scheduler", daemon=True)
+
+    def run(self):
+        print("[scheduler] 24시 루프 스케줄러 시작", flush=True)
+        while not STOP.is_set():
+            try:
+                self.tick()
+            except Exception:                            # noqa: BLE001
+                traceback.print_exc()
+            STOP.wait(SCHED_POLL)
+        print("[scheduler] 스케줄러 종료", flush=True)
+
+    def tick(self):
+        with STATE_LOCK:
+            rt = load_runtime()
+            sch = normalize_scheduler(rt.get("scheduler"))
+            if not sch["enabled"]:
+                return
+            now = datetime.now(KST)
+            next_at = parse_iso(sch.get("nextAt"))
+            if next_at is None:
+                sch["nextAt"] = (now + timedelta(minutes=sch["sync_interval_min"])).isoformat(timespec="seconds")
+                rt["scheduler"] = sch
+                write_json(RUNTIME_FILE, rt)
+                return
+            if now < next_at:
+                return
+        run_cycle("auto")
+
+
+WORKER = CommandWorker()
+SCHEDULER = LoopScheduler()
 
 
 # ── 동기화 ──────────────────────────────────────────────────────────────────
@@ -317,6 +1002,36 @@ def do_sync(days=14, quick=False):
             "elapsedMs": round((time.time() - started) * 1000),
         }
 
+    # 원천이 일부만 모였을 때(예: 드라이브만 실패) 사례·결과물이 크게 줄어든 새 파일로
+    # 대표님이 보던 화면을 덮어쓰지 않습니다. 24시 자동 루프가 이 길로 자주 지나갑니다.
+    prev = read_json(LIVE_FILE, {}) or {}
+    try:
+        prev_cases = len(prev.get("cases") or [])
+        prev_outputs = len(prev.get("outputs") or [])
+        new_cases = len(new_doc.get("cases") or [])
+        new_outputs = len(new_doc.get("outputs") or [])
+    except Exception:                                    # noqa: BLE001
+        prev_cases = prev_outputs = new_cases = new_outputs = 0
+    if (prev_cases >= 3 and new_cases < max(1, int(prev_cases * 0.4))) or \
+            (prev_outputs >= 4 and new_outputs < max(1, int(prev_outputs * 0.4))):
+        try:
+            LIVE_NEXT.unlink()
+        except OSError:
+            pass
+        msg = "원천이 일부만 모여(사례 %d→%d · 결과물 %d→%d) 기존 LIVE 를 그대로 둡니다" % (
+            prev_cases, new_cases, prev_outputs, new_outputs)
+        add_log("sync", "동기화 보류 · 원천 부족 안전 폴백", msg, ok=True, ms=ms)
+        return {
+            "ok": True,
+            "fallback": True,
+            "reason": "source_gap",
+            "message": msg,
+            "steps": steps,
+            "sources": found,
+            "live": live_meta(),
+            "elapsedMs": round((time.time() - started) * 1000),
+        }
+
     os.replace(LIVE_NEXT, LIVE_FILE)
     meta = live_meta()
     label = meta.get("generatedLabel") or hhmm()
@@ -394,17 +1109,27 @@ class Handler(BaseHTTPRequestHandler):
             body.update(extra)
         self._json(body, status)
 
-    def _body(self):
+    def _read_body(self):
+        """POST 본문을 한 번만 읽어 둡니다 (keep-alive 연결에서 본문이 남아
+        다음 요청의 요청줄을 망치는 일을 막습니다)."""
+        if getattr(self, "_raw", None) is not None:
+            return self._raw
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = 0
         if n <= 0:
-            return {}
+            self._raw = b""
+            return self._raw
         if n > MAX_BODY:
+            self._raw = None
             raise ValueError("본문이 너무 큽니다")
-        raw = self.rfile.read(n)
-        if not raw.strip():
+        self._raw = self.rfile.read(n) or b""
+        return self._raw
+
+    def _body(self):
+        raw = self._read_body()
+        if not raw or not raw.strip():
             return {}
         doc = json.loads(raw.decode("utf-8"))
         if not isinstance(doc, dict):
@@ -436,6 +1161,16 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(parts.path)
         query = parse_qs(parts.query)
 
+        self._raw = None
+        if method == "POST":
+            # 핸들러가 본문을 읽지 않는 경로(/cancel · /retry · /sync)도 있으므로
+            # 여기서 한 번 받아 두지 않으면 keep-alive 연결이 어긋납니다.
+            try:
+                self._read_body()
+            except ValueError as e:
+                self.close_connection = True
+                return self._err(400, "invalid_body", str(e), {"Connection": "close"})
+
         if path == "/api/health":
             return self._api_health()
         if path == "/api/sync" and method == "POST":
@@ -446,8 +1181,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_runtime(method)
         if path == "/api/actions/command" and method == "POST":
             return self._api_command()
+        if path.startswith("/api/actions/command/") and method == "POST":
+            return self._api_command_action(path)
         if path == "/api/actions/decision" and method == "POST":
             return self._api_decision()
+        if path == "/api/queue":
+            return self._api_queue()
+        if path == "/api/scheduler":
+            return self._api_scheduler(method)
+        if path == "/api/doctor":
+            return self._api_doctor()
         if path == "/api/logs":
             return self._api_logs(query)
         if path.startswith("/api/"):
@@ -482,6 +1225,13 @@ class Handler(BaseHTTPRequestHandler):
                 "decisions": len(rt["decisions"]),
                 "logs": len(logs),
             },
+            "queue": queue_stats(q.get("items") or []),
+            "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
+                       "current": WORKER.current, "pollSec": WORKER_POLL},
+            "scheduler": {"enabled": bool((rt.get("scheduler") or {}).get("enabled")),
+                          "nextAt": (rt.get("scheduler") or {}).get("nextAt", ""),
+                          "running": SCHED_STATE["running"],
+                          "intervalMin": (rt.get("scheduler") or {}).get("sync_interval_min")},
             "runtimeSavedAt": rt.get("savedAt", ""),
             "sources": sources_summary(),
             "root": str(ROOT),
@@ -576,27 +1326,19 @@ class Handler(BaseHTTPRequestHandler):
         text = str(body.get("text") or "").strip()
         if not text:
             return self._err(400, "empty_text", "지시할 내용이 비어 있습니다")
-        item = {
-            "id": str(body.get("id") or ("c%d" % int(time.time() * 1000))),
-            "at": now_iso(),
-            "text": text[:500],
-            "team": str(body.get("team") or "auto")[:40],
-            "who": str(body.get("who") or "")[:60],
-            "source": str(body.get("source") or "ui")[:40],
-            "status": "queued",
-        }
+        team = str(body.get("team") or "auto")[:40]
+        who = str(body.get("who") or "")[:60]
+        wanted_id = str(body.get("id") or "").strip() or None
+        item = enqueue_command(text, team=team, who=who,
+                               source=str(body.get("source") or "ui")[:40], item_id=wanted_id)
         with STATE_LOCK:
-            doc = queue_doc()
-            doc["items"] = ([item] + [i for i in doc["items"] if i.get("id") != item["id"]])[:RUNTIME_KEEP]
-            doc["updatedAt"] = item["at"]
-            write_json(QUEUE_FILE, doc)
             rt = load_runtime()
             order = {"id": item["id"], "at": item["at"][11:16], "text": item["text"],
                      "team": item["team"], "who": item["who"], "status": "queued", "origin": "rep"}
             rt["orders"] = ([order] + [o for o in rt["orders"] if o.get("id") != order["id"]])[:RUNTIME_KEEP]
             rt["savedAt"] = item["at"]
             write_json(RUNTIME_FILE, rt)
-            total = len(doc["items"])
+            total = len(queue_doc().get("items") or [])
 
         add_log("command", "작업 지시 접수 · " + (item["who"] or item["team"]), item["text"])
         self._json({
@@ -606,6 +1348,94 @@ class Handler(BaseHTTPRequestHandler):
             "message": "서버에 지시를 저장했어요",
             "logs": (read_json(LOGS_FILE, {"logs": []}).get("logs") or [])[:8],
         })
+
+    def _api_command_action(self, path):
+        """POST /api/actions/command/{id}/cancel · /retry"""
+        tail_part = path[len("/api/actions/command/"):].strip("/")
+        bits = [b for b in tail_part.split("/") if b]
+        if len(bits) != 2 or bits[1] not in ("cancel", "retry"):
+            return self._err(404, "not_found", "없는 API 입니다: " + path)
+        iid, verb = unquote(bits[0]), bits[1]
+        result = cancel_item(iid) if verb == "cancel" else retry_item(iid)
+        if not result.get("ok"):
+            return self._json(result, 409 if result.get("error") in ("already_running", "not_cancelable") else 404)
+        doc = queue_doc()
+        result.update({"stats": queue_stats(doc.get("items") or []),
+                       "items": doc.get("items") or [],
+                       "logs": (read_json(LOGS_FILE, {"logs": []}).get("logs") or [])[:8]})
+        return self._json(result)
+
+    def _api_queue(self):
+        doc = queue_doc()
+        all_items = doc.get("items") or []
+        # 폴링이 2.5초마다 오므로 최근 40건만 보냅니다 (통계는 전체로 계산).
+        items = all_items[:40]
+        self._json({
+            "ok": True,
+            "items": items,
+            "truncated": max(0, len(all_items) - len(items)),
+            "stats": queue_stats(all_items),
+            "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
+                       "current": WORKER.current, "pollSec": WORKER_POLL},
+            "scheduler": scheduler_state(),
+            "updatedAt": doc.get("updatedAt", ""),
+            "at": now_iso(),
+        })
+
+    def _api_scheduler(self, method):
+        if method == "GET":
+            return self._json(scheduler_state())
+        try:
+            body = self._body()
+        except ValueError as e:
+            return self._err(400, "invalid_body", str(e))
+
+        run_now = bool(body.get("run_now"))
+        changed = []
+        with STATE_LOCK:
+            rt = load_runtime()
+            sch = normalize_scheduler(rt.get("scheduler"))
+            if isinstance(body.get("enabled"), bool):
+                if sch["enabled"] != body["enabled"]:
+                    sch["enabled"] = body["enabled"]
+                    changed.append("24시 자동 루프 " + ("켬" if body["enabled"] else "껐음"))
+                    if body["enabled"]:
+                        sch["nextAt"] = (datetime.now(KST) + timedelta(minutes=sch["sync_interval_min"])).isoformat(timespec="seconds")
+            if body.get("sync_interval_min") is not None:
+                try:
+                    v = max(5, min(720, int(body["sync_interval_min"])))
+                except (TypeError, ValueError):
+                    return self._err(400, "bad_interval", "동기화 주기는 5~720분 사이 숫자로 주세요")
+                if v != sch["sync_interval_min"]:
+                    sch["sync_interval_min"] = v
+                    changed.append("주기 %d분" % v)
+                sch["nextAt"] = (datetime.now(KST) + timedelta(minutes=v)).isoformat(timespec="seconds")
+            if isinstance(body.get("auto_stage_check"), bool):
+                if sch["auto_stage_check"] != body["auto_stage_check"]:
+                    sch["auto_stage_check"] = body["auto_stage_check"]
+                    changed.append("단계 점검 " + ("켬" if body["auto_stage_check"] else "껐음"))
+            rt["scheduler"] = sch
+            write_json(RUNTIME_FILE, rt)
+
+        if changed:
+            add_log("loop", "스케줄러 설정 · " + " · ".join(changed),
+                    "다음 " + (sch.get("nextAt", "")[11:16] or "—"))
+
+        cycle = None
+        if run_now:
+            threading.Thread(target=run_cycle, args=("manual",), daemon=True).start()
+            add_log("loop", "스케줄러 수동 1회 실행", "요청으로 사이클을 시작했습니다")
+            cycle = {"started": True}
+
+        out = scheduler_state()
+        out["changed"] = changed
+        out["runNow"] = cycle
+        return self._json(out)
+
+    def _api_doctor(self):
+        doc = run_doctor()
+        doc["ok"] = bool(doc.get("ok"))
+        return self._json(doc, 200)
 
     def _api_decision(self):
         try:
@@ -636,10 +1466,25 @@ class Handler(BaseHTTPRequestHandler):
 
         label = {"approve": "승인", "hold": "보류", "retry": "재시도", "restore": "다시 올림"}[action]
         add_log("decision", "대표 결정 · " + label, entry["title"] or target)
+
+        # 결정에 후속 작업을 붙입니다 — 승인은 게시 전 점검, 재시도는 재점검을 큐에 넣습니다.
+        follow = None
+        if action in ("approve", "retry"):
+            title = entry["title"] or target
+            if action == "approve":
+                ftext, fteam, fkind = "승인 후속 · " + title + " 게시 전 점검", "publish", "후속"
+            else:
+                ftext, fteam, fkind = "재점검 · " + title, "auto", "후속"
+            fitem = enqueue_command(ftext, team=fteam, source="decision", kind=fkind, ref=target)
+            follow = {"queueId": fitem["id"], "text": fitem["text"], "team": fitem["team"],
+                      "status": fitem["status"]}
+            add_log("decision", "후속 작업 큐에 넣음 · " + label, fitem["text"])
+
         self._json({
             "ok": True,
             "entry": entry,
             "decisionCount": total,
+            "followUp": follow,
             "message": "서버에 결정을 기록했어요",
             "logs": (read_json(LOGS_FILE, {"logs": []}).get("logs") or [])[:8],
         })
@@ -696,11 +1541,14 @@ class Handler(BaseHTTPRequestHandler):
 
 # ── 시작 ────────────────────────────────────────────────────────────────────
 def main():
+    global BOUND_PORT
     ap = argparse.ArgumentParser(description="만물인테리어 24시 AI 운영 허브 — 로컬 백엔드")
     ap.add_argument("--host", default="127.0.0.1", help="기본 127.0.0.1 (이 PC에서만). 와이파이 공개는 0.0.0.0")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--open", action="store_true", help="서버가 뜨면 브라우저를 엽니다")
     ap.add_argument("--quiet", action="store_true", help="요청 로그를 줄입니다")
+    ap.add_argument("--no-worker", action="store_true",
+                    help="큐 워커 · 24시 스케줄러를 켜지 않고 HTTP 만 띄웁니다 (점검 · 테스트용)")
     args = ap.parse_args()
 
     for p in (RUNTIME_FILE, QUEUE_FILE, LOGS_FILE):
@@ -720,20 +1568,38 @@ def main():
         return 1
 
     httpd.daemon_threads = True
+    BOUND_PORT = httpd.server_address[1]
     url = "http://%s:%d/" % ("127.0.0.1" if args.host in ("0.0.0.0", "") else args.host, args.port)
 
     add_log("server", "서버 시작", "%s · Python %s" % (url, sys.version.split()[0]))
+
+    sch = normalize_scheduler(load_runtime().get("scheduler"))
+    if not args.no_worker:
+        WORKER.start()
+        SCHEDULER.start()
+        add_log("server", "24시 엔진 시작",
+                "큐 워커 + 스케줄러 · %s · %d분 주기" % ("ON" if sch["enabled"] else "OFF",
+                                                     sch["sync_interval_min"]))
+    else:
+        add_log("server", "24시 엔진 꺼짐", "--no-worker · HTTP 만 동작합니다")
+
     print("""
-  만물인테리어 24시 AI 운영 허브 — 로컬 백엔드
+  만물인테리어 24시 AI 운영 허브 — 로컬 백엔드 v%s
   ────────────────────────────────────────────────
   주소      %s
   폴더      %s
   모드      %s
+  24시 엔진  %s · 동기화 %d분 주기 · 다음 %s
   동기화    POST %sapi/sync
+  큐        GET  %sapi/queue
+  진단      GET  %sapi/doctor
   상태 확인 GET  %sapi/health
   ────────────────────────────────────────────────
   끄려면 이 창에서 Ctrl+C
-""" % (url, ROOT, MODE, url, url), flush=True)
+""" % (SERVER_VERSION, url, ROOT, MODE,
+       (("켜짐" if sch["enabled"] else "꺼짐") if not args.no_worker else "--no-worker 로 꺼짐"),
+       sch["sync_interval_min"], (sch.get("nextAt") or "")[11:16] or "—",
+       url, url, url, url), flush=True)
 
     if args.open:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
@@ -743,6 +1609,8 @@ def main():
     except KeyboardInterrupt:
         print("\n서버를 끕니다…", flush=True)
     finally:
+        STOP.set()
+        WAKE.set()
         httpd.server_close()
         add_log("server", "서버 종료", "Ctrl+C")
     return 0

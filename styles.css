@@ -2158,3 +2158,154 @@ body.log-open{overflow:hidden}
   .pill{height:24px;padding:0 8px;font-size:10.5px}
   #live-pill{max-width:132px;overflow:hidden;text-overflow:ellipsis}
 }
+
+/* ==========================================================================
+   v5.4 — 24시 자율 실행 엔진 : 스케줄러 바 · 실시간 큐 · PC 진단
+   ========================================================================== */
+
+/* ── 헤더 아래 24시 자동 루프 바 ─────────────────────────────────── */
+.sched-bar{
+  display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;
+  margin:14px 30px 0;padding:11px 14px;
+  background:var(--card);border:1px solid var(--line);border-radius:16px;
+  box-shadow:var(--shadow-soft);min-width:0;
+}
+.sched-bar[data-state="server"]{background:linear-gradient(140deg,#fbfefd,#fff 55%)}
+.sb-lead{display:flex;align-items:center;gap:11px;flex:1 1 240px;min-width:0}
+.sb-lead > svg{width:18px;height:18px;color:var(--brand);flex:none}
+.sb-text{min-width:0;flex:1}
+.sb-text b{display:flex;align-items:center;gap:6px;font-size:13px;letter-spacing:-.02em}
+.sb-text small{display:block;font-size:11px;color:var(--ink-3);line-height:1.45;margin-top:1px}
+.sb-state{font-style:normal;font-size:10px;font-weight:800;letter-spacing:.03em;
+  padding:1px 5px;border-radius:5px;background:var(--brand-soft);color:var(--brand)}
+.sb-state.off{background:#eef1f6;color:var(--ink-3)}
+.sb-usage{flex:1 1 230px;min-width:176px;max-width:372px}
+.sb-usage-top{display:flex;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--ink-3);margin-bottom:3px}
+.sb-usage-top b{color:var(--ink-2);font-variant-numeric:tabular-nums}
+.sb-meter{height:6px}
+.sb-mark{position:absolute;top:-1px;bottom:-1px;width:1px;background:rgba(15,26,43,.45);border-radius:1px}
+.sb-teams{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.sb-team{display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:600;
+  color:var(--ink-3);background:#f5f7fb;border-radius:6px;padding:1px 5px;white-space:nowrap}
+.sb-team b{font-size:10px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.sb-team.hot{background:var(--amber-soft);color:var(--amber)}
+.sb-team.hot b{color:var(--amber)}
+.sb-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.sb-int{display:inline-flex;align-items:center}
+.sb-select{
+  height:34px;border-radius:9px;border:1px solid var(--line);background:#fbfcfe;
+  font:inherit;font-size:12.5px;color:var(--ink);padding:0 6px;
+}
+.sb-select:focus{outline:2px solid rgba(15,123,99,.3);border-color:var(--brand)}
+.sb-doc{font-style:normal;font-weight:700;color:var(--amber);margin-left:2px}
+
+/* ── 실시간 작업 큐 ─────────────────────────────────────────────── */
+.sq-card{scroll-margin-top:86px}
+.sq-live{display:inline-flex;align-items:center;gap:4px;font-style:normal;
+  font-size:10.5px;font-weight:800;color:var(--brand);background:var(--brand-soft);
+  border-radius:999px;padding:2px 7px;margin-left:5px}
+.sq-live i{width:5px;height:5px;border-radius:50%;background:var(--brand);animation:pulse 1.8s infinite}
+.sq-list{display:flex;flex-direction:column}
+.sq-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;
+  align-items:start;gap:9px;padding:9px 2px;border-top:1px solid var(--line-2)}
+.sq-row:first-child{border-top:0;padding-top:2px}
+.sq-body{min-width:0}
+.sq-title{font-size:12.5px;font-weight:650;letter-spacing:-.02em;overflow-wrap:anywhere;line-height:1.4}
+.sq-sub{font-size:11px;color:var(--ink-3);margin-top:2px;overflow-wrap:anywhere}
+.sq-res{font-size:11.5px;color:var(--brand-ink);margin-top:3px;overflow-wrap:anywhere;line-height:1.45}
+.sq-row.is-failed .sq-res{color:var(--red)}
+.sq-row.is-canceled .sq-title{color:var(--ink-3);text-decoration:line-through}
+.sq-at{font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums;padding-top:2px;white-space:nowrap}
+.sq-act{height:28px;font-size:11px;padding:0 8px;flex:none;gap:4px}
+.sq-act svg{width:12px;height:12px}
+.sq-empty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:20px 12px;text-align:center;color:var(--ink-3)}
+.sq-empty svg{width:20px;height:20px;opacity:.55}
+.sq-empty b{font-size:12.5px;color:var(--ink-2)}
+.sq-empty small{font-size:11.5px;line-height:1.5;max-width:280px}
+.sq-static{display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.5;color:var(--ink-2);
+  background:#f8fafc;border:1px dashed var(--line);border-radius:11px;padding:10px 11px}
+.sq-static svg{width:15px;height:15px;margin-top:1px;color:var(--ink-3);flex:none}
+.sq-more{display:inline-flex;align-items:center;gap:5px;margin-top:8px;font-size:11.5px;
+  font-weight:700;color:var(--brand);padding:4px 2px}
+.sq-more svg{width:13px;height:13px}
+
+/* 실행 로그 드로어 안의 큐 */
+.log-queue{flex:none;max-height:34vh;overflow-y:auto;overscroll-behavior:contain;
+  padding:9px 16px 7px;border-bottom:1px solid var(--line-2);background:#fcfdff}
+.log-queue:empty{display:none}
+.lq-title{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-2)}
+.lq-title svg{width:13px;height:13px;color:var(--brand)}
+.lq-title span{color:var(--ink-3);font-weight:600}
+.lq-list{display:flex;flex-direction:column;margin-top:2px}
+.lq-list .sq-row{grid-template-columns:auto minmax(0,1fr) auto;gap:7px;padding:7px 0}
+.lq-list .sq-at{display:none}
+.lq-list .sq-title{font-size:12px}
+.lq-list .sq-act{height:26px;font-size:10.5px}
+
+/* ── PC 진단 카드 ───────────────────────────────────────────────── */
+.doc-sum{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px}
+.doc-chip{font-size:11px;font-weight:700;border-radius:7px;padding:3px 8px}
+.doc-chip b{font-variant-numeric:tabular-nums}
+.doc-chip.ok{background:var(--green-soft);color:var(--green)}
+.doc-chip.warn{background:var(--amber-soft);color:var(--amber)}
+.doc-chip.fail{background:var(--red-soft);color:var(--red)}
+.doc-at{font-size:10.5px;color:var(--ink-3);margin-left:auto}
+.doc-list{display:flex;flex-direction:column}
+.doc-row{display:flex;gap:9px;align-items:flex-start;padding:7px 2px;border-top:1px solid var(--line-2)}
+.doc-row:first-child{border-top:0}
+.doc-mark{width:20px;height:20px;border-radius:7px;display:grid;place-items:center;flex:none;
+  background:var(--green-soft);color:var(--green)}
+.doc-mark svg{width:13px;height:13px;stroke-width:2.2}
+.doc-row.warn .doc-mark{background:var(--amber-soft);color:var(--amber)}
+.doc-row.fail .doc-mark{background:var(--red-soft);color:var(--red)}
+.doc-row.skip .doc-mark{background:#eef1f6;color:var(--ink-3)}
+.doc-body{flex:1;min-width:0}
+.doc-body strong{display:block;font-size:12.5px;letter-spacing:-.02em}
+.doc-body small{display:block;font-size:11px;color:var(--ink-3);line-height:1.45;overflow-wrap:anywhere}
+.doc-hint{display:block;font-style:normal;color:var(--ink-3);margin-top:1px}
+.doc-tag{font-size:10.5px;font-weight:700;color:var(--ink-3);flex:none;padding-top:2px}
+.doc-row.ok .doc-tag{color:var(--green)}
+.doc-row.warn .doc-tag{color:var(--amber)}
+.doc-row.fail .doc-tag{color:var(--red)}
+.doc-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+
+/* ── 설정 안 24시 자동 루프 카드 ───────────────────────────────── */
+.sc-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.sc-field{display:flex;flex-direction:column;gap:2px;background:#f8fafc;border:1px solid var(--line-2);
+  border-radius:10px;padding:7px 9px;font-size:11px;color:var(--ink-3)}
+.sc-field b{font-size:12.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.sc-teams{display:flex;flex-direction:column;gap:5px;margin-top:6px}
+.sc-team{display:grid;grid-template-columns:62px minmax(0,1fr) 38px 34px;align-items:center;gap:7px;
+  font-size:11.5px;color:var(--ink-2)}
+.sc-team b{text-align:right;font-variant-numeric:tabular-nums}
+.sc-team em{font-style:normal;font-size:10.5px;color:var(--ink-3);text-align:right}
+.sc-team.hot b{color:var(--amber)}
+.sc-meter{height:6px}
+.sc-acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.sc-hint{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--ink-3);line-height:1.4}
+.sc-hint svg{width:12px;height:12px}
+
+/* 실행 로그 종류 색 */
+.log-kind.shift{background:var(--amber-soft);color:var(--amber)}
+.log-kind.loop{background:var(--brand-soft);color:var(--brand-ink)}
+
+@media (max-width:860px){
+  .sched-bar{margin:8px 14px 0;padding:10px 11px;border-radius:14px;gap:8px 10px}
+  .sb-lead{flex:1 1 100%}
+  .sb-text small{white-space:normal}
+  .sb-usage{flex:1 1 100%;max-width:none;min-width:0}
+  .sb-acts{flex:1 1 100%;margin-left:0;justify-content:flex-end;gap:5px}
+  .sb-acts .btn{height:34px;font-size:12px}
+  .sq-row{grid-template-columns:auto minmax(0,1fr);gap:6px 8px}
+  .sq-at{display:none}
+  .sq-row .sq-act{grid-column:2;justify-self:start;height:32px;width:100%;justify-content:center}
+  .sq-row .task-state{grid-row:1}
+  .sc-grid{grid-template-columns:1fr 1fr}
+  .sc-team{grid-template-columns:56px minmax(0,1fr) 34px 30px;gap:6px}
+  .log-queue{max-height:30vh;padding:8px 12px 6px}
+}
+@media (max-width:400px){
+  .sb-acts{justify-content:space-between}
+  .sb-acts .btn{flex:1;min-width:0;justify-content:center;padding:0 8px}
+  .sc-grid{grid-template-columns:1fr}
+}

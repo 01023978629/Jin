@@ -893,6 +893,7 @@
         handoffFeed() +
         '<div class="team-grid">' + S.teams.map(teamCard).join('') + '</div>' +
         orderCard() +
+        bkQueueCard(8, false, 'server-queue') +
         queueCard() +
       '</div>';
   }
@@ -1156,17 +1157,19 @@
 
     var list = S.queue.filter(function (q) { return ui.teamFilter === 'all' || q.team === ui.teamFilter; });
     var rows = list.length ? list.map(function (q) {
-      var tone = q.status === '진행 중' ? 'live' : q.status === '완료' ? 'done' : q.status === '오류' ? 'error' : 'idle';
+      var srv = bkStatusOf(q.id);
+      var stTxt = srv || q.status;
+      var tone = stTxt === '진행 중' ? 'live' : stTxt === '완료' ? 'done' : stTxt === '오류' ? 'error' : 'idle';
       return '' +
-        '<div class="queue-row' + (q.status === '오류' ? ' is-error' : '') + '">' +
+        '<div class="queue-row' + (stTxt === '오류' ? ' is-error' : '') + '">' +
           '<i class="dot ' + esc(q.team) + '"></i>' +
           '<div class="q-body">' +
             '<p class="q-title">' + esc(q.title) + '</p>' +
             '<p class="q-sub">' + esc(q.who) + ' · ' + esc(q.kind) + (q.waited && q.waited !== '—' ? ' · ' + esc(q.waited) : '') + '</p>' +
             (q.error ? '<p class="q-error">' + icon('alert') + esc(q.error) + '</p>' : '') +
           '</div>' +
-          '<span class="task-state ' + tone + '">' + esc(q.status) + '</span>' +
-          (q.status === '오류' ? '<button class="btn btn-sm btn-warn q-retry" data-act="queue-retry" data-id="' + esc(q.id) + '">' + icon('refresh') + '재시도</button>' : '') +
+          '<span class="task-state ' + tone + '">' + esc(stTxt) + '</span>' +
+          (stTxt === '오류' ? '<button class="btn btn-sm btn-warn q-retry" data-act="queue-retry" data-id="' + esc(q.id) + '">' + icon('refresh') + '재시도</button>' : '') +
         '</div>';
     }).join('') : '<div class="empty-state">' + icon('list') + '<b>이 팀의 작업 큐가 비어 있어요</b><small>지시를 내리면 여기에 쌓입니다.</small></div>';
 
@@ -1220,6 +1223,7 @@
           '<div class="sum-card"><span>' + icon('shield') + '가드</span><b>' + guardSummary() + '</b><em>동·호수 · 금지 문구</em></div>' +
         '</div>' +
         (pending ? bulkBar(pending) : '') +
+        bkQueueCard(3, true, 'out-queue') +
         '<div class="filters">' + filters + '</div>' +
         (list.length
           ? '<div class="out-grid">' + list.map(outputCard).join('') + '</div>'
@@ -1506,6 +1510,14 @@
                 '<button class="btn btn-sm" data-act="mode-set" data-mode="live">' + icon('bolt') + 'LIVE 데이터로 전환</button>') +
             '<p class="order-hint">LIVE는 저장소의 <b>data/live-state.json</b> 하나만 읽습니다. 동·호수·고객 이름·금액은 이 파일에 넣지 않습니다.</p>' +
           '</section>' +
+          '<section class="card doctor-card" id="doctor-card">' +
+            '<div class="card-head"><h2>' + icon('shield') + 'PC 환경 진단</h2><span class="sub">Doctor · 이 PC 가 24시간 돌 수 있는지</span></div>' +
+            '<div id="doctor-body"></div>' +
+            '<div class="doc-acts">' +
+              '<button class="btn btn-sm" data-act="doctor-run">' + icon('shield') + '내 PC 연결 점검 (Doctor)</button>' +
+              '<span class="sc-hint">절대 경로 · 계정은 내보내지 않습니다</span>' +
+            '</div>' +
+          '</section>' +
           '<section class="card">' +
             '<div class="card-head"><h2>' + icon('clock') + '5단계 일별 루프 시간표</h2><span class="sub">' +
               st.schedule.filter(function (s) { return s.on; }).length + ' / 5 켜짐</span></div>' +
@@ -1560,6 +1572,10 @@
               '<button class="switch" role="switch" aria-checked="' + (st.limit.autoSwitch ? 'true' : 'false') + '" aria-label="70% 한도 교대 규칙" data-act="limit-toggle"></button>' +
             '</div>' +
             '<div class="limit-grid">' + todayTeam + '</div>' +
+          '</section>' +
+          '<section class="card sched-card" id="sched-card">' +
+            '<div class="card-head"><h2>' + icon('loop') + '24시 자동 루프</h2><span class="sub">스케줄러 · 큐 워커</span></div>' +
+            '<div id="sched-card-body"></div>' +
           '</section>' +
           '<section class="card">' +
             '<div class="card-head"><h2>' + icon('shield') + '금지 문구 · 연락처 규칙</h2><span class="sub">초안 가드에 적용</span></div>' +
@@ -1672,6 +1688,9 @@
 
     el('view').innerHTML = VIEWS[tab]();
     afterRender(tab);
+    bkRenderSched();
+    bkRenderQueue();
+    bkRenderDoctor();
   }
 
   /* 렌더 뒤 실제 폭을 재서 손보는 일들 */
@@ -2447,6 +2466,8 @@
     render();
     var stored = bkQueueCommand(orderId, text, team);
     toast(team.name + '에 배정했어요 · ' + n + '단계 루프와 작업 큐에 추가' + (limited ? ' (한도 대기 — 재개 후 실행)' : '') + ' · ' + stored, limited ? 'alert' : '');
+    /* 방금 넣은 지시가 실시간 큐에 바로 뜨게 */
+    window.setTimeout(bkLoadQueue, 500);
     var again = el('order-input');
     if (again) again.focus();
   }
@@ -2914,6 +2935,16 @@
       case 'sync-now': bkSync(); break;
       case 'log-open': bkOpenLog(); break;
       case 'log-close': bkCloseLog(); break;
+      case 'q-cancel': bkQueueAction(t.getAttribute('data-id'), 'cancel'); break;
+      case 'q-retry': bkQueueAction(t.getAttribute('data-id'), 'retry'); break;
+      case 'sched-toggle': bkSchedToggle(); break;
+      case 'sched-run': bkSchedRun(); break;
+      case 'sched-stage': {
+        var sd = bkSchedDoc() || {};
+        bkSchedPost({ auto_stage_check: !sd.auto_stage_check }, !sd.auto_stage_check ? '사이클마다 단계 점검을 켰어요' : '단계 점검을 껐어요');
+        break;
+      }
+      case 'doctor-run': bkDoctorOpen(); break;
       case 'mode-set': setMode(t.getAttribute('data-mode')); break;
       case 'live-refresh': refreshLive(); break;
       case 'palette-open': paletteOpen(); break;
@@ -3278,6 +3309,13 @@
       return;
     }
 
+    if (act === 'sched-interval') {
+      var iv = Number(t.value);
+      if (!iv) return;
+      bkSchedPost({ sync_interval_min: iv }, '동기화 주기를 ' + iv + '분으로 바꿨어요');
+      return;
+    }
+
     if (act === 'sched-time') {
       var n2 = Number(t.getAttribute('data-n'));
       var sc = scheduleOf(n2);
@@ -3361,7 +3399,14 @@
     open: false,
     savedAt: '',
     loaded: false,          /* 서버 상태를 한 번이라도 읽었는지 — 읽기 전에는 서버에 덮어쓰지 않음 */
-    pushTimer: 0
+    pushTimer: 0,
+    queue: { items: [], stats: {}, at: '', worker: null },
+    sched: null,            /* GET /api/scheduler 결과 (설정 · 지금 단계 · 팀 사용률) */
+    doctor: null,           /* GET /api/doctor 결과 */
+    doctorAt: 0,
+    pollTimer: 0,
+    pollBusy: false,
+    schedBusy: false
   };
   var BK_TIMEOUT = 4500;
 
@@ -3411,6 +3456,9 @@
     }
     document.body.setAttribute('data-backend', state);
     bkUpdateBadges();
+    bkRenderSched();
+    bkRenderQueue();
+    bkRenderDoctor();
     if (BK.open) bkRenderLog();
   }
 
@@ -3432,6 +3480,10 @@
       bkLog('server', '백엔드 연결됨 · 포트 ' + doc.port, '마지막 동기화 ' + ((doc.live && doc.live.generatedLabel) || '—'));
       bkLoadLogs();
       bkLoadRuntime();
+      bkLoadQueue();
+      bkPollStart();
+      bkLoadDoctor();
+      render();
     }).catch(function () {
       BK.health = null;
       bkSetState('static', '정적 미리보기 — server.py 가 없어 브라우저에만 저장합니다');
@@ -3616,6 +3668,383 @@
     return '서버 기록됨';
   }
 
+  /* ── 24시 엔진 : 작업 큐 · 자동 루프 · PC 진단 ─────────────────── */
+  var Q_STATUS = {
+    queued: { label: '대기 중', tone: 'idle' },
+    running: { label: '실행 중', tone: 'live' },
+    done: { label: '완료', tone: 'done' },
+    failed: { label: '실패', tone: 'error' },
+    canceled: { label: '취소', tone: 'idle' }
+  };
+
+  function bkQueueItems() { return (BK.queue && BK.queue.items) || []; }
+  function bkQueueStats() { return (BK.queue && BK.queue.stats) || {}; }
+  function bkQueueById(id) {
+    var hit = bkQueueItems().filter(function (i) { return i && i.id === id; })[0];
+    return hit || null;
+  }
+  /* 대표님이 보낸 지시(S.queue)의 상태를 서버 큐의 실제 상태로 맞춥니다 */
+  function bkStatusOf(id) {
+    var it = bkQueueById(id);
+    if (!it) return '';
+    return ({ queued: '대기', running: '진행 중', done: '완료', failed: '오류', canceled: '취소' })[it.status] || '';
+  }
+
+  function bkQueueRow(it) {
+    var s = Q_STATUS[it.status] || { label: it.status || '—', tone: 'idle' };
+    var sub = [];
+    if (it.executor_who) sub.push(it.executor_who);
+    if (it.handoff && it.handoff.from && it.handoff.from !== it.handoff.to) {
+      sub.push('한도 교대 ' + it.handoff.fromWho + '→' + it.handoff.toWho);
+    }
+    if (it.mode) sub.push(it.mode);
+    if (it.duration_ms) sub.push((it.duration_ms / 1000).toFixed(1) + 's');
+    if (it.retried) sub.push('재실행 ' + it.retried + '회');
+    var acts = '';
+    if (it.status === 'queued') {
+      acts = '<button class="btn btn-sm btn-ghost sq-act" data-act="q-cancel" data-id="' + esc(it.id) + '" title="대기 중인 작업을 취소">' + icon('x') + '취소</button>';
+    } else if (it.status === 'running') {
+      acts = '<button class="btn btn-sm btn-ghost sq-act" data-act="q-cancel" data-id="' + esc(it.id) + '" title="지금 단계까지만 마치고 멈춤">' + icon('x') + '취소 요청</button>';
+    } else {
+      acts = '<button class="btn btn-sm btn-ghost sq-act" data-act="q-retry" data-id="' + esc(it.id) + '" title="이 작업을 다시 실행">' + icon('refresh') + '재실행</button>';
+    }
+    var when = bkClock(it.finished_at || it.started_at || it.at);
+    return '<div class="sq-row is-' + esc(it.status || '') + '">' +
+      '<span class="task-state ' + s.tone + '">' + esc(s.label) + '</span>' +
+      '<div class="sq-body">' +
+        '<p class="sq-title">' + esc(it.text || '(지시 없음)') + '</p>' +
+        '<p class="sq-sub">' + esc(sub.join(' · ')) + '</p>' +
+        (it.result_summary ? '<p class="sq-res">' + esc(it.result_summary) + '</p>' : '') +
+      '</div>' +
+      '<span class="sq-at">' + esc(when) + '</span>' +
+      acts +
+    '</div>';
+  }
+
+  function bkQueueInner(opts) {
+    opts = opts || {};
+    var limit = opts.limit || 8;
+    var st = bkQueueStats();
+    var items = bkQueueItems().slice(0, limit);
+    var head = '<div class="card-head"><h2>' + icon('bolt') + '24시 큐 워커' +
+      ((st.active || 0) ? '<em class="sq-live"><i></i>' + st.active + ' 진행</em>' : '') + '</h2>' +
+      '<span class="sub">' + (BK.state === 'server'
+        ? ('대기 ' + (st.queued || 0) + ' · 실행 ' + (st.running || 0) + ' · 완료 ' + (st.done || 0) + ((st.failed || 0) ? ' · 실패 ' + st.failed : ''))
+        : '서버를 켜면 이곳이 실시간 큐가 됩니다') + '</span></div>';
+
+    if (BK.state !== 'server') {
+      return head + '<p class="sq-static">' + icon('cloud') +
+        '<span>server.py 를 켜면 방금 보낸 지시가 <b>대기 → 실행 → 완료</b>로 바뀌는 모습과 취소 · 재실행 버튼이 여기에 나옵니다.</span></p>';
+    }
+    if (!items.length) {
+      return head + '<div class="sq-empty">' + icon('list') + '<b>큐가 비어 있어요</b>' +
+        '<small>팀에 지시하거나 위의 빠른 지시를 누르면 워커가 순서대로 집어 갑니다.</small></div>';
+    }
+    var more = '';
+    if (opts.more && bkQueueItems().length > limit) {
+      more = '<button class="sq-more" data-act="go" data-tab="team">전체 ' + bkQueueItems().length + '건 보기' + icon('arrow') + '</button>';
+    }
+    return head + '<div class="sq-list">' + items.map(bkQueueRow).join('') + '</div>' + more;
+  }
+
+  function bkQueueCard(limit, more, id) {
+    return '<section class="card sq-card" id="' + esc(id || 'server-queue') + '">' +
+      bkQueueInner({ limit: limit || 8, more: !!more }) + '</section>';
+  }
+
+  function bkLogQueueInner() {
+    if (BK.state !== 'server') return '';
+    var items = bkQueueItems().slice(0, 4);
+    if (!items.length) return '';
+    var st = bkQueueStats();
+    return '<p class="lq-title">' + icon('bolt') + '<b>작업 큐</b><span>' +
+      (st.active || 0) + ' 진행 · ' + (st.total || 0) + '건</span></p>' +
+      '<div class="lq-list">' + items.map(bkQueueRow).join('') + '</div>';
+  }
+
+  function bkRenderQueue() {
+    var team = el('server-queue');
+    if (team) team.innerHTML = bkQueueInner({ limit: 8 });
+    var out = el('out-queue');
+    if (out) out.innerHTML = bkQueueInner({ limit: 3, more: true });
+    var lg = el('log-queue');
+    if (lg) lg.innerHTML = bkLogQueueInner();
+  }
+
+  function bkLoadQueue() {
+    if (BK.state !== 'server' || BK.pollBusy) return Promise.resolve();
+    BK.pollBusy = true;
+    return bkJson('/api/queue', { timeout: 5000 }).then(function (doc) {
+      BK.pollBusy = false;
+      if (!doc || !doc.ok) return;
+      BK.queue = { items: doc.items || [], stats: doc.stats || {}, at: doc.at || '', worker: doc.worker || null };
+      if (doc.scheduler) BK.sched = doc.scheduler;
+      bkRenderQueue();
+      bkRenderSched();
+    }).catch(function () { BK.pollBusy = false; });
+  }
+
+  function bkPollStart() {
+    if (BK.pollTimer) return;
+    BK.pollTimer = window.setInterval(function () {
+      if (BK.state !== 'server' || document.hidden) return;
+      bkLoadQueue();
+    }, 2500);
+  }
+
+  /* ── 자동 루프 바 ── */
+  function bkSchedDoc() { return (BK.sched && BK.sched.scheduler) || null; }
+  function bkSchedStage() { return (BK.sched && BK.sched.stage) || {}; }
+
+  function bkTeamChips(teams, thr) {
+    return (teams || []).map(function (t) {
+      return '<span class="sb-team' + ((t.pct || 0) >= thr ? ' hot' : '') + '" title="' + esc(t.who + ' ' + (t.pct || 0) + '% · 오늘 작업 ' + (t.calls || 0) + '건') + '">' +
+        '<em>' + esc(t.who) + '</em><b>' + (t.pct || 0) + '%</b></span>';
+    }).join('');
+  }
+
+  function bkDoctorBadge() {
+    if (BK.state !== 'server') return '';
+    if (!BK.doctor) return '';
+    var s = BK.doctor.summary || {};
+    if (s.fail) return ' · 실패 ' + s.fail;
+    if (s.warn) return ' · 확인 ' + s.warn;
+    return ' · 정상';
+  }
+
+  function bkRenderSched() {
+    var host = el('sched-bar');
+    if (!host) return;
+    host.setAttribute('data-state', BK.state);
+
+    if (BK.state !== 'server') {
+      host.innerHTML = '<div class="sb-lead">' + icon('loop') +
+        '<div class="sb-text"><b>24시 자동 루프</b><small>' +
+          (BK.state === 'checking' ? '백엔드 연결을 확인하는 중입니다' : 'server.py 를 켜면 30분마다 동기화 · 단계 점검 · PC 진단이 켜집니다') +
+        '</small></div></div>' +
+        '<div class="sb-acts"><button class="btn btn-sm btn-ghost" data-act="doctor-run">' + icon('shield') + 'PC 진단</button></div>';
+      bkRenderSchedCard();
+      return;
+    }
+
+    var s = bkSchedDoc() || {};
+    var stage = bkSchedStage();
+    var teams = (BK.sched && BK.sched.teams) || [];
+    var thr = (BK.sched && BK.sched.threshold) || 70;
+    var top = teams.slice().sort(function (a, b) { return (b.pct || 0) - (a.pct || 0); })[0] || { who: '—', pct: 0 };
+    var nextTxt = s.nextAt ? String(s.nextAt).slice(11, 16) : '—';
+    var stageTxt = stage && stage.n ? (stage.n + '단계 ' + (stage.title || '')) : '단계 확인 중';
+    var iv = s.sync_interval_min || 30;
+
+    host.innerHTML =
+      '<div class="sb-lead">' +
+        '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="24시 자동 루프" data-act="sched-toggle"></button>' +
+        '<div class="sb-text"><b>24시 자동 루프 <em class="sb-state ' + (s.enabled ? 'on' : 'off') + '">' + (s.enabled ? 'ON' : 'OFF') + '</em></b>' +
+          '<small>' + (s.enabled
+            ? ('다음 ' + nextTxt + ' · ' + iv + '분마다 동기화')
+            : ('자동 사이클 멈춤 · 지금 1회는 됩니다')) +
+            ' · ' + esc(stageTxt) + (stage && stage.nextAt ? ' (다음 ' + esc(stage.nextAt) + ')' : '') +
+          '</small></div>' +
+      '</div>' +
+      '<div class="sb-usage">' +
+        '<div class="sb-usage-top"><span>AI 팀 사용률</span><b>최고 ' + esc(top.who) + ' ' + (top.pct || 0) + '%</b></div>' +
+        '<div class="meter sb-meter"><i class="' + ((top.pct || 0) >= thr ? 'hot' : '') + '" style="width:' + Math.max(2, top.pct || 0) + '%"></i>' +
+          '<em class="sb-mark" style="left:' + thr + '%" title="교대 기준 ' + thr + '%"></em></div>' +
+        '<div class="sb-teams">' + bkTeamChips(teams, thr) + '</div>' +
+      '</div>' +
+      '<div class="sb-acts">' +
+        '<label class="sb-int"><span class="sr-only">동기화 주기</span>' +
+          '<select class="sb-select" data-act="sched-interval" aria-label="동기화 주기">' +
+            [15, 30, 60, 120].map(function (m) { return '<option value="' + m + '"' + (iv === m ? ' selected' : '') + '>' + m + '분</option>'; }).join('') +
+          '</select></label>' +
+        '<button class="btn btn-sm btn-ghost" data-act="sched-run">' + icon('play') + '지금 1회</button>' +
+        '<button class="btn btn-sm btn-ghost" data-act="doctor-run">' + icon('shield') + 'PC 진단<em class="sb-doc">' + bkDoctorBadge() + '</em></button>' +
+      '</div>';
+    bkRenderSchedCard();
+  }
+
+  function bkRenderSchedCard() {
+    var host = el('sched-card-body');
+    if (!host) return;
+    if (BK.state !== 'server') {
+      host.innerHTML = '<p class="sq-static">' + icon('cloud') + '<span>server.py 를 켜면 이 카드에서 켜고 끄고, 주기와 다음 실행 · 팀 사용률을 함께 봅니다.</span></p>';
+      return;
+    }
+    var s = bkSchedDoc() || {};
+    var stage = bkSchedStage() || {};
+    var teams = (BK.sched && BK.sched.teams) || [];
+    var thr = (BK.sched && BK.sched.threshold) || 70;
+    var rows = teams.map(function (t) {
+      var over = (t.pct || 0) >= thr;
+      return '<div class="sc-team' + (over ? ' hot' : '') + '">' +
+        '<span class="sc-who">' + esc(t.who) + '</span>' +
+        '<span class="meter sc-meter"><i class="' + (over ? 'hot' : '') + '" style="width:' + Math.max(2, t.pct || 0) + '%"></i></span>' +
+        '<b>' + (t.pct || 0) + '%</b><em>' + (t.calls || 0) + '건</em></div>';
+    }).join('');
+    host.innerHTML =
+      '<div class="rule-row">' +
+        '<span class="rule-ico">' + icon('loop') + '</span>' +
+        '<span class="set-body"><strong>24시 자동 루프</strong><small>' +
+          (s.enabled ? ('켜짐 · 다음 ' + esc(String(s.nextAt || '').slice(11, 16) || '—') + ' · ' + (s.sync_interval_min || 30) + '분 주기') : '꺼짐 · 지금 1회는 수동으로 돌릴 수 있습니다') +
+        '</small></span>' +
+        '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="24시 자동 루프" data-act="sched-toggle"></button>' +
+      '</div>' +
+      '<div class="sc-grid">' +
+        '<label class="sc-field"><span>동기화 주기</span><select class="sb-select" data-act="sched-interval" aria-label="동기화 주기">' +
+          [15, 30, 60, 120].map(function (m) { return '<option value="' + m + '"' + ((s.sync_interval_min || 30) === m ? ' selected' : '') + '>' + m + '분</option>'; }).join('') +
+        '</select></label>' +
+        '<div class="sc-field"><span>지금 단계</span><b>' + esc((stage.n ? stage.n + '단계 ' : '—') + (stage.title || '')) + '</b></div>' +
+        '<div class="sc-field"><span>다음 실행</span><b>' + esc(String(s.nextAt || '').slice(11, 16) || '—') + '</b></div>' +
+        '<div class="sc-field"><span>사이클</span><b>' + (s.cycles || 0) + '회' + (s.lastCycleAt ? ' · 최근 ' + esc(String(s.lastCycleAt).slice(11, 16)) : '') + '</b></div>' +
+      '</div>' +
+      '<p class="set-group-title" style="margin-top:12px">AI 팀 사용률 · 교대 기준 ' + thr + '%</p>' +
+      '<div class="sc-teams">' + (rows || '<p class="phrase-empty">팀 정보를 불러오지 못했습니다.</p>') + '</div>' +
+      '<div class="rule-row">' +
+        '<span class="rule-ico">' + icon('clock') + '</span>' +
+        '<span class="set-body"><strong>사이클마다 단계 점검</strong><small>지금 몇 단계인지 · 다음 단계 시각을 실행 로그에 남깁니다</small></span>' +
+        '<button class="switch" role="switch" aria-checked="' + (s.auto_stage_check ? 'true' : 'false') + '" aria-label="사이클마다 단계 점검" data-act="sched-stage"></button>' +
+      '</div>' +
+      '<div class="sc-acts">' +
+        '<button class="btn btn-sm" data-act="sched-run">' + icon('play') + '지금 1회 사이클</button>' +
+        '<span class="sc-hint">' + icon('shield') + '읽기 · 생성만 합니다. 게시 · 전송 · 결제는 승인 뒤에만.</span>' +
+      '</div>';
+  }
+
+  function bkSchedPost(patch, okMsg) {
+    if (BK.state !== 'server') {
+      toast('server.py 를 켜면 24시 자동 루프를 쓸 수 있어요', 'alert');
+      return;
+    }
+    bkJson('/api/scheduler', { method: 'POST', body: JSON.stringify(patch || {}) }).then(function (doc) {
+      if (doc && doc.ok) {
+        BK.sched = doc;
+        bkRenderSched();
+        bkRenderQueue();
+        if (okMsg) toast(okMsg);
+      } else {
+        toast((doc && doc.message) || '스케줄러를 바꾸지 못했어요', 'alert');
+      }
+    }).catch(function () { toast('스케줄러를 바꾸지 못했어요 — 서버 연결을 확인해 주세요', 'alert'); });
+  }
+
+  function bkSchedToggle() {
+    var s = bkSchedDoc() || {};
+    bkSchedPost({ enabled: !s.enabled }, !s.enabled
+      ? '24시 자동 루프를 켰어요 — 다음 사이클부터 동기화 + 단계 점검이 돕니다'
+      : '24시 자동 루프를 껐어요 · 지금 1회는 그대로 됩니다');
+  }
+
+  function bkSchedRun() {
+    if (BK.state !== 'server') {
+      toast('server.py 를 켜면 사이클을 돌릴 수 있어요', 'alert');
+      return;
+    }
+    toast('24시 루프 한 사이클을 시작했어요 — 동기화 + 단계 점검');
+    bkJson('/api/scheduler', { method: 'POST', body: JSON.stringify({ run_now: true }) }).then(function (doc) {
+      if (doc && doc.ok) {
+        BK.sched = doc;
+        bkRenderSched();
+        window.setTimeout(bkLoadQueue, 1500);
+        window.setTimeout(bkLoadLogs, 1500);
+      } else {
+        toast((doc && doc.message) || '지금 1회를 시작하지 못했어요', 'alert');
+      }
+    }).catch(function () { toast('지금 1회를 시작하지 못했어요 — 서버 연결을 확인해 주세요', 'alert'); });
+  }
+
+  /* ── PC 진단 ── */
+  function bkLoadDoctor(force) {
+    if (BK.state !== 'server') return Promise.resolve(null);
+    if (!force && BK.doctor && (Date.now() - (BK.doctorAt || 0)) < 20000) return Promise.resolve(BK.doctor);
+    bkRenderDoctor();
+    return bkJson('/api/doctor', { timeout: 30000 }).then(function (doc) {
+      if (doc && doc.checks) {
+        BK.doctor = doc;
+        BK.doctorAt = Date.now();
+        bkRenderDoctor();
+        bkRenderSched();
+      }
+      return doc;
+    }).catch(function () { bkRenderDoctor(); return null; });
+  }
+
+  function bkDoctorRow(c) {
+    var st = c.status === 'ok' ? 'ok' : c.status === 'warn' ? 'warn' : c.status === 'skip' ? 'skip' : 'fail';
+    var mark = st === 'ok' ? icon('check') : st === 'warn' ? icon('alert') : st === 'skip' ? icon('clock') : icon('x');
+    var tag = { ok: '정상', warn: '확인', skip: '건너뜀', fail: '실패' }[st];
+    return '<div class="doc-row ' + st + '">' +
+      '<span class="doc-mark">' + mark + '</span>' +
+      '<span class="doc-body"><strong>' + esc(c.label) + '</strong><small>' + esc(c.detail || '') +
+        (c.hint ? '<em class="doc-hint">' + esc(c.hint) + '</em>' : '') + '</small></span>' +
+      '<span class="doc-tag">' + tag + '</span></div>';
+  }
+
+  function bkRenderDoctor() {
+    var host = el('doctor-body');
+    if (!host) return;
+    if (BK.state !== 'server') {
+      host.innerHTML = '<p class="sq-static">' + icon('cloud') +
+        '<span>server.py 를 켜면 이 PC 의 Python · Git · gog · gh · 날씨 · Claude/Codex CLI · 저장소 쓰기 · 포트를 한 번에 점검합니다.</span></p>';
+      return;
+    }
+    var doc = BK.doctor;
+    if (!doc) {
+      host.innerHTML = '<p class="sq-static">' + icon('clock') + '<span>점검 결과를 불러오는 중입니다…</span></p>';
+      return;
+    }
+    var s = doc.summary || {};
+    host.innerHTML =
+      '<div class="doc-sum">' +
+        '<span class="doc-chip ok">정상 <b>' + (s.ok || 0) + '</b></span>' +
+        '<span class="doc-chip warn">확인 <b>' + (s.warn || 0) + '</b></span>' +
+        '<span class="doc-chip fail">실패 <b>' + (s.fail || 0) + '</b></span>' +
+        '<span class="doc-at">' + esc(bkClock(doc.at) || '') + ' · 포트 ' + esc(String(doc.port || '')) + '</span>' +
+      '</div>' +
+      '<div class="doc-list">' + (doc.checks || []).map(bkDoctorRow).join('') + '</div>' +
+      '<p class="order-hint">빠진 도구는 <b>확인</b>으로 두고 계속 돕니다 — CLI 가 없으면 내장 로컬 점검(dry-run)으로 대신합니다.</p>';
+  }
+
+  function bkDoctorOpen() {
+    if (BK.state !== 'server') {
+      toast('server.py 를 켜면 PC 진단을 쓸 수 있어요', 'alert');
+      return;
+    }
+    if (ui.tab !== 'settings') go('settings');
+    bkLoadDoctor(true).then(function () {
+      var card = el('doctor-card');
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      var d = BK.doctor;
+      if (d && d.summary) {
+        toast('PC 진단 · 정상 ' + (d.summary.ok || 0) + ' · 확인 ' + (d.summary.warn || 0) + ' · 실패 ' + (d.summary.fail || 0));
+      }
+    });
+  }
+
+  function bkQueueAction(id, verb) {
+    if (BK.state !== 'server') {
+      toast('server.py 를 켜면 큐를 취소 · 재실행할 수 있어요', 'alert');
+      return;
+    }
+    if (!id) return;
+    bkJson('/api/actions/command/' + encodeURIComponent(id) + '/' + verb, { method: 'POST', body: '{}' }).then(function (doc) {
+      if (doc && doc.ok) {
+        if (verb === 'cancel') {
+          toast(doc.mode === 'cancel_requested'
+            ? '취소 요청을 남겼어요 — 하던 단계까지만 마치고 멈춥니다'
+            : '대기 중인 작업을 취소했어요 (실행하지 않음)');
+        } else {
+          toast('재실행 대기열에 넣었어요 — 곧 워커가 집어 갑니다');
+        }
+        if (doc.items) BK.queue = { items: doc.items, stats: doc.stats || {}, at: '', worker: BK.queue.worker };
+        bkRenderQueue();
+        bkLoadQueue();
+        bkLoadLogs();
+      } else {
+        toast((doc && doc.message) || '지금은 할 수 없어요', 'alert');
+      }
+    }).catch(function () { toast('서버에 연결하지 못했어요', 'alert'); });
+  }
+
   /* ── 실행 로그 드로어 ── */
   function bkUpdateBadges() {
     var n = bkLines().length;
@@ -3646,7 +4075,8 @@
     return s.length >= 16 ? s.slice(11, 16) : '';
   }
 
-  var BK_KIND = { sync: '동기화', command: '지시', decision: '결정', runtime: '저장', server: '서버', error: '오류', static: '정적' };
+  var BK_KIND = { sync: '동기화', command: '지시', decision: '결정', runtime: '저장', server: '서버',
+    error: '오류', static: '정적', shift: '교대', loop: '루프' };
 
   function bkRenderLog() {
     var list = el('log-list');

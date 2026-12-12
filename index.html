@@ -115,6 +115,9 @@
       </div>
     </header>
 
+    <!-- 24시 자동 루프 · PC 진단 바 (서버 연결 시 실시간, 정적 모드에선 안내) -->
+    <section class="sched-bar" id="sched-bar" data-state="checking" aria-label="24시 자동 루프 · PC 진단"></section>
+
     <main class="view" id="view" tabindex="-1"><!-- JS 렌더 --></main>
   </div>
 
@@ -143,6 +146,7 @@
     </div>
   </div>
   <div class="log-status" id="log-status"></div>
+  <div class="log-queue" id="log-queue"></div>
   <div class="log-list" id="log-list" role="log" aria-live="polite" aria-relevant="additions"></div>
   <div class="log-foot" id="log-foot"></div>
 </aside>
