@@ -4312,7 +4312,8 @@
     var chips = doc.accounts.map(function (account) {
       var isClaude = account.provider === 'claudeAgent';
       var resets = account.windows.map(function (window) {
-        var usage = isClaude && !window.expired ? ' <b>사용 ' + esc(window.usedPct + '%') + '</b>' : '';
+        var usage = isClaude && !window.expired
+          ? ' <b>사용 ' + esc(window.usedPct + '%') + '</b> · 잔여 ' + esc(accountUsageRemaining(window)) : '';
         return '<div class="sb-reset"><span>' + esc(accountUsageWindowLabel(window).replace(/ 한도$/, '')) +
           usage + '</span><span>' + (window.resetsAt ? esc(accountUsageTime(window.resetsAt)) : '시각 미제공') +
           (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
@@ -4435,6 +4436,10 @@
     return label;
   }
 
+  function accountUsageRemaining(window) {
+    return (Math.round((100 - window.usedPct) * 100) / 100) + '%';
+  }
+
   function accountUsageWindow(window, sharedWithDuet) {
     var pct = window.usedPct + '%';
     var remaining = '';
@@ -4442,7 +4447,7 @@
       pct = window.resetsAt ? '초기화 후 새 기록 없음' : '새 기록 대기';
     } else if (sharedWithDuet) {
       pct = '사용 ' + pct;
-      remaining = '남음 ' + Math.round((100 - window.usedPct) * 100) / 100 + '% · ';
+      remaining = '잔여 ' + accountUsageRemaining(window) + ' · ';
     }
     return '<li><span>' + esc(accountUsageWindowLabel(window)) + '</span><b>' + esc(pct) + '</b><small>' +
       esc(remaining) + (window.resetsAt ? '초기화 ' + esc(accountUsageTime(window.resetsAt)) : '초기화 시각 미제공') +
