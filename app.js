@@ -1645,7 +1645,8 @@
 
     return '' +
       '<div class="pv-guard-head">' + icon('shield') + '<b>가드 점검</b>' +
-        '<span class="pv-guard-count ' + (bad ? 'bad' : 'ok') + '">' + (bad ? bad + '건 확인' : g.length + '/' + g.length + ' 통과') + '</span>' +
+        '<span class="pv-guard-count ' + (bad ? 'bad' : (over.length ? 'warn' : 'ok')) + '">' +
+          (bad ? bad + '건 확인' : (over.length ? '규격 ' + over.length + '건' : g.length + '/' + g.length + ' 통과')) + '</span>' +
       '</div>' +
       '<ul class="pv-rules">' + g.map(function (x) {
         return '<li class="' + (x.ok ? 'ok' : 'bad') + '"><i></i><div><b>' + esc(x.label) + '</b><small>' + esc(x.detail) + '</small></div></li>';

@@ -1301,6 +1301,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .pv-guard-count{margin-left:auto;font-size:10px;font-weight:800;border-radius:6px;padding:2px 6px}
 .pv-guard-count.ok{background:var(--green-soft);color:var(--green)}
 .pv-guard-count.bad{background:var(--red-soft);color:var(--red)}
+.pv-guard-count.warn{background:var(--amber-soft);color:var(--amber)}
 .pv-rules{display:flex;flex-direction:column;gap:1px;margin-top:8px}
 .pv-rules li{display:flex;align-items:flex-start;gap:7px;padding:6px 0;border-top:1px solid #eef1f6}
 .pv-rules li:first-child{border-top:0}
