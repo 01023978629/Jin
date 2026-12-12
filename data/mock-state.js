@@ -1,21 +1,60 @@
 /* ==========================================================================
-   만물인테리어 24시 AI 운영 허브 — UI-First v3
+   만물인테리어 24시 AI 운영 허브 — UI-First v4
    data/mock-state.js — 화면에 뿌릴 데모 데이터(목 상태)
 
    · 이 파일 하나가 "서버가 돌려줄 상태" 한 덩어리입니다.
    · 실제 API를 붙일 때는 GET /api/state 가 이 모양 그대로 JSON을 돌려주게 만들고
      app.js 의 loadState() 만 fetch 로 바꾸면 화면 코드는 그대로 씁니다.
-   · 기준일은 2026-12-12(토). 루프 데이터는 어제(12/11)·오늘(12/12)·내일(12/13) 세 날입니다.
+   · 기준일은 2026-12-12(토). 루프 데이터는 주간(12/07 월 ~ 12/13 일) 일곱 날입니다.
    ========================================================================== */
 
 window.MOCK_STATE = {
   demoDate: '2026-12-12',
+  weekStart: '2026-12-07',
 
   profile: {
     name: '전우철',
     business: '만물인테리어',
     contact: '010-2397-8629',
     area: '대전'
+  },
+
+  /* ── 오늘 현장 (2·3단계에 녹아드는 부분) ─────────────────────────────── */
+  today: {
+    weather: { place: '대전', sky: '부분적으로 맑음', now: 8, min: 2, max: 10, pm: '보통', rain: '0%', wind: '북서 2m/s' },
+    sites: [
+      { time: '09:30', name: '법동 욕실 방수 2차', dong: '대덕구 법동', who: '코덱스2', status: '진행 중', caseId: 'c-beopdong' },
+      { time: '14:00', name: '신흥동 견적 방문', dong: '동구 신흥동', who: '클로드', status: '대기', caseId: '' }
+    ],
+    /* 체크리스트 상태 — id 별로 true/false (localStorage 에 저장) */
+    checks: {
+      'st2-mat-1': true,
+      'st2-mat-2': true,
+      'st2-mat-3': false,
+      'st2-mat-4': false,
+      'st3-photo-1': false,
+      'st3-photo-2': false,
+      'st3-photo-3': false,
+      'st3-photo-4': false,
+      'st3-photo-5': false
+    }
+  },
+
+  /* ── 2·3단계 체크리스트 정의 ─────────────────────────────────────────── */
+  checklist: {
+    2: [
+      { id: 'st2-mat-1', label: '우레탄 2액형 2세트', tag: '자재' },
+      { id: 'st2-mat-2', label: '프라이머 · 보강포', tag: '자재' },
+      { id: 'st2-mat-3', label: '배수 트랩 · 실링재', tag: '자재' },
+      { id: 'st2-mat-4', label: '견적 도면 · 레이저 줄자', tag: '공구' }
+    ],
+    3: [
+      { id: 'st3-photo-1', label: '전 컷 3장 · 후 컷 3장 촬영', tag: '사진' },
+      { id: 'st3-photo-2', label: 'EXIF/GPS 제거 사본 확인', tag: '사진' },
+      { id: 'st3-photo-3', label: '7채널 초안 가드 통과 확인', tag: '게시' },
+      { id: 'st3-photo-4', label: '쇼츠 9:16 1편 마감', tag: '영상' },
+      { id: 'st3-photo-5', label: '게시기록 원장 줄 추가', tag: '원장' }
+    ]
   },
 
   /* ── AI 팀 체계 ──────────────────────────────────────────────────────── */
@@ -27,9 +66,12 @@ window.MOCK_STATE = {
       short: '총괄',
       who: '클로드',
       area: '배분 · 검수 · 승인 요청',
-      desc: '대표님 지시를 두 팀에 나누고, 올라온 결과를 검수해 승인함에 올립니다.',
+      desc: '대표님 지시를 두 팀에 나누고, 올라온 결과를 검수해 승인함에 올립니다. 한도에 닿은 팀의 일을 넘겨받습니다.',
       state: 'working',
       usage: 62,
+      history: [54, 58, 61, 66, 63, 59, 62],
+      since: '2026-12-10 21:00',
+      shift: '한도 70%에서 코덱스1·2 사이를 오가며 남은 일을 인계받습니다',
       note: '오늘 3단계 게시 초안 검수 중'
     },
     {
@@ -38,9 +80,12 @@ window.MOCK_STATE = {
       short: '홍보팀',
       who: '코덱스1',
       area: '사진 → 7채널 초안 · 쇼츠 · 블로그',
-      desc: '드라이브에 올라온 현장 사진을 7개 채널 초안과 9:16 쇼츠로 만듭니다.',
+      desc: '드라이브에 올라온 현장 사진을 7개 채널 초안과 9:16 쇼츠로 만듭니다. 가드(동·호수·금지 문구·연락처)를 통과한 것만 올립니다.',
       state: 'limit',
       usage: 70,
+      history: [41, 52, 58, 64, 69, 70, 70],
+      since: '2026-12-11 09:00',
+      shift: '70%에서 총괄(클로드)로 교대 · 매일 00:00 리셋',
       note: '일일 한도 · 03:10 재개'
     },
     {
@@ -49,20 +94,37 @@ window.MOCK_STATE = {
       short: '현장·정산팀',
       who: '코덱스2',
       area: '현장 일정 · 정산 · PR/CI · 대시보드',
-      desc: '현장 일정과 내역서 대사, 미수금, 깃허브 PR·CI를 맡습니다.',
+      desc: '현장 일정과 내역서 대사, 미수금, 깃허브 PR·CI를 맡습니다. 정산표와 수금 내역을 대조해 잔금을 계산합니다.',
       state: 'working',
       usage: 58,
+      history: [47, 50, 55, 52, 61, 57, 58],
+      since: '2026-12-10 21:00',
+      shift: '70%에서 총괄(클로드)로 교대 · 매일 00:00 리셋',
       note: 'manmool PR #266 CI 재확인 중'
+    },
+    {
+      id: 'publish',
+      name: '채널 실행팀',
+      short: '채널실행',
+      who: '피클',
+      area: '게시 실행 · 예약 · 원장 기록',
+      desc: '대표 승인이 끝난 결과를 7개 채널에 올리고, 예약 시간과 게시기록 원장을 남깁니다. 삭제·재게시는 대표님 확인을 받습니다.',
+      state: 'working',
+      usage: 44,
+      history: [28, 33, 31, 39, 42, 40, 44],
+      since: '2026-12-11 22:00',
+      shift: '게시는 승인 뒤에만 · 하루 채널 한도(당근 5 · 유튜브 6)를 지킵니다',
+      note: '대종로 7채널 예약 대기'
     }
   ],
 
   /* ── 일별 루프 5단계 정의 ────────────────────────────────────────────── */
   loopSteps: [
     { n: 1, title: '밤사이 수집·정리', short: '밤사이 정리', desc: '드라이브 · 깃허브 · 일정 스캔', owner: 'lead', icon: 'moon' },
-    { n: 2, title: '아침 브리핑·출동 준비', short: '아침 브리핑', desc: '날씨 · 오늘 현장 · 체크리스트', owner: 'lead', icon: 'sun' },
+    { n: 2, title: '아침 브리핑·출동 준비', short: '아침 브리핑', desc: '날씨 · 오늘 현장 · 출동 순서', owner: 'lead', icon: 'sun' },
     { n: 3, title: '낮 현장·사진·홍보', short: '낮 현장·홍보', desc: '현장 사진 → 7채널 초안 · 쇼츠', owner: 'promo', icon: 'camera' },
     { n: 4, title: '저녁 정산·미수금·A/S', short: '저녁 정산', desc: '내역서 대사 · 안내문 · 보증', owner: 'field', icon: 'won' },
-    { n: 5, title: '마감 점검·다음 날 루프 준비', short: '마감 점검', desc: 'PR · 로그 · 내일 예약', owner: 'lead', icon: 'flag' }
+    { n: 5, title: '마감 점검·다음 날 루프 준비', short: '마감 점검', desc: 'PR · 원장 · 내일 예약', owner: 'lead', icon: 'flag' }
   ],
 
   /* ── 날짜별 루프 ──────────────────────────────────────────────────────
@@ -70,6 +132,109 @@ window.MOCK_STATE = {
      (단계 상태는 태스크와 승인 대기함에서 자동으로 계산합니다)
      ------------------------------------------------------------------ */
   loops: {
+    '2026-12-07': {
+      note: '월요일 · 주간 루프 시작',
+      steps: [
+        { tasks: [
+          { t: '드라이브 주말 사진 3묶음 정리 · EXIF 제거', team: 'promo', status: '완료' },
+          { t: '깃허브 3곳 열린 PR 확인', team: 'field', status: '완료' },
+          { t: '주간 일정 6건 캘린더 스캔', team: 'lead', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '06:10 날씨·현장 2곳 브리핑', team: 'lead', status: '완료' },
+          { t: '우레탄 · 실링재 주문', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '유성구 마당 방수 사진 → 초안', team: 'promo', status: '완료' },
+          { t: '쇼츠 1편 편집', team: 'promo', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '내역서 3건 수금 대사', team: 'field', status: '완료' },
+          { t: '미수금 1건 안내문 초안', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '게시기록 원장 마감', team: 'lead', status: '완료' },
+          { t: '12/08 루프 예약', team: 'lead', status: '완료' }
+        ] }
+      ]
+    },
+
+    '2026-12-08': {
+      note: '화요일 · 현장 2곳 · 정산 마감',
+      steps: [
+        { tasks: [
+          { t: '드라이브 새 사진 1묶음 정리', team: 'promo', status: '완료' },
+          { t: '깃허브 PR·CI 스캔', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '06:10 날씨·현장 브리핑', team: 'lead', status: '완료' },
+          { t: '방수 자재 입고 확인', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '전민동 우수관 현장 사진 → 초안', team: 'promo', status: '완료' },
+          { t: '9:16 쇼츠 2편 편집', team: 'promo', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '내역서 2건 대사', team: 'field', status: '완료' },
+          { t: 'A/S 1건 방문 조율', team: 'lead', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '게시기록 원장 마감', team: 'lead', status: '완료' },
+          { t: '12/09 예약 정리', team: 'lead', status: '완료' }
+        ] }
+      ]
+    },
+
+    '2026-12-09': {
+      note: '수요일 · 사례 3편 게시',
+      steps: [
+        { tasks: [
+          { t: '드라이브 새 사진 2묶음 정리', team: 'promo', status: '완료' },
+          { t: '깃허브 PR·CI 스캔', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '06:10 날씨·현장 브리핑', team: 'lead', status: '완료' },
+          { t: '도배 자재 확인', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '문화동 도배 사진 → 초안', team: 'promo', status: '완료' },
+          { t: '쇼츠 1편 편집', team: 'promo', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '내역서 2건 대사', team: 'field', status: '완료' },
+          { t: '미수금 안내문 1건', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '게시기록 원장 마감', team: 'lead', status: '완료' },
+          { t: '12/10 예약 정리', team: 'lead', status: '완료' }
+        ] }
+      ]
+    },
+
+    '2026-12-10': {
+      note: '목요일 · 내동 사례 4채널 게시',
+      steps: [
+        { tasks: [
+          { t: '드라이브 새 사진 2묶음 정리', team: 'promo', status: '완료' },
+          { t: '깃허브 PR·CI 스캔', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '06:10 날씨·현장 브리핑', team: 'lead', status: '완료' },
+          { t: '내동 현장 자재 체크', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '내동 창가 바닥 사진 → 4채널 초안', team: 'promo', status: '완료' },
+          { t: '쇼츠 9:16 2편 편집', team: 'promo', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '내역서 2건 수금 대사', team: 'field', status: '완료' }
+        ] },
+        { tasks: [
+          { t: '게시기록 원장 마감', team: 'lead', status: '진행 중' }
+        ] }
+      ]
+    },
+
     '2026-12-11': {
       note: '금요일 마감 · 오류 1건이 남아 있습니다',
       steps: [
@@ -104,31 +269,65 @@ window.MOCK_STATE = {
       note: '토요일 · 1단계가 돌고 있고, 승인 3건이 대기 중입니다',
       steps: [
         { tasks: [
-          { t: '드라이브 새 사진 2묶음 감지 · EXIF/GPS 제거', team: 'promo', status: '완료' },
-          { t: '어젯밤 게시 4건 게시기록 원장 반영', team: 'promo', status: '완료' },
-          { t: '깃허브 PR·CI 스캔 (manmool #266 · hyeonjang #254)', team: 'field', status: '진행 중' },
-          { t: 'hyeonjang PR #254 CI 재확인', team: 'field', status: '완료' },
-          { t: '오늘 일정 2건 캘린더 스캔', team: 'lead', status: '완료' }
+          { t: '드라이브 새 사진 2묶음 감지 · EXIF/GPS 제거', team: 'promo', status: '완료',
+            input: '드라이브 만물_바탕화면백업/현장사진 · 05:58 업로드 2묶음(10장)',
+            output: 'EXIF/GPS 제거 사본 10장 · 사례 묶음 2건' },
+          { t: '어젯밤 게시 4건 게시기록 원장 반영', team: 'publish', status: '완료',
+            input: '홍보_게시기록.md · 12/11 저녁 게시 4건',
+            output: '원장 4줄 추가 · 채널별 링크 기록' },
+          { t: '깃허브 PR·CI 스캔 (manmool #266 · hyeonjang #254)', team: 'field', status: '진행 중',
+            input: 'github 01023978629/manmool #266 · hyeonjang #254',
+            output: 'CI 초록불 2건 · 머지 대기 1건', approval: 'ap1' },
+          { t: 'hyeonjang PR #254 CI 재확인', team: 'field', status: '완료',
+            input: 'hyeonjang #254 · Watchdog 안전장치 3곳',
+            output: 'CI 통과 · 머지 승인만 남음' },
+          { t: '오늘 일정 2건 캘린더 스캔', team: 'lead', status: '완료',
+            input: '구글 캘린더 3dncjf@gmail.com · 12/12',
+            output: '법동 09:30 · 신흥동 14:00' }
         ] },
         { tasks: [
-          { t: '06:15 날씨·오늘 현장 2곳 브리핑', team: 'lead', status: '대기' },
-          { t: '방수 자재·공구 체크리스트', team: 'field', status: '대기' },
-          { t: '담수 테스트 24시간 종료 확인', team: 'field', status: '대기' }
+          { t: '06:15 날씨·오늘 현장 2곳 브리핑', team: 'lead', status: '대기',
+            input: '기상청·에어코리아 대전 · 캘린더 현장 2건',
+            output: '아침 브리핑 1장 · 출동 순서' },
+          { t: '방수 자재·공구 체크리스트', team: 'field', status: '대기',
+            input: '자재 재고표 · 법동 현장 견적',
+            output: '부족 자재 0건 · 출동 준비 완료' },
+          { t: '담수 테스트 24시간 종료 확인', team: 'field', status: '대기',
+            input: '법동 욕실 담수 12/11 16:20 시작',
+            output: '아래층 누수 없음 판정' }
         ] },
         { tasks: [
-          { t: '법동 욕실 방수 2차 · 신흥동 견적 방문', team: 'field', status: '대기' },
-          { t: '현장 사진 → 7채널 초안', team: 'promo', status: '대기' },
-          { t: '쇼츠 9:16 1편 편집', team: 'promo', status: '대기' }
+          { t: '법동 욕실 방수 2차 · 신흥동 견적 방문', team: 'field', status: '대기', caseId: 'c-beopdong',
+            input: '현장 2곳 · 오전 법동 / 오후 신흥동',
+            output: '공정 사진 6장 · 견적서 초안' },
+          { t: '현장 사진 → 7채널 초안', team: 'promo', status: '대기', caseId: 'c-beopdong',
+            input: '법동 사진 4장 (전 2 · 후 2)',
+            output: '7채널 초안 7개 · 가드 통과' },
+          { t: '쇼츠 9:16 1편 편집', team: 'promo', status: '대기', caseId: 'c-beopdong',
+            input: '법동 사진 4장 · 인준 중저음',
+            output: '28초 MP4 · 설명 소리' }
         ] },
         { tasks: [
-          { t: '미수금 2건 고객 안내문 발송', team: 'field', status: '대기' },
-          { t: '내역서 2건 수금 대사', team: 'field', status: '대기' },
-          { t: 'A/S 2건 방문 조율', team: 'lead', status: '대기' }
+          { t: '미수금 2건 고객 안내문 발송', team: 'field', status: '대기',
+            input: '정산표 2건 · 대종로 120만 / 내동 85만',
+            output: '카톡 안내문 2건', approval: 'ap3' },
+          { t: '내역서 2건 수금 대사', team: 'field', status: '대기',
+            input: '내역서 2건 · 통장 입금 내역',
+            output: '대사 결과 · 잔금 확정' },
+          { t: 'A/S 2건 방문 조율', team: 'lead', status: '대기',
+            input: '전민동 우수관 · 문화동 도배 보증 내',
+            output: '12/13 09:00 · 12/14 14:00 방문' }
         ] },
         { tasks: [
-          { t: 'manmool PR #266 머지', team: 'field', status: '대기' },
-          { t: '게시기록 원장 마감', team: 'promo', status: '대기' },
-          { t: '12/13 예약·다음 루프 준비', team: 'lead', status: '대기' }
+          { t: 'manmool PR #266 머지', team: 'field', status: '대기',
+            input: 'manmool #266 · 사례 3편 · CI 3/3 통과',
+            output: '만물웹 배포 · 사례 3편 공개', approval: 'ap1' },
+          { t: '게시기록 원장 마감', team: 'publish', status: '대기',
+            input: '12/12 게시·예약 내역',
+            output: '원장 마감 · 누락 0줄' },
+          { t: '12/13 예약·다음 루프 준비', team: 'lead', status: '대기',
+            input: '12/13 A/S 2건 · 유튜브 예약 10:30',
+            output: '내일 루프 초안' }
         ] }
       ]
     },
@@ -165,11 +364,14 @@ window.MOCK_STATE = {
     { id: 'q3', title: '게시기록 원장 12/11 누락 30줄 대조', team: 'promo', who: '코덱스1', kind: '원장', status: '오류', waited: '1시간', error: '원장 파일이 잠겨 있었습니다 — 다시 읽어야 합니다' },
     { id: 'q4', title: '미수금 안내문 2건 발송 준비', team: 'field', who: '코덱스2', kind: '발송', status: '대기', waited: '25분' },
     { id: 'q5', title: '12/12 아침 브리핑 초안', team: 'lead', who: '클로드', kind: '브리핑', status: '완료', waited: '—' },
-    { id: 'q6', title: '법동 욕실 방수 2차 공정 사진 분류', team: 'field', who: '코덱스2', kind: '사진', status: '완료', waited: '—' }
+    { id: 'q6', title: '법동 욕실 방수 2차 공정 사진 분류', team: 'field', who: '코덱스2', kind: '사진', status: '완료', waited: '—' },
+    { id: 'q7', title: '대종로 7채널 예약 등록 (유튜브 10:30)', team: 'publish', who: '피클', kind: '예약', status: '대기', waited: '48분' },
+    { id: 'q8', title: '게시기록 원장 줄 추가', team: 'publish', who: '피클', kind: '원장', status: '대기', waited: '20분' }
   ],
 
   /* ── 교대 로그 ───────────────────────────────────────────────────────── */
   shifts: [
+    { at: '09:05', text: '코덱스1 → 피클: 대종로 초안 7개 인계 (승인 뒤 예약 등록)' },
     { at: '22:40', text: '코덱스1 일일 한도 70% 도달 → 남은 홍보 작업을 총괄(클로드)로 인계' },
     { at: '01:20', text: '코덱스2 → 총괄: manmool PR #266 CI 초록불 보고' },
     { at: '02:00', text: '총괄(클로드) → 홍보팀: 대종로 사례 7채널 초안 검수 요청' },
@@ -189,10 +391,21 @@ window.MOCK_STATE = {
   outputs: [
     { id: 'o-daejongro', type: 'promo', team: 'promo', caseId: 'c-daejongro', title: '대종로 식당 환기구 교체 · 7채널 초안', sub: '당근 · 카카오맵 · 메타 · 스레드 · 인스타 · 유튜브 · 만물웹', status: 'pending', approvalId: 'ap2', at: '12/11 23:40', step: 3 },
     { id: 'o-notice', type: 'notice', team: 'field', title: '미수금 고객 안내문 2건', sub: '대종로 잔금 1,200,000원 · 내동 850,000원', status: 'pending', approvalId: 'ap3', at: '12/12 00:31', step: 4, sites: ['s-daejongro', 's-naedong'] },
-    { id: 'o-pr266', type: 'pr', team: 'field', title: 'manmool PR #266 머지', sub: '대종로 사례 3편 · CI 초록불 · 만물웹 반영', status: 'pending', approvalId: 'ap1', at: '12/12 02:00', step: 5, url: 'https://github.com/01023978629/manmool/pull/266' },
+    { id: 'o-pr266', type: 'pr', team: 'field', title: 'manmool PR #266 머지', sub: '대종로 사례 3편 · CI 초록불 · 만물웹 반영', status: 'pending', approvalId: 'ap1', at: '12/12 02:00', step: 5, url: 'https://github.com/01023978629/manmool/pull/266',
+      pr: {
+        files: 4, add: 212, del: 38,
+        scope: '만물웹 사례 3편 · 사이트맵 · 이미지 12장',
+        checks: [
+          { name: '테스트 30/30', ok: true },
+          { name: '가로 넘침 320px 검사', ok: true },
+          { name: '링크 · 이미지 경로 검사', ok: true }
+        ],
+        base: 'main', head: 'case/daero-3'
+      } },
     { id: 'o-naedong', type: 'promo', team: 'promo', caseId: 'c-naedong', title: '내동 창가 바닥 보수 · 7채널 게시', sub: '당근 · 카카오맵 · 메타 · 스레드 · 인스타 · 유튜브 · 만물웹', status: 'done', at: '12/11 22:10', step: 3 },
     { id: 'o-beopdong', type: 'promo', team: 'promo', caseId: 'c-beopdong', title: '법동 욕실 방수 2차 · 7채널 초안', sub: '현장 사진 4장 정리됨 · 초안 작성 중', status: 'working', at: '12/12 02:31', step: 3 },
-    { id: 'o-shorts', type: 'video', team: 'promo', title: '유튜브 예약 쇼츠 10편', sub: '12/12~12/14 10:30 · 게시기록 원장 등록 완료', status: 'done', at: '12/12 01:20', step: 3 }
+    { id: 'o-shorts', type: 'video', team: 'publish', title: '유튜브 예약 쇼츠 10편', sub: '12/12~12/14 10:30 · 게시기록 원장 등록 완료', status: 'done', at: '12/12 01:20', step: 3,
+      slots: ['12/12 10:30', '12/13 10:30', '12/14 10:30'], reserved: 10 }
   ],
 
   /* ── 현장 사진 묶음 (7채널 초안) ─────────────────────────────────────── */
@@ -424,14 +637,15 @@ window.MOCK_STATE = {
     }
   ],
 
+  /* ── 채널 규격 ──────────────────────────────────────────────────────── */
   channels: [
-    { id: 'danggeun', name: '당근', full: '당근비즈니스', limit: 5, used: 1, account: '만물인테리어', state: 'on', note: '제목 30자 · 사진 5장' },
-    { id: 'kakaomap', name: '카카오맵', full: '카카오맵 비즈니스', limit: 3, used: 1, account: '만물 앱', state: 'on', note: '블로그형 + 지도 동시 발행' },
-    { id: 'meta', name: '메타', full: '메타 페이지', limit: 2, used: 1, account: '만물인테리어', state: 'on', note: '전체 공개 · 부스트 OFF' },
-    { id: 'threads', name: '스레드', full: '스레드', limit: 3, used: 2, account: '@harin_8264', state: 'on', note: '15분 지나면 수정 불가' },
-    { id: 'instagram', name: '인스타', full: '인스타그램', limit: 0, used: 2, account: 'harin_8264', state: 'check', note: '사업 계정 전환 확인 필요' },
-    { id: 'youtube', name: '유튜브', full: '유튜브 쇼츠', limit: 6, used: 6, account: '@이월탕탕', state: 'limit', note: '일일 한도 · 예약 10편' },
-    { id: 'manmool', name: '만물웹', full: '만물웹 사례', limit: 3, used: 1, account: 'manmool', state: 'on', note: 'PR로 올라감' }
+    { id: 'danggeun', name: '당근', full: '당근비즈니스', limit: 5, used: 1, account: '만물인테리어', state: 'on', note: '제목 30자 · 사진 5장', titleLimit: 30, bodyLimit: 1000, tag: '작업 사례' },
+    { id: 'kakaomap', name: '카카오맵', full: '카카오맵 비즈니스', limit: 3, used: 1, account: '만물 앱', state: 'on', note: '블로그형 + 지도 동시 발행', titleLimit: 40, bodyLimit: 3000 },
+    { id: 'meta', name: '메타', full: '메타 페이지', limit: 2, used: 1, account: '만물인테리어', state: 'on', note: '전체 공개 · 부스트 OFF', titleLimit: 120, bodyLimit: 2000 },
+    { id: 'threads', name: '스레드', full: '스레드', limit: 3, used: 2, account: '@harin_8264', state: 'on', note: '15분 지나면 수정 불가', titleLimit: 0, bodyLimit: 500 },
+    { id: 'instagram', name: '인스타', full: '인스타그램', limit: 0, used: 2, account: 'harin_8264', state: 'check', note: '사업 계정 전환 확인 필요', titleLimit: 0, bodyLimit: 2200 },
+    { id: 'youtube', name: '유튜브', full: '유튜브 쇼츠', limit: 6, used: 6, account: '@이월탕탕', state: 'limit', note: '일일 한도 · 예약 10편', titleLimit: 100, bodyLimit: 5000 },
+    { id: 'manmool', name: '만물웹', full: '만물웹 사례', limit: 3, used: 1, account: 'manmool', state: 'on', note: 'PR로 올라감', titleLimit: 80, bodyLimit: 8000 }
   ],
 
   /* ── 정산 (안내문 · 금액) ────────────────────────────────────────────── */
@@ -476,6 +690,8 @@ window.MOCK_STATE = {
     ],
     phrases: ['1인 직접 시공'],
     contact: '010-2397-8629',
-    newPhotoAuto: true
+    newPhotoAuto: true,
+    weekStrip: true,
+    notify: { start: true, approve: true }
   }
 };
