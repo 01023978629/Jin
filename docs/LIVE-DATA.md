@@ -89,6 +89,6 @@ LIVE에서 더한 것:
 ## 6. 확인
 
 ```bash
-python scripts/build_live_state.py --check          # 개인정보 검사
-python scratch/test_live.py                         # PC 1280×800 · 모바일 390×844 전수 테스트
+python scripts/build_live_state.py --check                     # 개인정보 검사
+python /workspace/scratch/test_live.py                         # PC 1280×800 · 모바일 390×844 전수 테스트 (레포 밖)
 ```

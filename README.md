@@ -135,5 +135,5 @@ docs/LIVE-DATA.md      연동 구조 · 갱신 방법 · 무엇이 실제 값인
 ### LIVE 연결 검증 (v5.1)
 - 실제 데이터(12/12 14:22 동기화) 상태로 PC · 모바일 전수 테스트 — 결과는 `downloads/jin_live_loop_pc.png` ·
   `jin_live_outputs_pc.png` · `jin_live_loop_mobile.png` 와 함께 보고서에 남겼습니다.
-- 테스트: `python scratch/test_live.py` (레포 밖, 재현용) — LIVE 배지 · 탭 4개 · 주간 스트립 · 태스크/팀원/핸드오프 시트 ·
+- 테스트: `python /workspace/scratch/test_live.py` (레포 밖, 재현용) — LIVE 배지 · 탭 4개 · 주간 스트립 · 태스크/팀원/핸드오프 시트 ·
   승인함/미리보기/가드 · ⌘K 검색 · LIVE↔DEMO 전환 · `file://` 폴백까지 확인합니다.
