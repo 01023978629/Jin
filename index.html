@@ -4,8 +4,8 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#0c1424" />
-<title>만물인테리어 24시 AI 운영 허브 — 일별 루프 × 팀 체계</title>
-<meta name="description" content="만물인테리어 일별 루프 · AI 팀 체계 · 팀 결과 승인함을 한 화면에서 보는 UI 프로토타입" />
+<title>만물인테리어 24시 AI 운영 허브 — 일별 루프 × 팀 체계 v5</title>
+<meta name="description" content="만물인테리어 일별 루프 · AI 팀 24시 교대 · 시공 전후 비교 · 팀 결과 승인함을 한 화면에서 보는 UI 프로토타입 v5" />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -54,6 +54,10 @@
   <symbol id="i-comment" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 0 1-12.6 7.4L3.5 20.5l1.2-4.2A8.5 8.5 0 1 1 20.5 12z"/></symbol>
   <symbol id="i-audio" viewBox="0 0 24 24"><path d="M9 18V6.5l10-2v11"/><circle cx="6.8" cy="18" r="2.4"/><circle cx="16.8" cy="15.5" r="2.4"/></symbol>
   <symbol id="i-grip" viewBox="0 0 24 24"><path d="M9 7h.01M15 7h.01M9 12h.01M15 12h.01M9 17h.01M15 17h.01"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9.2" y="3" width="5.6" height="10.5" rx="2.8"/><path d="M6 11.5a6 6 0 0 0 12 0M12 17.5V21M8.8 21h6.4"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M14 6.5 20 12l-6 5.5"/></symbol>
+  <symbol id="i-compare" viewBox="0 0 24 24"><rect x="3" y="5" width="8" height="14" rx="2"/><rect x="13" y="5" width="8" height="14" rx="2"/><path d="M12 3v18"/></symbol>
 </svg>
 
 <div class="app" id="app">
@@ -64,7 +68,7 @@
       <span class="brand-mark"><svg><use href="#i-loop"/></svg></span>
       <span class="brand-text">
         <strong>만물 허브</strong>
-        <small>Daily Loop v4</small>
+        <small>Daily Loop v5</small>
       </span>
     </div>
 
@@ -92,6 +96,9 @@
         <h1 id="page-title">일별 루프</h1>
       </div>
       <div class="topbar-side">
+        <button class="topbar-search" data-act="palette-open" aria-label="빠른 검색 (Ctrl K)" aria-keyshortcuts="Control+K Meta+K">
+          <svg><use href="#i-search"/></svg><span>검색</span><kbd>⌘K</kbd>
+        </button>
         <span class="pill pill-live" id="live-pill"><i></i>4AI 팀 가동</span>
         <span class="pill pill-muted" id="demo-pill">DEMO</span>
       </div>
@@ -127,7 +134,34 @@
   </div>
 </div>
 
+<!-- ── 모바일 퀵 액션 (하단 탭바 위) ─────────────────────────────── -->
+<div class="fab" id="fab" data-open="0">
+  <button class="fab-act" data-act="fab-approve" aria-label="승인함 바로가기">
+    <span class="fab-ico"><svg><use href="#i-approve"/></svg></span><b>승인함</b><em id="fab-badge">3</em>
+  </button>
+  <button class="fab-act" data-act="fab-order" aria-label="빠른 작업 지시">
+    <span class="fab-ico"><svg><use href="#i-bolt"/></svg></span><b>빠른 지시</b>
+  </button>
+  <button class="fab-main" data-act="fab-toggle" aria-label="퀵 액션 열기" aria-expanded="false">
+    <svg><use href="#i-plus"/></svg>
+  </button>
+</div>
+
+<!-- ── 커맨드 팔레트 (Cmd+K / Ctrl+K) ───────────────────────────── -->
+<div class="cmdk" id="cmdk" hidden>
+  <div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="빠른 검색">
+    <div class="cmdk-head">
+      <svg><use href="#i-search"/></svg>
+      <input class="cmdk-input" id="cmdk-input" type="text" autocomplete="off" spellcheck="false" placeholder="현장 · 태스크 · 팀원 · PR 번호를 치세요" aria-label="빠른 검색" />
+      <button class="cmdk-close" data-act="palette-close" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+    </div>
+    <div class="cmdk-list" id="cmdk-list" role="listbox" aria-label="검색 결과"></div>
+    <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span><span class="cmdk-hint">현장명 · PR 번호 · 팀원 이름</span></div>
+  </div>
+</div>
+
 <script src="data/mock-state.js"></script>
+<script src="data/site-art.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   만물인테리어 24시 AI 운영 허브 — UI-First v4
+   만물인테리어 24시 AI 운영 허브 — UI-First v5
    data/mock-state.js — 화면에 뿌릴 데모 데이터(목 상태)
 
    · 이 파일 하나가 "서버가 돌려줄 상태" 한 덩어리입니다.
@@ -22,9 +22,24 @@ window.MOCK_STATE = {
   /* ── 오늘 현장 (2·3단계에 녹아드는 부분) ─────────────────────────────── */
   today: {
     weather: { place: '대전', sky: '부분적으로 맑음', now: 8, min: 2, max: 10, pm: '보통', rain: '0%', wind: '북서 2m/s' },
+    /* 오전·오후·저녁 미니 예보 스트립 */
+    hours: [
+      { label: '오전', time: '06–12', temp: 4, sky: '맑음', icon: 'sun', rain: '0%', wind: '2m/s' },
+      { label: '오후', time: '12–18', temp: 9, sky: '부분 흐림', icon: 'cloud', rain: '10%', wind: '3m/s' },
+      { label: '저녁', time: '18–24', temp: 5, sky: '맑음', icon: 'moon', rain: '0%', wind: '1m/s' }
+    ],
+    /* 오늘 현장 동선 */
+    route: {
+      total: '21km · 이동 46분',
+      note: '오후 4시 전 자재 수령 · 법동 → 신흥동 순서',
+      legs: [
+        { at: '09:30', place: '법동 욕실 방수 2차', dong: '대덕구 법동', travel: '출발 09:00 · 22분' },
+        { at: '14:00', place: '신흥동 우수관·분배기 정비', dong: '동구 신흥동', travel: '이동 24분 · 15:30 종료 예정' }
+      ]
+    },
     sites: [
       { time: '09:30', name: '법동 욕실 방수 2차', dong: '대덕구 법동', who: '코덱스2', status: '진행 중', caseId: 'c-beopdong' },
-      { time: '14:00', name: '신흥동 견적 방문', dong: '동구 신흥동', who: '클로드', status: '대기', caseId: '' }
+      { time: '14:00', name: '신흥동 우수관·분배기 정비', dong: '동구 신흥동', who: '코덱스2', status: '대기', caseId: 'c-sinheung' }
     ],
     /* 체크리스트 상태 — id 별로 true/false (localStorage 에 저장) */
     checks: {
@@ -378,6 +393,48 @@ window.MOCK_STATE = {
     { at: '03:10', text: '코덱스1 한도 리셋 예약 — 쇼츠 편집부터 재개' }
   ],
 
+  /* ── 24시 팀 교대 타임라인 ─────────────────────────────────────────────── */
+  /* start/end 는 HH:MM, 24:00은 자정 마감 */
+  shiftPlan: {
+    lanes: [
+      { team: 'lead', blocks: [
+        { start: '00:00', end: '06:00', label: '밤사이 수집 지휘', tone: 'night' },
+        { start: '06:00', end: '09:00', label: '아침 브리핑', tone: 'live' },
+        { start: '09:00', end: '18:00', label: '검수 · 승인 요청', tone: 'live' },
+        { start: '21:00', end: '24:00', label: '마감 점검', tone: 'live' }
+      ] },
+      { team: 'promo', blocks: [
+        { start: '00:00', end: '06:00', label: '쇼츠 편집', tone: 'night' },
+        { start: '09:00', end: '22:40', label: '7채널 초안 · 쇼츠', tone: 'live' },
+        { start: '22:40', end: '24:00', label: '한도 70% → 총괄 인계', tone: 'limit' }
+      ] },
+      { team: 'field', blocks: [
+        { start: '06:00', end: '09:00', label: '출동 준비', tone: 'live' },
+        { start: '09:00', end: '18:00', label: '현장 · 정산 · PR', tone: 'live' },
+        { start: '18:00', end: '21:00', label: '내역서 대사', tone: 'live' }
+      ] },
+      { team: 'publish', blocks: [
+        { start: '00:00', end: '06:00', label: '예약 · 원장', tone: 'night' },
+        { start: '09:05', end: '10:30', label: '대종로 예약 등록', tone: 'live' },
+        { start: '21:00', end: '24:00', label: '게시기록 마감', tone: 'live' }
+      ] }
+    ],
+    /* 70% 한도에서 바통이 넘어간 지점 */
+    limitMarks: [
+      { at: '22:40', from: 'promo', text: '코덱스1 70% → 총괄 인계' }
+    ]
+  },
+
+  /* ── 실시간 협업 핸드오프 피드 ──────────────────────────────────────────── */
+  /* kind: 인계 · 검수 요청 · 승인 요청 · 보고 · 한도 교대 */
+  handoffs: [
+    { id: 'h5', at: '지금', from: 'lead', to: 'rep', kind: '승인 요청', title: '대종로 7채널 게시 승인', detail: '초안 7개 가드 통과 · 유튜브는 10:30 예약으로 들어갑니다. 대표님 승인만 남았습니다.', status: 'wait', caseId: 'c-daejongro', outputId: 'o-daejongro' },
+    { id: 'h4', at: '22:40', from: 'promo', to: 'lead', kind: '한도 교대', title: '코덱스1 한도 70% → 홍보 작업 인계', detail: '남은 쇼츠 2편과 원장 대조 30줄을 총괄(클로드)이 받았습니다. 03:10 재개 예약.', status: 'done' },
+    { id: 'h3', at: '09:05', from: 'promo', to: 'publish', kind: '인계', title: '대종로 초안 7개 → 채널 실행팀', detail: '승인 뒤 예약·게시로 넘깁니다. 유튜브 10:30 · 당근 5건 한도 안에서 등록합니다.', status: 'wait', caseId: 'c-daejongro', outputId: 'o-daejongro' },
+    { id: 'h2', at: '02:00', from: 'lead', to: 'promo', kind: '검수 요청', title: '대종로 사례 7채널 초안 검수', detail: '문구 · 금액 · 링크 확인 요청. 가드 4종은 통과했고 사진 6장 중 5장만 씁니다.', status: 'done', caseId: 'c-daejongro' },
+    { id: 'h1', at: '01:20', from: 'field', to: 'lead', kind: '보고', title: 'manmool PR #266 CI 초록불', detail: '테스트 30/30 · 320px 넘침 검사 통과. 머지는 대표님 결정으로 남겨 두었습니다.', status: 'done', outputId: 'o-pr266' }
+  ],
+
   /* ── 승인 대기함 ─────────────────────────────────────────────────────── */
   /* status: pending · deferred · done */
   approvals: [
@@ -404,6 +461,7 @@ window.MOCK_STATE = {
       } },
     { id: 'o-naedong', type: 'promo', team: 'promo', caseId: 'c-naedong', title: '내동 창가 바닥 보수 · 7채널 게시', sub: '당근 · 카카오맵 · 메타 · 스레드 · 인스타 · 유튜브 · 만물웹', status: 'done', at: '12/11 22:10', step: 3 },
     { id: 'o-beopdong', type: 'promo', team: 'promo', caseId: 'c-beopdong', title: '법동 욕실 방수 2차 · 7채널 초안', sub: '현장 사진 4장 정리됨 · 초안 작성 중', status: 'working', at: '12/12 02:31', step: 3 },
+    { id: 'o-sinheung', type: 'promo', team: 'promo', caseId: 'c-sinheung', title: '신흥동 우수관·분배기 · 7채널 초안', sub: '현장 사진 4장(배관 2 · 분배기 2) · 낮 현장 뒤 마감', status: 'working', at: '12/12 11:20', step: 3 },
     { id: 'o-shorts', type: 'video', team: 'publish', title: '유튜브 예약 쇼츠 10편', sub: '12/12~12/14 10:30 · 게시기록 원장 등록 완료', status: 'done', at: '12/12 01:20', step: 3,
       slots: ['12/12 10:30', '12/13 10:30', '12/14 10:30'], reserved: 10 }
   ],
@@ -417,12 +475,12 @@ window.MOCK_STATE = {
       trade: '창호 · 환기',
       date: '2026-12-11',
       photos: [
-        { phase: 'before', caption: '노후 환기구', tone: 2 },
-        { phase: 'before', caption: '틈으로 새는 바람', tone: 5 },
-        { phase: 'before', caption: '철거 후', tone: 3 },
-        { phase: 'after', caption: '새 환기구', tone: 6 },
-        { phase: 'after', caption: '실링 마감', tone: 1 },
-        { phase: 'after', caption: '가동 확인', tone: 8 }
+        { phase: 'before', caption: '노후 환기구', tone: 2, art: 'vent' },
+        { phase: 'before', caption: '틈으로 새는 바람', tone: 5, art: 'vent' },
+        { phase: 'before', caption: '철거 후', tone: 3, art: 'vent' },
+        { phase: 'after', caption: '새 환기구', tone: 6, art: 'vent' },
+        { phase: 'after', caption: '실링 마감', tone: 1, art: 'vent' },
+        { phase: 'after', caption: '가동 확인', tone: 8, art: 'vent' }
       ],
       channels: {
         danggeun: {
@@ -492,14 +550,14 @@ window.MOCK_STATE = {
       trade: '미장 · 바닥',
       date: '2026-12-11',
       photos: [
-        { phase: 'before', caption: '창가 하부 들뜸', tone: 1 },
-        { phase: 'before', caption: '물 스며든 자리', tone: 2 },
-        { phase: 'before', caption: '걷어낸 바탕', tone: 3 },
-        { phase: 'after', caption: '방수 마감', tone: 4 },
-        { phase: 'after', caption: '미장 1차', tone: 5 },
-        { phase: 'after', caption: '바닥 마감', tone: 6 },
-        { phase: 'after', caption: '완료 컷', tone: 7 },
-        { phase: 'after', caption: '전후 비교', tone: 8 }
+        { phase: 'before', caption: '창가 하부 들뜸', tone: 1, art: 'floor' },
+        { phase: 'before', caption: '물 스며든 자리', tone: 2, art: 'floor' },
+        { phase: 'before', caption: '걷어낸 바탕', tone: 3, art: 'floor' },
+        { phase: 'after', caption: '방수 마감', tone: 4, art: 'floor' },
+        { phase: 'after', caption: '미장 1차', tone: 5, art: 'floor' },
+        { phase: 'after', caption: '바닥 마감', tone: 6, art: 'floor' },
+        { phase: 'after', caption: '완료 컷', tone: 7, art: 'floor' },
+        { phase: 'after', caption: '전후 비교', tone: 8, art: 'floor' }
       ],
       channels: {
         danggeun: {
@@ -569,10 +627,10 @@ window.MOCK_STATE = {
       trade: '욕실 방수',
       date: '2026-12-12',
       photos: [
-        { phase: 'before', caption: '1차 도포', tone: 4 },
-        { phase: 'before', caption: '배관 주위', tone: 7 },
-        { phase: 'after', caption: '2차 도포', tone: 2 },
-        { phase: 'after', caption: '담수 대기', tone: 5 }
+        { phase: 'before', caption: '1차 도포', tone: 4, art: 'waterproof' },
+        { phase: 'before', caption: '배관 주위 보강 전', tone: 7, art: 'waterproof' },
+        { phase: 'after', caption: '2차 도포', tone: 2, art: 'waterproof' },
+        { phase: 'after', caption: '담수 테스트', tone: 5, art: 'waterproof' }
       ],
       channels: {
         danggeun: {
@@ -634,6 +692,79 @@ window.MOCK_STATE = {
             '공정: 바탕 정리 · 프라이머 · 방수 1차 · 방수 2차 · 보강 · 담수 테스트\n보증: 24개월\n상담: 010-2397-8629'
         }
       }
+    },
+    {
+      id: 'c-sinheung',
+      title: '신흥동 베란다 우수관·분배기 정비',
+      dong: '동구 신흥동',
+      trade: '배관 · 우수관',
+      date: '2026-12-12',
+      photos: [
+        { phase: 'before', caption: '누수 있는 노후 우수관', tone: 3, art: 'pipe' },
+        { phase: 'before', caption: '부식한 분배기 밸브', tone: 5, art: 'valve' },
+        { phase: 'after', caption: '새 우수관 · 클램프 고정', tone: 6, art: 'pipe' },
+        { phase: 'after', caption: '분배기 교체 · 압력 확인', tone: 1, art: 'valve' }
+      ],
+      channels: {
+        danggeun: {
+          status: 'draft',
+          title: '대전 동구 신흥동 우수관 분배기 정비',
+          text:
+            '베란다 우수관 연결부에서 물이 새고 분배기 밸브가 부식된 현장입니다.\n' +
+            '우수관을 새 배관으로 교체하고 클램프로 고정한 뒤, 분배기까지 함께 정비했습니다.\n\n' +
+            '· 작업 기간 1일\n· 보증 12개월 (배관)\n· 010-2397-8629'
+        },
+        kakaomap: {
+          status: 'draft',
+          title: '【대전 동구 신흥동】 우수관 · 분배기 정비',
+          text:
+            '베란다 우수관 연결부가 부식되어 물이 새는 현장이었습니다.\n' +
+            '우수관을 새 배관으로 바꾸고 클램프로 고정했고, 함께 부식된 분배기 밸브도 새 것으로 교체했습니다.\n' +
+            '마지막에 수압을 올려 누수 여부를 확인했습니다. 보증 12개월, 상담 010-2397-8629.'
+        },
+        meta: {
+          status: 'draft',
+          title: '베란다 우수관 누수는 분배기까지 같이 봐야 합니다',
+          text:
+            '베란다 우수관에서 물이 새면 분배기 주변까지 습기가 차면서 밸브가 먼저 부식됩니다.\n' +
+            '대전 동구 신흥동 현장은 우수관 교체와 분배기 정비를 한 번에 진행했습니다.\n' +
+            '작업 전후 사진을 남겼습니다. 상담 010-2397-8629.'
+        },
+        threads: {
+          status: 'draft',
+          title: '',
+          text:
+            '베란다 우수관 누수, 배관만 바꾸면 또 샐 수 있습니다.\n' +
+            '신흥동 현장은 우수관 교체 + 분배기 정비를 같이 했어요.\n' +
+            '보증 12개월. 010-2397-8629'
+        },
+        instagram: {
+          status: 'draft',
+          title: '',
+          text:
+            '베란다 우수관 · 분배기 정비 🔧\n' +
+            '노후 우수관 교체 → 클램프 고정 → 분배기 밸브 교체 → 수압 확인\n' +
+            '보증 12개월로 마무리했습니다.\n\n' +
+            '#대전인테리어 #베란다누수 #우수관 #배관교체 #만물인테리어'
+        },
+        youtube: {
+          status: 'draft',
+          title: '베란다 우수관 · 분배기 정비 | 대전 동구 신흥동',
+          text:
+            '9:16 쇼츠 · 26초 · 설명 소리(인준 중저음)\n' +
+            '[00:00] 누수 있는 우수관\n[00:06] 분배기 상태 확인\n[00:12] 새 배관 교체\n[00:19] 분배기 밸브 교체\n[00:23] 수압 확인\n\n' +
+            '설명: 우수관과 분배기를 함께 정비하고 수압까지 확인했습니다. 보증 12개월, 상담 010-2397-8629.'
+        },
+        manmool: {
+          status: 'draft',
+          title: '대전 동구 신흥동 베란다 우수관·분배기 정비 — 누수 자리 한 번에',
+          text:
+            '대전 동구 신흥동 아파트 베란다, 우수관 연결부에서 물이 새던 현장입니다.\n\n' +
+            '우수관 이음부가 부식되면서 물이 스며들었고, 바로 옆 분배기 밸브도 같이 상해 있었습니다. 배관만 바꾸면 다음에 분배기 쪽에서 다시 새기 때문에 두 가지를 한 번에 정비했습니다.\n\n' +
+            '우수관을 새 배관으로 교체하고 클램프로 벽체에 고정했으며, 분배기 밸브와 핸들을 새 것으로 바꾼 뒤 수압을 올려 누수 여부를 확인했습니다.\n\n' +
+            '공정: 우수관 철거 · 새 배관 교체 · 클램프 고정 · 분배기 교체 · 수압 확인\n보증: 12개월\n상담: 010-2397-8629'
+        }
+      }
     }
   ],
 
@@ -689,6 +820,17 @@ window.MOCK_STATE = {
       { id: 'r5', label: '영상에 설명 소리 넣기', desc: '기본 목소리 인준 중저음', on: true }
     ],
     phrases: ['1인 직접 시공'],
+    /* 자율 권한 매트릭스 — auto(자동 실행) / ask(대표 승인) */
+    autonomy: [
+      { id: 'photo', label: '새 사진 → 7채널 초안', desc: '드라이브 감시 · EXIF 제거 후 초안 생성', mode: 'auto' },
+      { id: 'order', label: '팀 작업 배정 · 재실행', desc: '루프 태스크 실행과 큐 배정', mode: 'auto' },
+      { id: 'backup', label: 'DB 백업 · 롤백', desc: '로컬 장부 자동 백업', mode: 'auto' },
+      { id: 'publish', label: '채널 게시 · 예약', desc: '당근 · 카카오맵 · 메타 · 스레드 · 인스타 · 유튜브', mode: 'ask' },
+      { id: 'notice', label: '고객 안내문 발송', desc: '미수금 · 정산 안내 카톡', mode: 'ask' },
+      { id: 'merge', label: '깃허브 PR 머지', desc: '만물웹 · 현장 앱 배포', mode: 'ask' },
+      { id: 'call', label: '전화 · 방문 예약', desc: '고객 · 거래처 연락', mode: 'ask' },
+      { id: 'pay', label: '결제 · 자재 주문', desc: '자재 · 장비 구매', mode: 'ask' }
+    ],
     contact: '010-2397-8629',
     newPhotoAuto: true,
     weekStrip: true,
