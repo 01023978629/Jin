@@ -4288,7 +4288,7 @@
   function bkSchedStage() { return (BK.sched && BK.sched.stage) || {}; }
 
   function accountUsageLabel(account) {
-    if (account.usedPct != null) return account.usedPct + '%';
+    if (account.usedPct != null) return (account.provider === 'claudeAgent' ? '사용 ' : '') + account.usedPct + '%';
     if (account.windows.length) return '새 기록 대기';
     return account.provider === 'claudeAgent' ? '구독 한도 확인 불가' : '최근 기록 없음';
   }
@@ -4310,12 +4310,14 @@
     }, null);
     var summary = top ? '최고 ' + top.label + ' ' + accountUsageLabel(top) : '최근 한도 기록 없음';
     var chips = doc.accounts.map(function (account) {
+      var isClaude = account.provider === 'claudeAgent';
       var resets = account.windows.map(function (window) {
-        return '<div class="sb-reset"><span>' + esc(accountUsageWindowLabel(window).replace(/ 한도$/, '')) + '</span>' +
-          '<span>' + (window.resetsAt ? esc(accountUsageTime(window.resetsAt)) : '시각 미제공') +
+        var usage = isClaude && !window.expired ? ' <b>사용 ' + esc(window.usedPct + '%') + '</b>' : '';
+        return '<div class="sb-reset"><span>' + esc(accountUsageWindowLabel(window).replace(/ 한도$/, '')) +
+          usage + '</span><span>' + (window.resetsAt ? esc(accountUsageTime(window.resetsAt)) : '시각 미제공') +
           (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
       }).join('');
-      var label = account.label + (account.provider === 'claudeAgent' ? ' · Duet 공유' : '');
+      var label = account.label + (isClaude ? ' · Duet 공유' : '');
       return '<div class="sb-team' + (accountUsageAtLimit(account) ? ' hot' : '') + '">' +
         '<div class="sb-account"><em>' + esc(label) + '</em><b>' + esc(accountUsageLabel(account)) + '</b></div>' +
         (resets || '<div class="sb-reset">초기화 기록 없음</div>') + '</div>';
@@ -4435,14 +4437,15 @@
 
   function accountUsageWindow(window, sharedWithDuet) {
     var pct = window.usedPct + '%';
+    var remaining = '';
     if (window.expired) {
       pct = window.resetsAt ? '초기화 후 새 기록 없음' : '새 기록 대기';
     } else if (sharedWithDuet) {
-      var remaining = Math.round((100 - window.usedPct) * 100) / 100;
-      pct = '사용 ' + pct + ' · 남음 ' + remaining + '%';
+      pct = '사용 ' + pct;
+      remaining = '남음 ' + Math.round((100 - window.usedPct) * 100) / 100 + '% · ';
     }
     return '<li><span>' + esc(accountUsageWindowLabel(window)) + '</span><b>' + esc(pct) + '</b><small>' +
-      (window.resetsAt ? '초기화 ' + esc(accountUsageTime(window.resetsAt)) : '초기화 시각 미제공') +
+      esc(remaining) + (window.resetsAt ? '초기화 ' + esc(accountUsageTime(window.resetsAt)) : '초기화 시각 미제공') +
       ' · 기록 ' + esc(accountUsageTime(window.observedAt)) + '</small></li>';
   }
 
