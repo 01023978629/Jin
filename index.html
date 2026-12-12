@@ -7,6 +7,18 @@
 <title>만물인테리어 24시 AI 운영 허브 — 일별 루프 × 팀 체계 v5</title>
 <meta name="description" content="만물인테리어 일별 루프 · AI 팀 24시 교대 · 시공 전후 비교 · 팀 결과 승인함을 한 화면에서 보는 UI 프로토타입 v5" />
 <link rel="stylesheet" href="styles.css" />
+<script>
+/* v5.6 — 저장된 테마를 화면이 그려지기 전에 먼저 정합니다 (깜박임 방지).
+   저장값이 없으면 라이트로 시작하고, 헤더의 해/달 버튼으로 바꿉니다. */
+(function () {
+  try {
+    var t = window.localStorage.getItem('manmul-jin.theme');
+    document.documentElement.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light');
+  } catch (e) {
+    document.documentElement.setAttribute('data-theme', 'light');
+  }
+})();
+</script>
 </head>
 <body>
 
@@ -107,6 +119,11 @@
         </button>
         <button class="log-btn" id="log-btn" data-act="log-open" aria-label="실행 로그 열기" aria-haspopup="dialog">
           <svg><use href="#i-list"/></svg><span class="log-label">실행 로그</span><em id="log-count"></em>
+        </button>
+        <button class="theme-btn" id="theme-btn" data-act="theme-toggle" aria-label="다크 모드로 바꾸기" aria-pressed="false" title="라이트 / 다크 모드 (테마)">
+          <svg class="th-ico th-moon"><use href="#i-moon"/></svg>
+          <svg class="th-ico th-sun"><use href="#i-sun"/></svg>
+          <em class="th-label" id="theme-label">다크</em>
         </button>
         <span class="topbar-pills">
           <span class="pill pill-live" id="live-pill"><i></i>4AI 팀 가동</span>

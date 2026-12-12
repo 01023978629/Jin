@@ -345,3 +345,73 @@ v5.4 가 큐와 스케줄러로 **일을 굴리는 틀**이었다면, v5.5 는 �
 - 확인한 것: content 초안 7채널 + 가드 통과 · coding local-check(git/py_compile/unittest/JSON) · 다른 저장소(manmool) · 없는 저장소 실패 기록 · auto 추론 · doctor · sync 실행기 · 가짜 `claude` CLI 로 live-cli · 민감정보 마스킹 · `/api/runs` · `/api/outputs` · 정적 403.
 - UI: 실행 유형 칩 5개 · 저장소 선택 · 지시 모달(모바일) · 상세 모달의 모드 배지/터미널/diff/점검/초안/복사/재실행 · 실행 기록 카드.
 - 스크린샷: `downloads/jin_v55_pc_coding.png` · `jin_v55_pc_detail.png` · `jin_v55_pc_draft.png` · `jin_v55_mobile.png` · `jin_v55_mobile_detail.png` · `jin_v55_static.png`
+
+---
+
+## v5.6 — T3 라운드 검증 루프 · 중단 조건 · 라이트/다크 (2026-12-12)
+
+v5.5 의 코딩 실행은 **한 번 만들고 한 번 검토**했습니다. v5.6 은 그 자리를
+**1 · 만들기 → 2 · 검토하기 → 판정** 을 통과할 때까지 되풀이하는 **T3 라운드 루프**로 바꿨습니다.
+정적 시안이 아니라 `scripts/ai_runner.py` + `server.py` 안에서 실제로 도는 루프입니다.
+
+### 1. 라운드 루프
+| 단계 | 하는 일 | 기록 |
+| --- | --- | --- |
+| **1 · 만들기** | `claude` CLI 가 있으면 비대화형(60초)으로 실행하고, 없으면 점검 대상(변경점 · 파일 수 · git 상태)을 실제로 준비합니다 | `make.mode`(`live-cli`/`local-check`) · 변경 파일 · diff · 소요 |
+| **2 · 검토하기** | `py_compile` · `unittest` · `git diff --stat` · `data/*.json` · JS 문법(`node --check`, 없으면 간이 구조 검사)을 실제로 돌립니다 | `issues_found`(+목록) · `tests_passed`/`tests_total` · 검사 항목 |
+| **판정** | 아래 중단 조건 4종을 그대로 적용해 `passed` · `retry` · `stopped` 를 정합니다 | `verdict` · 이유 · 다음 라운드 |
+
+- 통과하지 못하면 **고칠 점을 들고 1번으로 돌아갑니다**(`retry`). 2라운드부터는 그 고칠 점이 CLI 프롬프트에 그대로 들어갑니다.
+- 기본값은 **켜짐 · 최대 3라운드**(1~5). 지시할 때 `loop: {enabled, maxRounds}` 로 한 건마다 바꿀 수 있습니다.
+- 통과하면 `ask_before_commit_pr` 규칙에 따라 **`pending_approval`(커밋·PR 승인 대기)** 로 넘어갑니다. 엔진은 커밋·푸시를 직접 하지 않습니다.
+
+### 2. 중단 조건 4종 — `data/runtime-state.json` 의 `loop_rules`
+| 키 | 기본 | 뜻 |
+| --- | --- | --- |
+| `require_tests_pass` | `true` | 테스트(`py_compile`·`unittest`)가 통과해야 통과 |
+| `require_zero_issues` | `true` | 고칠 점이 0건이어야 통과 |
+| `stop_on_no_progress` | `true` | 이전 라운드보다 고칠 점이 줄지 않으면 반복 대신 **안전 중단**(`stopped_no_progress`) |
+| `ask_before_commit_pr` | `true` | 커밋·PR 은 자동 실행하지 않고 **승인 대기**로 넘김 |
+| `maxRounds` | `3` | 최대 라운드(1~5). 다 돌면 `stopped_max_rounds` |
+
+- `루프 규칙 · 설정` 탭의 **`T3 라운드 루프 · 중단 조건`** 카드에서 체크박스 4개 + 최대 라운드 `−/+` 로 바꿉니다.
+  바꾸는 즉시 `POST /api/runtime` 으로 저장되고 카드 아래에 **`✓ 서버 저장됨 · data/runtime-state.json`** 이 표시됩니다.
+- 서버가 없으면(정적 미리보기) 같은 값이 브라우저에 남고 **`브라우저 임시 저장`** 으로 표시됩니다.
+
+### 3. 일시정지 / 재개
+- `POST /api/actions/command/{id}/pause` · `/resume` — **실행 중인 루프**를 단계 사이(만들기 앞 · 검토 앞 · 판정 앞)에서 멈추고 다시 폅니다.
+- 큐 줄에 **`일시정지` / `재개`** 버튼이 생기고, 멈춰 있는 동안 `paused: true` · `일시정지` 표시, 큐 통계에 `paused` 가 잡힙니다. 실행 로그에 `루프 일시정지` · `루프 재개`(멈춘 시간)가 남습니다.
+- 대기 중(`queued`)이거나 끝난 작업에 누르면 `409 not_running` 과 이유를 돌려줍니다.
+
+### 4. 라이트 / 다크 모드
+- 헤더의 **해/달 버튼**으로 바꿉니다. `<html data-theme="light|dark">` + `localStorage('manmul-jin.theme')` + `POST /api/runtime {ui:{theme}}` 로 저장되어 다른 브라우저에서도 같은 모드로 뜹니다(브라우저에 저장값이 없을 때만 서버 값을 씀).
+- 다크 모드는 라이트 화면을 그대로 두고 **변수 + 바탕색만** 갈아 끼웁니다 — 카드 · 배지 · 모달 · 시트 · 표 · 차트(미터/스파크) · 상단바 · 하단 탭바 · 간트 블록 · 칸반까지.
+- 자동 검사(아래 7번)로 **양쪽 모드 가로 넘침 0px · 본문 대비 3:1 미만 0건 · 다크에 밝게 남는 판 0건**을 확인합니다.
+
+### 5. API (v5.6 추가분)
+| API | 하는 일 |
+| --- | --- |
+| `POST /api/actions/command` | **`loop`**(`{enabled, maxRounds}` 또는 `true/false`) 추가 — 없으면 켜짐·3라운드 |
+| `POST /api/actions/command/{id}/pause` · `/resume` | 실행 중 루프 일시정지 · 재개 |
+| `GET /api/actions/command/{id}` | 작업 하나의 지금 상태(일시정지 포함) |
+| `POST /api/runtime` | **`loop_rules`** 저장(불리언 4 + `maxRounds`, 범위 보정) · **`ui.theme`** |
+| `GET /api/runtime` · `/api/health` | `loop_rules` · `loop.paused` · `queue.paused` |
+| `GET /api/runs` · `/api/runs/{id}` | `loopEnabled` · `loopStatus` · `loopRounds` · `loopMax`, 상세에는 **`loop.rounds[]`**(make/review/verdict) |
+
+### 6. 파일 · 테스트
+| 파일 | 내용 |
+| --- | --- |
+| `scripts/ai_runner.py` | `normalize_loop_rules` · `_make_pass` · `_review_pass` · `_verdict_of` · `_coding_loop` · `_js_structure_problems` |
+| `server.py` | `loop_rules` 정규화 · `pause_gate` · `pause_item` · `/pause` · `/resume` |
+| `tests/test_loop_engine.py` | 규칙 정규화 · 판정 7경로 · 실제 `_review_pass` · **1라운드 실패 → 2라운드 통과**(훅) · 진전 없음 중단 · 최대 라운드 · 일시정지 게이트 · 취소 · 루프 끔 |
+| `tests/test_server_loop.py` | `loop_rules` 저장/보정 · `enqueue` 의 `loop` · `pause`/`resume` 상태 · `pause_gate` 가 실제로 기다렸다 재개 · `queue_stats.paused` |
+
+`python3 -m unittest discover -s tests -q` → **28개 통과**(약 4.5초). 이 테스트가 라운드마다 검토 단계에서 실제로 돌아 `tests_passed/tests_total` 이 됩니다.
+모의 검증 훅(`hooks=`)은 **테스트에서만** 넘기고 운영 경로는 넘기지 않습니다 — 운영 중 허위 라운드 기록을 만들지 않습니다.
+
+### 7. 검증 (2026-12-12)
+- **단위 28/28** · **API 통합 35/35**(`test_v56_api.py`, `--strict-git` 로 커밋 뒤 재확인) · **UI 전수 57/57**(`test_v56_ui.py`).
+- UI: PC 1280×800 라이트·다크 · 모바일 390×844 다크 · 정적 폴백(`http.server`) — **JS 콘솔 오류 0건 · 가로 넘침 0px · 대비 3:1 미만 0건 · 다크 밝은 판 0건**.
+- 확인한 것: 테마 토글(localStorage·서버) · T3 토글/스테퍼(1~5) · `loop_rules` 저장과 되읽기 · 실행 상세의 **3단 스텝 카드 + 라운드 탭 전환** · 큐의 **일시정지 → 서버 paused → 재개** · 정적 모드의 임시 저장 표시 · 정적 403/404 · `data/live-state.json` 원본 보존.
+- 실제 라운드 기록: 이 저장소(테스트 28/28, 고칠 점 0)는 **1라운드 통과 · 승인 대기**, 문법 오류가 있는 검증 저장소는 **1라운드 되돌림 → 2라운드 진전 없음(안전 중단)**.
+- 스크린샷: `downloads/jin_v56_dark_loop.png` · `jin_v56_light_loop.png` · `jin_v56_detail_rounds.png` · `jin_v56_mobile_dark.png`(+ `jin_v56_settings_dark.png` · `jin_v56_mobile_settings_dark.png` · `jin_v56_static_dark_settings.png`)

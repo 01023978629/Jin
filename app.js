@@ -61,7 +61,23 @@
   var KIND_LABEL = { auto: '자동', coding: '💻 코딩·테스트', content: '📝 사례·초안', sync: '🔄 동기화',
     doctor: '🩺 PC 진단', cli: 'CLI 점검', 'dry-run': '일반 지시', error: '오류' };
   var RUN_MODE_LABEL = { 'live-cli': 'live-cli', 'local-check': 'local-check', 'generated-draft': '초안 생성',
-    'dry-run': 'dry-run', 'live-sync': '동기화', 'sync-fallback': '동기화 폴백', 'cli-check': 'CLI 점검', error: '오류' };
+    'dry-run': 'dry-run', 'live-sync': '동기화', 'sync-fallback': '동기화 폴백', 'cli-check': 'CLI 점검',
+    't3-loop': 'T3 루프', error: '오류' };
+
+  /* v5.6 — T3 라운드 검증 루프 · 라이트/다크 모드 */
+  var THEME_KEY = 'manmul-jin.theme';
+  var LOOP_RULE_KEYS = ['require_tests_pass', 'require_zero_issues', 'stop_on_no_progress', 'ask_before_commit_pr'];
+  var LOOP_RULES_DEFAULT = { require_tests_pass: true, require_zero_issues: true,
+    stop_on_no_progress: true, ask_before_commit_pr: true, maxRounds: 3 };
+  var LOOP_RULE_META = [
+    { key: 'require_tests_pass', label: '테스트가 성공해야 통과', desc: 'py_compile · unittest 를 실제로 돌려 통과한 라운드만 통과로 봅니다' },
+    { key: 'require_zero_issues', label: '고칠 점이 0건이어야 통과', desc: '문법 · JSON · JS · 테스트 실패를 모아 0건일 때만 통과' },
+    { key: 'stop_on_no_progress', label: '고칠 점이 줄지 않으면 멈추기', desc: '지난 라운드보다 줄지 않으면 반복하지 않고 안전하게 멈춥니다' },
+    { key: 'ask_before_commit_pr', label: '커밋과 PR은 나에게 먼저 묻기', desc: '통과해도 자동으로 올리지 않고 승인 대기로 넘깁니다' }
+  ];
+  var LOOP_STATUS_LABEL = { passed: '통과', pending_approval: '통과 · 승인 대기',
+    stopped_no_progress: '안전 중단 · 진전 없음', stopped_max_rounds: '중단 · 최대 라운드',
+    stopped_canceled: '중단 · 취소', stopped_no_repo: '중단 · 저장소 없음', stopped: '중단', running: '진행 중' };
 
   var ui = {
     tab: 'loop',
@@ -77,10 +93,21 @@
     orderKind: 'auto',   /* 24시 AI 지시 실행 유형 */
     orderRepo: 'Jin',    /* 코딩 대상 저장소 */
     aiKind: 'auto',      /* 지시 모달 실행 유형 */
-    aiRepo: 'Jin'
+    aiRepo: 'Jin',
+    theme: 'light',      /* v5.6 라이트 / 다크 */
+    loop: { enabled: true, rounds: 3 },   /* v5.6 T3 라운드 루프 */
+    loopRound: 0         /* 실행 상세에서 보고 있는 라운드 */
   };
 
   var S = loadState();
+
+  /* v5.6 — 저장된 테마와 T3 루프 선택을 먼저 되살립니다 */
+  ui.theme = readTheme();
+  if (S.settings && S.settings.loop) {
+    ui.loop.enabled = S.settings.loop.enabled !== false;
+    var savedRounds = Number(S.settings.loop.rounds);
+    ui.loop.rounds = Math.max(1, Math.min(5, isNaN(savedRounds) ? 3 : savedRounds));
+  }
 
   /* ── 1. 상태 ─────────────────────────────────────────────────────── */
   function readSaved(key) {
@@ -132,6 +159,176 @@
 
   /* ── 2. 유틸 ─────────────────────────────────────────────────────── */
   function el(id) { return document.getElementById(id); }
+
+  /* ── v5.6 테마 (라이트 / 다크) ───────────────────────────────────── */
+  function readTheme() {
+    try {
+      var saved = window.localStorage.getItem(THEME_KEY);
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch (e) { /* 저장 막힌 환경 */ }
+    var attr = document.documentElement.getAttribute('data-theme');
+    return attr === 'dark' ? 'dark' : 'light';
+  }
+
+  function applyTheme(t, opts) {
+    var next = t === 'dark' ? 'dark' : 'light';
+    ui.theme = next;
+    document.documentElement.setAttribute('data-theme', next);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', next === 'dark' ? '#0a111c' : '#eef1f6');
+    var btn = el('theme-btn');
+    if (btn) {
+      btn.setAttribute('aria-pressed', next === 'dark' ? 'true' : 'false');
+      btn.setAttribute('aria-label', next === 'dark' ? '라이트 모드로 바꾸기' : '다크 모드로 바꾸기');
+      btn.title = next === 'dark' ? '지금 다크 모드 — 누르면 라이트' : '지금 라이트 모드 — 누르면 다크';
+    }
+    var lab = el('theme-label');
+    if (lab) lab.textContent = next === 'dark' ? '라이트' : '다크';
+    if (!(opts && opts.keep)) {
+      try { window.localStorage.setItem(THEME_KEY, next); } catch (e) { /* 제한 환경 */ }
+    }
+    return next;
+  }
+
+  function toggleTheme() {
+    var next = ui.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+    /* 서버가 붙어 있으면 /api/runtime 에도 남겨 다른 브라우저에서도 같은 모드로 뜨게 합니다 */
+    if (BK.state === 'server' && BK.loaded) {
+      bkJson('/api/runtime', { method: 'POST', body: JSON.stringify({ ui: { theme: next } }) })
+        .catch(function () { /* 저장은 다음 변화에서 다시 시도 */ });
+    }
+    toast(next === 'dark' ? '다크 모드로 바꿨어요 — 이 브라우저와 서버에 저장됩니다'
+      : '라이트 모드로 바꿨어요 — 이 브라우저와 서버에 저장됩니다');
+  }
+
+  /* ── v5.6 T3 라운드 루프 도우미 ──────────────────────────────── */
+  function loopRules() {
+    var base = (BK.state === 'server' && BK.loopRules) ? BK.loopRules : (S.settings.loopRules || {});
+    var out = {};
+    LOOP_RULE_KEYS.forEach(function (k) {
+      out[k] = base[k] === undefined ? LOOP_RULES_DEFAULT[k] : !!base[k];
+    });
+    var n = Number(base.maxRounds || (ui.loop && ui.loop.rounds) || 3);
+    out.maxRounds = Math.max(1, Math.min(5, isNaN(n) ? 3 : n));
+    return out;
+  }
+
+  function loopSavedText() {
+    if (BK.state === 'server') {
+      return '<span class="t3-saved ok" id="t3-saved">' + icon('check') +
+        '<span>✓ 서버 저장됨 · data/runtime-state.json</span></span>';
+    }
+    return '<span class="t3-saved local" id="t3-saved">' + icon('cloud') +
+      '<span>브라우저 임시 저장 · server.py 를 켜면 서버에 남습니다</span></span>';
+  }
+
+  function setLoopSaved(kind, text) {
+    var box = el('t3-saved');
+    if (!box) return;
+    box.className = 't3-saved ' + (kind === true ? 'ok' : kind === 'local' ? 'local' : 'local');
+    box.innerHTML = icon(kind === true ? 'check' : 'cloud') + '<span>' + esc(text) + '</span>';
+  }
+
+  /* 규칙 하나를 바꾸면 바로 저장하고, 저장된 곳을 화면에 표시합니다. */
+  function saveLoopRules(patch, okMsg) {
+    var merged = loopRules();
+    Object.keys(patch || {}).forEach(function (k) { merged[k] = patch[k]; });
+    if (!S.settings.loopRules) S.settings.loopRules = {};
+    S.settings.loopRules = merged;
+    if (patch && patch.maxRounds) ui.loop.rounds = merged.maxRounds;
+    if (BK.state === 'server' && BK.loaded) {
+      setLoopSaved('local', '서버에 저장하는 중…');
+      bkJson('/api/runtime', { method: 'POST', body: JSON.stringify({ loop_rules: merged }) }).then(function (doc) {
+        if (doc && doc.ok) {
+          BK.loopRules = (doc.runtime && doc.runtime.loop_rules) || merged;
+          setLoopSaved(true, '✓ 서버 저장됨 · data/runtime-state.json');
+          if (okMsg) toast(okMsg);
+        } else {
+          setLoopSaved('local', '서버에 저장하지 못했습니다 — 잠시 뒤 다시 눌러 주세요');
+        }
+      }).catch(function () {
+        setLoopSaved('local', '서버에 연결하지 못했습니다 — 브라우저에만 남았습니다');
+      });
+    } else {
+      persist();
+      setLoopSaved('local', '브라우저 임시 저장 · server.py 를 켜면 서버에 남습니다');
+      if (okMsg) toast(okMsg + ' · 브라우저 임시 저장');
+    }
+  }
+
+  function loopHintText() {
+    if (!ui.loop.enabled) return '한 번만 만들고 검토합니다 (라운드 루프 끔)';
+    return '만들기 → 검토하기 → 판정 · 통과할 때까지 최대 ' + ui.loop.rounds + '라운드';
+  }
+
+  function syncLoopDom(scope) {
+    var p = scope === 'ai' ? 'ai' : 'order';
+    var row = el(p + '-loop');
+    if (row) row.classList.toggle('is-off', !ui.loop.enabled);
+    var sw = el(p + '-loop-switch');
+    if (sw) sw.setAttribute('aria-checked', ui.loop.enabled ? 'true' : 'false');
+    var hint = el(p + '-loop-hint');
+    if (hint) hint.textContent = loopHintText();
+    var num = el(p + '-rounds');
+    if (num) num.textContent = String(ui.loop.rounds);
+    var minus = el(p + '-rounds-minus');
+    if (minus) minus.disabled = ui.loop.rounds <= 1;
+    var plus = el(p + '-rounds-plus');
+    if (plus) plus.disabled = ui.loop.rounds >= 5;
+  }
+
+  function rememberLoopChoice() {
+    S.settings.loop = { enabled: !!ui.loop.enabled, rounds: ui.loop.rounds };
+    persist();
+  }
+
+  function setLoopEnabled(on, scope) {
+    ui.loop.enabled = !!on;
+    syncLoopDom(scope);
+    rememberLoopChoice();
+    toast(ui.loop.enabled
+      ? 'T3 라운드 루프 켬 — 최대 ' + ui.loop.rounds + '라운드 돌립니다'
+      : 'T3 라운드 루프 끔 — 한 번만 만들고 검토합니다');
+  }
+
+  function bumpLoopRounds(delta) {
+    var n = Math.max(1, Math.min(5, (Number(ui.loop.rounds) || 3) + Number(delta || 0)));
+    if (n === ui.loop.rounds) return;
+    ui.loop.rounds = n;
+    ['order', 'ai'].forEach(syncLoopDom);
+    var t3 = el('t3-rounds');
+    if (t3) t3.textContent = String(n);
+    rememberLoopChoice();
+    saveLoopRules({ maxRounds: n }, '최대 라운드를 ' + n + '라운드로 바꿨어요');
+  }
+
+  function setT3Rule(key, on) {
+    if (LOOP_RULE_KEYS.indexOf(key) < 0) return;
+    var rules = loopRules();
+    rules[key] = !!on;
+    var label = (LOOP_RULE_META.filter(function (m) { return m.key === key; })[0] || {}).label || key;
+    /* 누른 즉시 화면에 반영 (서버 응답을 기다리지 않음) */
+    var btn = document.querySelector('.t3-rule[data-key="' + key + '"]');
+    if (btn) {
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      var tag = btn.querySelector('.t3-tag');
+      if (tag) tag.textContent = on ? '켜짐' : '꺼짐';
+    }
+    saveLoopRules(rules, label + ' — ' + (on ? '켜짐' : '꺼짐'));
+  }
+
+  function t3RuleRows() {
+    var lr = loopRules();
+    return LOOP_RULE_META.map(function (m) {
+      var on = !!lr[m.key];
+      return '<button type="button" class="t3-rule" role="checkbox" aria-checked="' + (on ? 'true' : 'false') +
+        '" data-act="t3-rule" data-key="' + esc(m.key) + '">' +
+        '<span class="t3-box">' + icon('check') + '</span>' +
+        '<span class="t3-body"><b>' + esc(m.label) + '</b><small>' + esc(m.desc) + '</small></span>' +
+        '<span class="t3-tag">' + (on ? '켜짐' : '꺼짐') + '</span></button>';
+    }).join('');
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -1155,6 +1352,24 @@
     }).join('');
   }
 
+  /* T3 라운드 루프 줄 — 지시 창과 AI 지시 모달이 같은 것을 씀 */
+  function loopRowHtml(scope) {
+    var p = scope === 'ai' ? 'ai' : 'order';
+    return '<div class="order-loop' + (ui.loop.enabled ? '' : ' is-off') + '" id="' + p + '-loop">' +
+      '<button class="switch" id="' + p + '-loop-switch" role="switch" aria-checked="' + (ui.loop.enabled ? 'true' : 'false') +
+        '" aria-label="T3 라운드 루프" data-act="loop-toggle" data-scope="' + p + '"></button>' +
+      '<span class="ol-body"><strong>' + icon('loop') + 'T3 라운드 루프</strong>' +
+        '<small id="' + p + '-loop-hint">' + esc(loopHintText()) + '</small></span>' +
+      '<span class="stepper" role="group" aria-label="최대 라운드">' +
+        '<button type="button" id="' + p + '-rounds-minus" data-act="loop-rounds" data-delta="-1" aria-label="라운드 줄이기"' +
+          (ui.loop.rounds <= 1 ? ' disabled' : '') + '>−</button>' +
+        '<b id="' + p + '-rounds">' + ui.loop.rounds + '</b>' +
+        '<button type="button" id="' + p + '-rounds-plus" data-act="loop-rounds" data-delta="1" aria-label="라운드 늘리기"' +
+          (ui.loop.rounds >= 5 ? ' disabled' : '') + '>+</button>' +
+      '</span>' +
+    '</div>';
+  }
+
   function orderCard() {
     var opts = [['auto', '총괄 팀장 자동 배분']].concat(S.teams.map(function (t) { return [t.id, t.name]; }))
       .map(function (p) { return '<option value="' + esc(p[0]) + '">' + esc(p[1]) + '</option>'; }).join('');
@@ -1175,6 +1390,7 @@
           '<label class="order-repo-wrap' + (ui.orderKind === 'coding' ? '' : ' is-off') + '" id="order-repo-wrap"><span class="sr-only">코딩 대상 저장소</span>' +
             '<select class="order-select order-repo" id="order-repo" aria-label="코딩 대상 저장소">' + repoOptions(ui.orderRepo) + '</select></label>' +
         '</div>' +
+        loopRowHtml('order') +
         '<p class="order-mode-hint" id="order-mode-hint">' + icon('bolt') + '<span>' + esc(kindHint) + '</span></p>' +
         '<div class="order-chips">' + chips + '</div>' +
         '<p class="order-hint">빠른 지시를 누르면 입력창에 채워집니다 · 한도 대기 중인 팀에 배정하면 재개 후 실행됩니다</p>' +
@@ -1592,6 +1808,27 @@
           '</section>' +
         '</div>' +
         '<div class="col">' +
+          '<section class="card t3-card" id="t3-card">' +
+            '<div class="card-head"><h2>' + icon('loop') + 'T3 라운드 루프 · 중단 조건</h2><span class="sub">최대 <b id="t3-max">' +
+              loopRules().maxRounds + '</b>라운드</span></div>' +
+            '<p class="t3-lede">코딩 지시는 <b>1 · 만들기 → 2 · 검토하기 → 판정</b> 순서로 돌고, 통과하지 못하면 고칠 점을 들고 1번으로 돌아갑니다.</p>' +
+            '<div class="t3-rules" id="t3-rules">' + t3RuleRows() + '</div>' +
+            '<div class="rule-row" style="margin-top:12px">' +
+              '<span class="rule-ico">' + icon('refresh') + '</span>' +
+              '<span class="set-body"><strong>최대 라운드</strong><small>다 돌면 멈추고 결과를 알려 줍니다 (1~5)</small></span>' +
+              '<span class="stepper" role="group" aria-label="최대 라운드">' +
+                '<button type="button" data-act="t3-rounds" data-delta="-1" aria-label="최대 라운드 줄이기"' +
+                  (loopRules().maxRounds <= 1 ? ' disabled' : '') + '>−</button>' +
+                '<b id="t3-rounds">' + loopRules().maxRounds + '</b>' +
+                '<button type="button" data-act="t3-rounds" data-delta="1" aria-label="최대 라운드 늘리기"' +
+                  (loopRules().maxRounds >= 5 ? ' disabled' : '') + '>+</button>' +
+              '</span>' +
+            '</div>' +
+            '<p class="order-hint">테스트 0건 · 고칠 점 0건이면 1라운드에 통과합니다. 통과해도 커밋·PR은 이 엔진이 하지 않습니다.</p>' +
+            loopSavedText() +
+            '<div class="t3-foot"><span class="sc-hint">' + icon('shield') + '바꾸면 바로 <b>/api/runtime</b> 에 저장되고 실행부터 적용됩니다</span>' +
+              '<button class="btn btn-sm btn-ghost" data-act="t3-open-order">' + icon('bolt') + 'T3 루프로 지시하기</button></div>' +
+          '</section>' +
           '<section class="card auto-card">' +
             '<div class="card-head"><h2>' + icon('bolt') + '자율 권한 매트릭스</h2><span class="sub">자동 <b>' + autoN + '</b> · 승인 <b>' + (autonomy.length - autoN) + '</b></span></div>' +
             '<p class="auto-lead">AI 팀이 어디까지 스스로 하고, 어디서 대표님을 부를지 정합니다. <b>되돌리기 힘든 일</b>은 승인을 권장합니다.</p>' +
@@ -2476,6 +2713,7 @@
     text = (text || '').trim();
     if (!text) return null;
     var kindId = runKind || 'auto';
+    var loopCfg = { enabled: !!ui.loop.enabled, maxRounds: ui.loop.rounds };
     var pool = (!teamPref || teamPref === 'auto') ? autoTeamFor(kindId) : teamPref;
     var team = pickTeam(pool);
     var limited = team.usage >= teamLimitPct();
@@ -2489,6 +2727,7 @@
       kind: '지시',
       run_kind: kindId,
       repo: repoId,
+      loop: loopCfg,
       status: limited ? '대기' : '진행 중',
       waited: '방금',
       at: nowHM(),
@@ -2513,7 +2752,7 @@
     S.handoffs = S.handoffs.slice(0, 12);
     persist();
     render();
-    var stored = bkQueueCommand(orderId, text, team, kindId, repoId);
+    var stored = bkQueueCommand(orderId, text, team, kindId, repoId, loopCfg);
     return { team: team, n: n, limited: limited, stored: stored, kind: kindId };
   }
 
@@ -2606,6 +2845,7 @@
           '<label class="sc-field' + (ui.aiKind === 'coding' ? '' : ' is-off') + '" id="ai-repo-wrap"><span>코딩 대상</span>' +
             '<select class="order-select" id="ai-repo" aria-label="코딩 대상 저장소">' + repoOptions(ui.aiRepo) + '</select></label>' +
         '</div>' +
+        loopRowHtml('ai') +
         '<p class="order-mode-hint" id="ai-mode-hint">' + icon('bolt') + '<span>' +
           esc((ORDER_KINDS.filter(function (k) { return k.id === ui.aiKind; })[0] || ORDER_KINDS[0]).hint) + '</span></p>' +
       '</div>';
@@ -3097,6 +3337,26 @@
       case 'log-open': bkOpenLog(); break;
       case 'log-close': bkCloseLog(); break;
       case 'q-cancel': bkQueueAction(t.getAttribute('data-id'), 'cancel'); break;
+      case 'q-pause': bkQueueAction(t.getAttribute('data-id'), 'pause'); break;
+      case 'q-resume': bkQueueAction(t.getAttribute('data-id'), 'resume'); break;
+      case 'theme-toggle': toggleTheme(); break;
+      case 'loop-toggle': setLoopEnabled(t.getAttribute('aria-checked') !== 'true', t.getAttribute('data-scope')); break;
+      case 'loop-rounds': bumpLoopRounds(Number(t.getAttribute('data-delta'))); break;
+      case 't3-rounds': bumpLoopRounds(Number(t.getAttribute('data-delta'))); break;
+      case 't3-rule': setT3Rule(t.getAttribute('data-key'), t.getAttribute('aria-checked') !== 'true'); break;
+      case 'run-round': selectRunRound(Number(t.getAttribute('data-n'))); break;
+      case 't3-open-order': {
+        closeSheet();
+        go('team');
+        window.setTimeout(function () {
+          var card = el('order-card');
+          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          var inp = el('order-input');
+          if (inp) inp.focus();
+        }, 180);
+        toast('T3 라운드 루프로 지시할 내용을 적어 주세요 · 최대 ' + ui.loop.rounds + '라운드');
+        break;
+      }
       case 'q-retry': bkQueueAction(t.getAttribute('data-id'), 'retry'); break;
       case 'run-open': openRunSheet(t.getAttribute('data-run'), t.getAttribute('data-id')); break;
       case 'run-copy': runCopy(); break;
@@ -3571,6 +3831,7 @@
     runs: [],               /* GET /api/runs — 최근 AI 실행 기록 */
     runsAt: 0,
     sched: null,            /* GET /api/scheduler 결과 (설정 · 지금 단계 · 팀 사용률) */
+    loopRules: null,        /* v5.6 GET/POST /api/runtime 의 loop_rules */
     doctor: null,           /* GET /api/doctor 결과 */
     doctorAt: 0,
     pollTimer: 0,
@@ -3690,7 +3951,8 @@
   function bkRuntimePayload() {
     var orders = S.queue.filter(function (q) { return q.origin === 'rep'; }).slice(0, 60).map(function (q) {
       return { id: q.id, text: q.title, team: q.team, who: q.who, status: q.status, at: q.at,
-               run_kind: q.run_kind || '', repo: q.repo || '' };
+               run_kind: q.run_kind || '', repo: q.repo || '',
+               loop: q.loop || { enabled: !!ui.loop.enabled, maxRounds: ui.loop.rounds } };
     });
     var st = S.settings || {};
     return {
@@ -3806,21 +4068,46 @@
     });
 
     if (rt.ui && rt.ui.date && S.loops[rt.ui.date] && !S.loops[ui.date]) ui.date = rt.ui.date;
+
+    /* v5.6 — T3 중단 조건은 서버 값을 먼저 따릅니다 */
+    if (rt.loop_rules && typeof rt.loop_rules === 'object') {
+      var lr = {};
+      LOOP_RULE_KEYS.forEach(function (k) {
+        lr[k] = rt.loop_rules[k] === undefined ? LOOP_RULES_DEFAULT[k] : !!rt.loop_rules[k];
+      });
+      var mr = Number(rt.loop_rules.maxRounds) || 3;
+      lr.maxRounds = Math.max(1, Math.min(5, mr));
+      var prev = JSON.stringify(BK.loopRules || {});
+      BK.loopRules = lr;
+      if (prev !== JSON.stringify(lr)) changed = true;
+      if (ui.loop.rounds !== lr.maxRounds) { ui.loop.rounds = lr.maxRounds; changed = true; }
+      S.settings.loopRules = lr;
+    }
+    /* 서버에 저장된 모드를 이 브라우저에 저장된 값이 없을 때만 씁니다 */
+    if (rt.ui && (rt.ui.theme === 'dark' || rt.ui.theme === 'light')) {
+      var hasLocal = false;
+      try { hasLocal = !!window.localStorage.getItem(THEME_KEY); } catch (e) { hasLocal = true; }
+      if (!hasLocal && rt.ui.theme !== ui.theme) {
+        applyTheme(rt.ui.theme, { keep: true });
+        changed = true;
+      }
+    }
     return changed;
   }
 
-  function bkQueueCommand(id, text, team, runKind, repo) {
+  function bkQueueCommand(id, text, team, runKind, repo, loopCfg) {
     var kindId = runKind || 'auto';
     var repoId = repo || 'Jin';
+    var loop = loopCfg || { enabled: !!ui.loop.enabled, maxRounds: ui.loop.rounds };
     if (BK.state !== 'server') {
       bkLog('command', '지시 · ' + text, (team.name || '') + ' · ' + (KIND_LABEL[kindId] || kindId) +
-        ' · 브라우저 임시 저장');
+        (loop.enabled ? ' · T3 루프 ' + loop.maxRounds + '라운드' : '') + ' · 브라우저 임시 저장');
       return '브라우저 임시 저장';
     }
     bkJson('/api/actions/command', {
       method: 'POST',
       body: JSON.stringify({ id: id, text: text, team: team.id, who: team.who, source: 'team-order',
-                             kind: kindId, repo: repoId })
+                             kind: kindId, repo: repoId, loop: loop })
     }).then(function (doc) {
       if (doc && doc.ok) {
         BK.savedAt = (doc.item && doc.item.at) || BK.savedAt;
@@ -3878,6 +4165,11 @@
     }
     if (it.run_kind && it.run_kind !== 'auto') sub.push(KIND_LABEL[it.run_kind] || it.run_kind);
     if (it.repo && it.run_kind === 'coding') sub.push(it.repo);
+    if (it.loop && it.loop.enabled) {
+      var lbs = LOOP_STATUS_LABEL[it.loop.status] || (it.status === 'running' ? '진행 중' : '');
+      sub.push('T3 ' + (it.loop.roundsRun || 0) + '/' + (it.loop.maxRounds || 3) + (lbs ? ' · ' + lbs : ''));
+    }
+    if (it.paused) sub.push('일시정지');
     if (it.mode) sub.push(it.mode);
     if (it.duration_ms) sub.push((it.duration_ms / 1000).toFixed(1) + 's');
     if (it.retried) sub.push('재실행 ' + it.retried + '회');
@@ -3888,6 +4180,12 @@
     if (it.status === 'queued') {
       acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="q-cancel" data-id="' + esc(it.id) + '" title="대기 중인 작업을 취소">' + icon('x') + '취소</button>';
     } else if (it.status === 'running') {
+      if (it.loop && it.loop.enabled) {
+        acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="' +
+          (it.paused ? 'q-resume' : 'q-pause') + '" data-id="' + esc(it.id) + '" title="' +
+          (it.paused ? '멈춘 라운드 루프를 다시 폅니다' : '지금 단계까지만 마치고 다음 단계 앞에서 멈춥니다') + '">' +
+          icon(it.paused ? 'play' : 'pause') + (it.paused ? '재개' : '일시정지') + '</button>';
+      }
       acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="q-cancel" data-id="' + esc(it.id) + '" title="지금 단계까지만 마치고 멈춤">' + icon('x') + '취소 요청</button>';
     } else {
       acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="q-retry" data-id="' + esc(it.id) + '" title="이 작업을 다시 실행">' + icon('refresh') + '재실행</button>';
@@ -4217,6 +4515,10 @@
           toast(doc.mode === 'cancel_requested'
             ? '취소 요청을 남겼어요 — 하던 단계까지만 마치고 멈춥니다'
             : '대기 중인 작업을 취소했어요 (실행하지 않음)');
+        } else if (verb === 'pause') {
+          toast('일시정지 — 지금 단계를 마치면 다음 단계 앞에서 멈춥니다');
+        } else if (verb === 'resume') {
+          toast('루프를 다시 폈습니다');
         } else {
           toast('재실행 대기열에 넣었어요 — 곧 워커가 집어 갑니다');
         }
@@ -4231,7 +4533,7 @@
   }
 
   /* ── AI 실행 기록 · 상세 (v5.5) ─────────────────────────────── */
-  var RUN_SHEET = { doc: null, draft: '' };
+  var RUN_SHEET = { doc: null, draft: '', qid: '', round: 0 };
 
   function runModeBadge(mode) {
     var m = String(mode || '');
@@ -4240,10 +4542,22 @@
     return '<span class="mode-badge mode-' + cls + '">' + esc(label) + '</span>';
   }
 
+  // 실행 기록 · 큐에 붙는 T3 요약 배지
+  function t3Badge(src) {
+    var lp = src.loop || {};
+    var status = src.loopStatus || lp.status || '';
+    var rounds = src.loopRounds || lp.roundsRun || 0;
+    var max = src.loopMax || lp.maxRounds || 0;
+    var label = LOOP_STATUS_LABEL[status] || (status || '라운드');
+    return '<span class="t3-badge ' + t3ToneOf(status) + '" title="T3 라운드 루프 · ' + esc(label) + '">' +
+      icon('loop') + 'T3' + (rounds ? ' ' + rounds + '/' + (max || '?') : '') + '</span>';
+  }
+
   function bkRunRow(r) {
     var ok = !!r.ok;
     return '<div class="run-row">' +
       runModeBadge(r.mode) +
+      (r.loopEnabled ? t3Badge(r) : '') +
       '<div class="run-row-body">' +
         '<p class="run-row-title">' + esc(r.summary || '(요약 없음)') + '</p>' +
         '<p class="run-row-sub">' + esc(KIND_LABEL[r.kind] || r.kind || '실행') + ' · ' + esc(r.repo || 'Jin') +
@@ -4319,6 +4633,163 @@
     return html;
   }
 
+  /* ── v5.6 T3 라운드 루프 상세 ───────────────────────────────── */
+  function t3ToneOf(status) {
+    if (status === 'passed') return 'pass';
+    if (status === 'pending_approval') return 'wait';
+    if (status === 'running') return 'run';
+    if (status && status.indexOf('stopped') === 0) return 'stop';
+    return 'wait';
+  }
+
+  function t3RoundTabs(lp) {
+    var rounds = lp.rounds || [];
+    var max = Math.max(1, Math.min(5, Number(lp.maxRounds) || 1));
+    var sel = Math.min(Math.max(0, Number(ui.loopRound) || 0), max - 1);
+    var out = '';
+    for (var i = 0; i < max; i++) {
+      var r = rounds[i];
+      var tone = 'wait';
+      var label = '대기';
+      if (r) {
+        tone = r.verdict === 'passed' ? 'pass' : r.verdict === 'retry' ? 'retry' : 'stop';
+        label = r.verdictLabel || '';
+      }
+      out += '<button type="button" class="t3-round ' + tone + (i === sel ? ' on' : '') + '" role="tab" aria-selected="' +
+        (i === sel ? 'true' : 'false') + '" data-act="run-round" data-n="' + i + '">' +
+        '<i class="rdot"></i>라운드 ' + (i + 1) + ' <em>' + esc(label) + '</em></button>';
+    }
+    return out;
+  }
+
+  function t3RoundBody(lp, idx) {
+    var rounds = lp.rounds || [];
+    var r = rounds[idx];
+    if (!r) {
+      return '<p class="t3-empty">라운드 ' + (idx + 1) + ' — 아직 돌지 않았습니다. 앞 라운드가 통과하지 못하면 고칠 점을 들고 이어서 돕니다.</p>';
+    }
+    var make = r.make || {};
+    var rev = r.review || {};
+    var issues = rev.issues || [];
+    var checks = rev.checks || [];
+    var okN = checks.filter(function (c) { return c.ok; }).length;
+    var testsPct = rev.tests_total ? Math.round((rev.tests_passed || 0) / rev.tests_total * 100) : (rev.tests_ok ? 100 : 0);
+    var makeTone = make.mode === 'live-cli' ? 'done' : '';
+    var revTone = rev.issues_found ? 'bad' : 'done';
+    var vTone = r.verdict === 'passed' ? 'done' : r.verdict === 'retry' ? 'now' : 'bad';
+    var firstIssue = issues[0];
+    var html = '' +
+      '<div class="t3-steps">' +
+        '<article class="t3-step ' + makeTone + '">' +
+          '<div class="t3-step-top"><span class="t3-num">1</span><b>만들기</b>' +
+            '<span class="t3-who">' + esc(make.mode === 'live-cli' ? (make.cli || 'claude') : 'local-check') + '</span></div>' +
+          '<div class="t3-kv">' +
+            '<span class="' + (make.mode === 'live-cli' ? 'ok' : '') + '">' + esc(make.mode || 'local-check') + '</span>' +
+            '<span>변경 ' + ((make.changed || []).length) + '개</span>' +
+            '<span>' + ((Number(make.durationMs) || 0) / 1000).toFixed(1) + 's</span>' +
+          '</div>' +
+          '<p>' + esc(make.summary || '점검 대상을 준비했습니다') + '</p>' +
+        '</article>' +
+        '<article class="t3-step ' + revTone + '">' +
+          '<div class="t3-step-top"><span class="t3-num">2</span><b>검토하기</b>' +
+            '<span class="t3-who">py_compile · unittest</span></div>' +
+          '<div class="t3-kv">' +
+            '<span class="' + (rev.issues_found ? 'bad' : 'ok') + '">고칠 점 ' + (rev.issues_found || 0) + '</span>' +
+            '<span class="' + (rev.tests_ok ? 'ok' : 'bad') + '">테스트 ' + (rev.tests_passed || 0) + '/' + (rev.tests_total || 0) + '</span>' +
+            '<span>검사 ' + okN + '/' + checks.length + '</span>' +
+          '</div>' +
+          '<div class="t3-tests"><span class="meter"><i class="' + (testsPct >= 100 ? '' : 'hot') + '" style="width:' + Math.max(2, testsPct) + '%"></i></span>' +
+            '<em>' + testsPct + '%</em></div>' +
+          '<p>' + esc(firstIssue ? (firstIssue.kind + ' · ' + firstIssue.title) : '고칠 점이 없습니다') + '</p>' +
+        '</article>' +
+        '<article class="t3-step ' + vTone + '">' +
+          '<div class="t3-step-top"><span class="t3-num">3</span><b>판정</b>' +
+            '<span class="t3-who">' + esc(r.verdictLabel || '판정') + '</span></div>' +
+          '<div class="t3-kv">' +
+            '<span class="' + (r.verdict === 'passed' ? 'ok' : r.verdict === 'retry' ? 'warn' : 'bad') + '">' +
+              esc(r.verdict === 'passed' ? '통과' : r.verdict === 'retry' ? '1번으로 되돌림' : '중단') + '</span>' +
+            (r.reason ? '<span>' + esc(r.reason === 'no_progress' ? '진전 없음' : r.reason === 'max_rounds' ? '최대 라운드' : r.reason === 'cancel' ? '취소' : r.reason) + '</span>' : '') +
+            '<span>' + ((Number(r.durationMs) || 0) / 1000).toFixed(1) + 's</span>' +
+          '</div>' +
+          '<p>' + esc(r.verdict === 'passed' ? '테스트 통과 · 고칠 점 0건' : (r.problems || []).join(' · ') || '—') + '</p>' +
+        '</article>' +
+      '</div>' +
+      '<div class="t3-verdict ' + (r.verdict === 'passed' ? 'pass' : r.verdict === 'retry' ? 'retry' : 'stop') + '">' +
+        icon(r.verdict === 'passed' ? 'check' : r.verdict === 'retry' ? 'refresh' : 'alert') +
+        '<span>' + esc(r.verdict === 'passed'
+          ? ('라운드 ' + (idx + 1) + ' 통과 — 테스트 ' + (rev.tests_passed || 0) + '/' + (rev.tests_total || 0) + ', 고칠 점 ' + (rev.issues_found || 0) + '건')
+          : r.verdict === 'retry'
+            ? ('라운드 ' + (idx + 1) + ' — 고칠 점 ' + (rev.issues_found || 0) + '건을 들고 1번(만들기)으로 돌아갑니다')
+            : ('라운드 ' + (idx + 1) + ' 중단 — ' + ((r.problems || []).join(' · ') || '멈췄습니다'))) + '</span>' +
+      '</div>' +
+      (issues.length
+        ? '<ul class="t3-issues">' + issues.slice(0, 6).map(function (it) {
+            return '<li><b>' + esc(it.kind || '점검') + '</b><span>' + esc((it.title || '') + (it.detail ? ' — ' + it.detail : '')) + '</span></li>';
+          }).join('') + '</ul>'
+        : '');
+    return html;
+  }
+
+  function selectRunRound(n) {
+    var d = RUN_SHEET.doc;
+    if (!d) return;
+    var lp = d.loop || {};
+    var max = Math.max(1, Math.min(5, Number(lp.maxRounds) || 1));
+    var idx = Math.max(0, Math.min(max - 1, Number(n) || 0));
+    ui.loopRound = idx;
+    var body = el('t3-round-body');
+    if (body) body.innerHTML = t3RoundBody(lp, idx);
+    var tabs = document.querySelectorAll('.t3-round');
+    Array.prototype.forEach.call(tabs, function (b) {
+      var on = Number(b.getAttribute('data-n')) === idx;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function t3RulesLine(lp) {
+    var rules = lp.rules || {};
+    return '<div class="t3-rules-line" aria-label="루프 규칙">' +
+      [['require_tests_pass', '테스트 통과'], ['require_zero_issues', '고칠 점 0'],
+       ['stop_on_no_progress', '진전 없으면 멈춤'], ['ask_before_commit_pr', '커밋·PR 승인']]
+        .map(function (p) {
+          return '<span class="' + (rules[p[0]] ? 'on' : '') + '">' + (rules[p[0]] ? '✓ ' : '· ') + p[1] + '</span>';
+        }).join('') + '</div>';
+  }
+
+  function t3Section(run) {
+    var lp = run.loop || {};
+    var rounds = lp.rounds || [];
+    if (!rounds.length && !lp.enabled) {
+      return run.kind === 'coding'
+        ? '<p class="t3-empty">' + icon('loop') + ' 이 실행은 T3 라운드 루프 없이 한 번만 검토했습니다.</p>'
+        : '';
+    }
+    var tone = t3ToneOf(lp.status);
+    var label = lp.statusLabel || LOOP_STATUS_LABEL[lp.status] || '라운드 루프';
+    var last = rounds[rounds.length - 1] || {};
+    var lastRev = last.review || {};
+    var approval = lp.approval || null;
+    return '<div class="t3-wrap" id="t3-wrap">' +
+      '<div class="t3-head">' +
+        '<span class="t3-status ' + tone + '">' + icon(lp.enabled ? 'loop' : 'doc') + esc(label) + '</span>' +
+        '<span class="t3-meta">라운드 <b>' + rounds.length + '</b>/' + (lp.maxRounds || 1) +
+          ' · 고칠 점 <b>' + (lastRev.issues_found || 0) + '</b>' +
+          ' · 테스트 <b>' + (lastRev.tests_passed || 0) + '/' + (lastRev.tests_total || 0) + '</b></span>' +
+        (lp.enabled ? '' : '<span class="t3-meta">루프 끔</span>') +
+      '</div>' +
+      '<div class="t3-rounds" role="tablist" aria-label="라운드">' + t3RoundTabs(lp) + '</div>' +
+      '<div id="t3-round-body">' + t3RoundBody(lp, Math.min(Number(ui.loopRound) || 0, rounds.length - 1)) + '</div>' +
+      t3RulesLine(lp) +
+      (approval && approval.required
+        ? '<div class="t3-approval">' + icon('shield') + '<span><b>' + esc(approval.label || '커밋 · PR 승인 대기') +
+          '</b> — ' + esc(approval.note || '커밋과 PR은 대표님 승인 뒤에만 진행합니다') + '</span></div>'
+        : (approval && approval.state === 'not_requested'
+          ? '<div class="t3-approval" style="background:var(--surface-2);color:var(--ink-3)">' + icon('shield') +
+            '<span>' + esc(approval.note || '') + '</span></div>' : '')) +
+    '</div>';
+  }
+
   function renderRunSheet(run, qid) {
     var checks = run.checks || [];
     var okN = checks.filter(function (c) { return c.ok; }).length;
@@ -4333,6 +4804,7 @@
           ((Number(run.durationMs) || 0) / 1000).toFixed(1) + 's · 종료 ' + esc(String(run.exitCode == null ? '—' : run.exitCode)) + '</span>' +
       '</div>' +
       '<p class="run-sum">' + esc(run.summary || '') + '</p>' +
+      '<div id="run-loop-box">' + t3Section(run) + '</div>' +
       '<div class="run-meta">' +
         '<div><span>담당</span><b>' + esc(run.executorWho || '—') + '</b></div>' +
         '<div><span>실행 유형</span><b>' + esc(KIND_LABEL[run.kind] || run.kind || '—') + '</b></div>' +
@@ -4373,7 +4845,8 @@
         '<button class="btn" data-act="sheet-close">닫기</button>', { kicker: 'v5.5 · 실행 상세' });
       return;
     }
-    RUN_SHEET = { doc: null, draft: '' };
+    RUN_SHEET = { doc: null, draft: '', qid: '', round: 0 };
+    ui.loopRound = 0;
     openSheet('AI 실행 상세',
       '<p class="run-loading">' + icon('clock') + '<span>실행 기록을 불러오는 중입니다…</span></p>',
       '<button class="btn" data-act="sheet-close">닫기</button>',
@@ -4627,6 +5100,8 @@
   if (TABS.indexOf(hash) >= 0) ui.tab = hash;
   if (!S.loops[ui.date]) ui.date = ANCHOR;
   if (!S.settings.notify) S.settings.notify = { start: true, approve: true };
+  if (!S.settings.loopRules) S.settings.loopRules = {};
+  applyTheme(ui.theme, { keep: true });
   render();
   persist();
 

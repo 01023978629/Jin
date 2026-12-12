@@ -19,7 +19,7 @@ Python 3 하나로 바로 뜹니다.
   · POST /api/runtime         위 상태를 data/runtime-state.json 에 영속 저장 (병합)
   · POST /api/actions/command 대표님 작업 지시를 data/command-queue.json 에 기록
   · GET  /api/queue           큐 워커 상태 · 작업 목록 · 통계 (2~3초 폴링용)
-  · POST /api/actions/command/{id}/cancel · /retry   대기 취소 · 다시 실행
+  · POST /api/actions/command/{id}/cancel · /retry · /pause · /resume   대기 취소 · 다시 실행 · 루프 일시정지/재개
   · GET  /api/runs · /api/runs/{id}   AI 실행 기록 목록 · 상세 (v5.5)
   · GET  /api/outputs/{id}    실행이 만든 초안 본문 (data/generated/{id}.md, v5.5)
   · POST /api/actions/decision 승인/보류/재시도 결정을 기록하고 필요하면 후속 작업을 큐에 넣습니다
@@ -27,6 +27,14 @@ Python 3 하나로 바로 뜹니다.
   · POST /api/scheduler       켜기/끄기 · 동기화 주기 변경 · 지금 1회 사이클(run_now)
   · GET  /api/doctor          PC 환경 자가 진단(scripts/doctor.py) 결과
   · GET  /api/logs            최근 백엔드 실행 로그 (data/server-logs.json)
+
+v5.6 — T3 라운드 검증 루프 · 중단 조건 · 일시정지
+  · coding 실행은 기본으로 T3 라운드 루프(만들기 → 검토하기 → 판정)를 돕니다.
+    요청마다 loop={enabled, maxRounds(1~5)} 를 주면 그대로 쓰고, 없으면 켜짐 · 3라운드입니다.
+    중단 조건 4종은 data/runtime-state.json 의 loop_rules 에 저장되고 화면에서 바꿉니다.
+    (require_tests_pass · require_zero_issues · stop_on_no_progress · ask_before_commit_pr)
+  · POST /api/actions/command/{id}/pause · /resume 실행 중인 루프를 단계 사이에서 멈추고 다시 폅니다.
+  · 라운드 · 고칠 점 · 테스트 통과 수 · 판정은 data/ai-runs/{run_id}.json 의 loop 블록에 남습니다.
 
 v5.5 — 실제 AI 코딩 · 초안 실행 엔진
   · scripts/ai_runner.py 가 지시 유형(auto · coding · content · sync · doctor)과
@@ -99,7 +107,7 @@ except Exception as _ai_err:                                # noqa: BLE001
     print("[ai_runner] 불러오지 못했습니다: %s" % _ai_err, flush=True)
 
 SERVER_NAME = "jin-local-backend"
-SERVER_VERSION = "1.5"
+SERVER_VERSION = "1.6"
 MODE = "local-backend"
 MAX_BODY = 2 * 1024 * 1024          # 2MB — 브라우저 상태 한 덩어리면 충분합니다
 LOG_KEEP = 200
@@ -140,6 +148,11 @@ WAKE = threading.Event()        # 새 지시 · 재실행으로 워커를 깨우
 CYCLE_LOCK = threading.Lock()   # 24시 사이클은 한 번에 하나
 SCHED_STATE = {"running": False, "last": None}
 DOCTOR_CACHE = {"at": 0.0, "doc": None}
+
+# v5.6 — 실행 중인 루프 일시정지 (작업 id → threading.Event, set 이면 멈춤)
+PAUSE_LOCK = threading.Lock()
+PAUSE_EVENTS = {}
+PAUSE_POLL = 0.2                # 일시정지 중 확인 간격(초)
 
 
 # ── 공통 ────────────────────────────────────────────────────────────────────
@@ -234,8 +247,32 @@ def runtime_default():
         "ui": {},
         "scheduler": scheduler_default(),
         "teams": {},
+        "loop_rules": loop_rules_default(),
         "note": "브라우저에서 내린 작업 지시·승인·설정·체크를 서버에 두는 파일입니다. Git에 올리지 않습니다.",
     }
+
+
+def loop_rules_default():
+    """중단 조건 4종 기본값 — ai_runner 와 같은 값을 씁니다 (엔진이 없을 때 대비)."""
+    if ai_runner is not None:
+        return ai_runner.normalize_loop_rules(None)
+    return {"require_tests_pass": True, "require_zero_issues": True,
+            "stop_on_no_progress": True, "ask_before_commit_pr": True, "maxRounds": 3}
+
+
+def normalize_loop_rules(value):
+    if ai_runner is not None:
+        return ai_runner.normalize_loop_rules(value)
+    base = loop_rules_default()
+    src = value if isinstance(value, dict) else {}
+    for k in ("require_tests_pass", "require_zero_issues", "stop_on_no_progress", "ask_before_commit_pr"):
+        if k in src:
+            base[k] = bool(src[k])
+    try:
+        base["maxRounds"] = max(1, min(5, int(src.get("maxRounds", base["maxRounds"]))))
+    except (TypeError, ValueError):
+        pass
+    return base
 
 
 def load_runtime():
@@ -258,6 +295,7 @@ def load_runtime():
         if not isinstance(base["teams"], dict):
             base["teams"] = {}
         base["scheduler"] = normalize_scheduler(base.get("scheduler"))
+        base["loop_rules"] = normalize_loop_rules(base.get("loop_rules"))
         return base
 
 
@@ -529,20 +567,107 @@ def run_doctor(port=None, cache_sec=3.0):
 # ── 24시 엔진 : 큐 ──────────────────────────────────────────────────────
 def queue_stats(items):
     st = {"queued": 0, "running": 0, "done": 0, "failed": 0, "canceled": 0, "total": len(items)}
+    paused = 0
     for i in items:
         s = i.get("status") if isinstance(i, dict) else None
         if s in st:
             st[s] += 1
+        if isinstance(i, dict) and s == "running" and i.get("paused"):
+            paused += 1
     st["active"] = st["queued"] + st["running"]
+    st["paused"] = paused
     return st
 
 
+def normalize_loop_request(loop):
+    """화면이 보낸 loop={enabled, maxRounds} 를 검사해 저장 모양으로 만듭니다."""
+    if isinstance(loop, dict):
+        out = {"enabled": bool(loop.get("enabled", True))}
+        try:
+            out["maxRounds"] = max(1, min(5, int(loop.get("maxRounds", loop.get("max_rounds", 3)))))
+        except (TypeError, ValueError):
+            out["maxRounds"] = 3
+        return out
+    if isinstance(loop, bool):
+        return {"enabled": loop, "maxRounds": 3}
+    return None
+
+
+# ── v5.6 일시정지 / 재개 ─────────────────────────────────────────────────
+def pause_event(iid, create=False):
+    with PAUSE_LOCK:
+        ev = PAUSE_EVENTS.get(iid)
+        if ev is None and create:
+            ev = threading.Event()
+            PAUSE_EVENTS[iid] = ev
+        return ev
+
+
+def set_item_flag(iid, **flags):
+    with STATE_LOCK:
+        doc = queue_doc()
+        for idx, cur in enumerate(doc["items"]):
+            if isinstance(cur, dict) and cur.get("id") == iid:
+                new = dict(cur)
+                new.update(flags)
+                if flags.get("paused") is False:
+                    new.pop("paused_at", None)
+                doc["items"][idx] = new
+                doc["updatedAt"] = now_iso()
+                write_json(QUEUE_FILE, doc)
+                return new
+    return None
+
+
+def pause_gate(iid, where=""):
+    """워커(루프)가 단계 사이마다 부릅니다 — 일시정지면 재개될 때까지 기다립니다."""
+    ev = pause_event(iid)
+    if ev is None or not ev.is_set():
+        return False
+    set_item_flag(iid, paused=True, paused_at=now_iso(), paused_where=where)
+    add_log("loop", "루프 일시정지", "%s단계 앞에서 멈췄습니다 · %s" % (where, iid))
+    t0 = time.time()
+    while ev.is_set() and not STOP.is_set():
+        time.sleep(PAUSE_POLL)
+    waited = round((time.time() - t0) * 1000)
+    set_item_flag(iid, paused=False)
+    add_log("loop", "루프 재개", "%.1f초 멈춰 있었습니다 · %s" % (waited / 1000.0, iid))
+    return True
+
+
+def pause_item(iid, paused):
+    """실행 중인 루프 작업을 일시정지 / 재개합니다."""
+    with STATE_LOCK:
+        doc = queue_doc()
+        cur = None
+        for it in doc["items"]:
+            if isinstance(it, dict) and it.get("id") == iid:
+                cur = it
+                break
+        if cur is None:
+            return {"ok": False, "error": "not_found", "message": "그 작업을 찾지 못했습니다"}
+        status = cur.get("status")
+        if status != "running":
+            msg = ("아직 시작하지 않은 작업입니다 — 대기 중이면 취소를 쓸 수 있습니다" if status == "queued"
+                   else "이미 끝난 작업입니다")
+            return {"ok": False, "error": "not_running", "message": msg, "item": cur}
+    ev = pause_event(iid, create=True)
+    if paused:
+        ev.set()
+    else:
+        ev.clear()
+    new = set_item_flag(iid, paused=bool(paused))
+    add_log("command", "루프 일시정지 요청" if paused else "루프 재개 요청", tail((cur or {}).get("text"), 80))
+    return {"ok": True, "mode": "paused" if paused else "resumed", "item": new or cur}
+
+
 def enqueue_command(text, team="auto", who="", source="api", kind="지시", ref="", item_id=None,
-                    run_kind="", repo=""):
+                    run_kind="", repo="", loop=None):
     """큐에 새 지시를 넣고 워커를 깨웁니다. 이미 열려 있는 큐 문서를 안전하게 다룹니다.
 
     run_kind 는 실행 유형(auto · coding · content · sync · doctor), repo 는 코딩 대상 저장소입니다.
     kind 는 화면에 보이는 분류 라벨(지시 · 후속)이고, 둘은 다른 값입니다.
+    loop 는 T3 라운드 루프 설정({enabled, maxRounds}) — 코딩 실행에만 적용됩니다.
     """
     import uuid
     item = {
@@ -560,6 +685,10 @@ def enqueue_command(text, team="auto", who="", source="api", kind="지시", ref=
         item["run_kind"] = run_kind[:20]
     if repo:
         item["repo"] = repo[:20]
+    if loop is not None:
+        cfg = normalize_loop_request(loop)
+        if cfg:
+            item["loop"] = cfg
     if ref:
         item["ref"] = ref[:80]
     with STATE_LOCK:
@@ -640,18 +769,45 @@ def run_command_action(item):
                 "게시 전 가드 통과 · 금지 문구 0 · 개인정보 0", {"guard": g})
 
     if ai_runner is not None:
+        rt = load_runtime()
+        loop_cfg = dict(item.get("loop") or {})
+        loop_cfg["rules"] = rt.get("loop_rules") or loop_rules_default()
+        iid = item.get("id") or ""
+
+        def should_stop():
+            """실행 중 취소 요청이면 다음 단계로 가지 않습니다."""
+            with STATE_LOCK:
+                for it in queue_doc().get("items") or []:
+                    if isinstance(it, dict) and it.get("id") == iid:
+                        return bool(it.get("cancel_requested"))
+            return STOP.is_set()
+
         doc = ai_runner.run(kind=item.get("run_kind") or "auto",
                             repo=item.get("repo") or "Jin",
                             text=text,
-                            queue_id=item.get("id") or "",
+                            queue_id=iid,
                             executor=item.get("executor") or "",
                             executor_who=item.get("executor_who") or "",
-                            adapters={"sync": do_sync, "doctor": run_doctor})
+                            adapters={"sync": do_sync, "doctor": run_doctor},
+                            loop=loop_cfg,
+                            pause_check=(lambda where: pause_gate(iid, where)),
+                            should_stop=should_stop)
         detail = dict(doc.get("detail") or {})
         detail["runId"] = doc.get("id")
         detail["kind"] = doc.get("kind")
         detail["repo"] = doc.get("repo")
         detail["exitCode"] = doc.get("exitCode")
+        lp = doc.get("loop") or {}
+        detail["loop"] = {
+            "enabled": bool(lp.get("enabled")),
+            "status": lp.get("status", ""),
+            "statusLabel": lp.get("statusLabel", ""),
+            "verdict": lp.get("verdict", ""),
+            "roundsRun": lp.get("roundsRun", 0),
+            "maxRounds": lp.get("maxRounds", 0),
+            "summary": lp.get("summary", ""),
+            "approval": lp.get("approval") or None,
+        }
         return bool(doc.get("ok")), doc.get("mode") or "error", doc.get("summary") or "", detail
 
     # 엔진을 불러오지 못한 PC — 예전처럼 안전한 점검만 합니다.
@@ -744,11 +900,23 @@ def finish_item(item):
                     "executor": item.get("executor"),
                     "executor_who": item.get("executor_who"),
                 })
+                lp = (detail.get("loop") if isinstance(detail, dict) else None)
+                if isinstance(lp, dict) and lp:
+                    merged = dict(cur.get("loop") or {})
+                    merged.update({k: lp[k] for k in ("enabled", "status", "statusLabel", "verdict",
+                                                     "roundsRun", "maxRounds", "summary", "approval")
+                                   if k in lp})
+                    new["loop"] = merged
+                new.pop("paused", None)
+                new.pop("paused_at", None)
+                new.pop("paused_where", None)
                 new.pop("cancel_requested", None)
                 doc["items"][idx] = new
                 break
         doc["updatedAt"] = now_iso()
         write_json(QUEUE_FILE, doc)
+    with PAUSE_LOCK:
+        PAUSE_EVENTS.pop(item.get("id") or "", None)
 
     label = "취소됨" if (summary or "").startswith("실행 중 취소") else ("완료" if ok else "실패")
     add_log("command", "작업 %s · %s" % (label, item.get("executor_who") or ""),
@@ -801,8 +969,13 @@ def retry_item(iid):
             new["at"] = now_iso()
             new["retried"] = int(cur.get("retried") or 0) + 1
             for k in ("started_at", "finished_at", "duration_ms", "result_summary", "result",
-                      "mode", "handoff", "cancel_requested", "run_id"):
+                      "mode", "handoff", "cancel_requested", "run_id", "paused", "paused_at", "paused_where"):
                 new.pop(k, None)
+            # 루프 설정은 지키고, 지난 라운드 결과 요약은 지웁니다
+            lp = new.get("loop")
+            if isinstance(lp, dict) and lp:
+                new["loop"] = {"enabled": bool(lp.get("enabled", True)),
+                               "maxRounds": lp.get("maxRounds", 3)}
             doc["items"][idx] = new
             doc["updatedAt"] = now_iso()
             write_json(QUEUE_FILE, doc)
@@ -1235,6 +1408,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_command()
         if path.startswith("/api/actions/command/") and method == "POST":
             return self._api_command_action(path)
+        if path.startswith("/api/actions/command/") and method == "GET":
+            return self._api_command_get(path)
         if path == "/api/actions/decision" and method == "POST":
             return self._api_decision()
         if path == "/api/queue":
@@ -1284,6 +1459,8 @@ class Handler(BaseHTTPRequestHandler):
                 "logs": len(logs),
             },
             "queue": queue_stats(q.get("items") or []),
+            "loop": {"rules": rt.get("loop_rules") or loop_rules_default(),
+                     "paused": len([1 for ev in list(PAUSE_EVENTS.values()) if ev.is_set()])},
             "ai": {"engine": AI_ENGINE,
                     "runs": len(list(AI_RUNS_DIR.glob("*.json"))) if AI_RUNS_DIR.is_dir() else 0,
                     "outputs": len(list(GENERATED_DIR.glob("*.md"))) if GENERATED_DIR.is_dir() else 0},
@@ -1359,6 +1536,11 @@ class Handler(BaseHTTPRequestHandler):
                         rt["settings"][k] = v
             if isinstance(body.get("ui"), dict):
                 rt["ui"].update(body["ui"])
+            if isinstance(body.get("loop_rules"), dict):
+                rt["loop_rules"] = normalize_loop_rules(dict(rt.get("loop_rules") or {}, **{
+                    k: v for k, v in body["loop_rules"].items()
+                    if k in ("require_tests_pass", "require_zero_issues", "stop_on_no_progress",
+                             "ask_before_commit_pr", "maxRounds")}))
             if isinstance(body.get("note"), str):
                 rt["note"] = body["note"][:400]
             rt["savedAt"] = now_iso()
@@ -1371,7 +1553,8 @@ class Handler(BaseHTTPRequestHandler):
                len(st.get("phrases") or []),
                repr([(a.get("id"), a.get("mode")) for a in (st.get("autonomy") or [])]),
                (st.get("limit") or {}).get("threshold"),
-               st.get("contact"))
+               st.get("contact"),
+               repr(sorted((rt.get("loop_rules") or {}).items())))
         if sig != RUNTIME_SIG["sig"]:
             RUNTIME_SIG["sig"] = sig
             add_log("runtime", "화면 상태 저장",
@@ -1396,14 +1579,17 @@ class Handler(BaseHTTPRequestHandler):
         repo = str(body.get("repo") or "Jin").strip()
         if repo not in ("Jin", "manmool", "hyeonjang"):
             return self._err(400, "bad_repo", "repo 는 Jin · manmool · hyeonjang 중 하나입니다")
+        loop_cfg = normalize_loop_request(body.get("loop"))
+        if body.get("loop") is not None and loop_cfg is None:
+            return self._err(400, "bad_loop", "loop 는 {enabled, maxRounds(1~5)} 또는 true/false 입니다")
         item = enqueue_command(text, team=team, who=who,
                                source=str(body.get("source") or "ui")[:40], item_id=wanted_id,
-                               run_kind=run_kind, repo=repo)
+                               run_kind=run_kind, repo=repo, loop=loop_cfg)
         with STATE_LOCK:
             rt = load_runtime()
             order = {"id": item["id"], "at": item["at"][11:16], "text": item["text"],
                      "team": item["team"], "who": item["who"], "status": "queued", "origin": "rep",
-                     "run_kind": run_kind, "repo": repo}
+                     "run_kind": run_kind, "repo": repo, "loop": loop_cfg or {}}
             rt["orders"] = ([order] + [o for o in rt["orders"] if o.get("id") != order["id"]])[:RUNTIME_KEEP]
             rt["savedAt"] = item["at"]
             write_json(RUNTIME_FILE, rt)
@@ -1419,20 +1605,34 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _api_command_action(self, path):
-        """POST /api/actions/command/{id}/cancel · /retry"""
+        """POST /api/actions/command/{id}/cancel · /retry · /pause · /resume"""
         tail_part = path[len("/api/actions/command/"):].strip("/")
         bits = [b for b in tail_part.split("/") if b]
-        if len(bits) != 2 or bits[1] not in ("cancel", "retry"):
+        if len(bits) != 2 or bits[1] not in ("cancel", "retry", "pause", "resume"):
             return self._err(404, "not_found", "없는 API 입니다: " + path)
         iid, verb = unquote(bits[0]), bits[1]
-        result = cancel_item(iid) if verb == "cancel" else retry_item(iid)
+        if verb == "cancel":
+            result = cancel_item(iid)
+        elif verb == "retry":
+            result = retry_item(iid)
+        else:
+            result = pause_item(iid, verb == "pause")
         if not result.get("ok"):
-            return self._json(result, 409 if result.get("error") in ("already_running", "not_cancelable") else 404)
+            return self._json(result, 409 if result.get("error") in
+                              ("already_running", "not_cancelable", "not_running") else 404)
         doc = queue_doc()
         result.update({"stats": queue_stats(doc.get("items") or []),
                        "items": doc.get("items") or [],
                        "logs": (read_json(LOGS_FILE, {"logs": []}).get("logs") or [])[:8]})
         return self._json(result)
+
+    def _api_command_get(self, path):
+        """GET /api/actions/command/{id} — 작업 하나의 지금 상태(일시정지 여부 포함)."""
+        iid = unquote(path[len("/api/actions/command/"):].strip("/"))
+        for it in queue_doc().get("items") or []:
+            if isinstance(it, dict) and it.get("id") == iid:
+                return self._json({"ok": True, "item": it})
+        return self._err(404, "not_found", "그 작업을 찾지 못했습니다")
 
     def _api_queue(self):
         doc = queue_doc()
