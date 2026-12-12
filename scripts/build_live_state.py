@@ -298,6 +298,9 @@ def build(sources, anchor, now):
     shorts = load(os.path.join(sources, "shorts.json"), {}) or {}
     verified = load(os.path.join(sources, "verified.json"), {}) or {}
     postings = parse_postings(read_text(os.path.join(sources, "postings.md")))
+    worklog_text = read_text(os.path.join(sources, "drive/worklog.csv"))
+    worklog_rows = max(0, len([l for l in worklog_text.splitlines() if l.strip()]) - 1) if worklog_text else 0
+    worklog_typo = ("대종로 12 7" in worklog_text) if worklog_text else None
     meta = load(os.path.join(sources, "meta.json"), {}) or {}
 
     jobs = ledger_jobs(ledger)
@@ -629,7 +632,9 @@ def build(sources, anchor, now):
          "kind": "지원사업", "team": "lead", "step": 4, "date": anchor, "wait": "6일 남음", "status": "pending"},
         {"id": "ap2", "outputId": "o-blog24", "title": "네이버 블로그 11월 저조회수 24편 수정안", "detail": "제목·첫 문장 수정안 24편 · 중복 1쌍 · 원문은 그대로 두고 수정안만 만듭니다",
          "kind": "블로그", "team": "promo", "step": 3, "date": anchor, "wait": "15시간 대기", "status": "pending"},
-        {"id": "ap3", "outputId": "o-filefix", "title": "작업이력.csv 대종로 표기 바로잡기", "detail": "\"대종로 12 7\" → \"대종로 127\" · 원본 백업 후 한 줄만 고칩니다",
+        {"id": "ap3", "outputId": "o-filefix", "title": "작업이력.csv 대종로 표기 바로잡기",
+         "detail": ("\"대종로 12 7\" → \"대종로 127\" · 원본 백업 후 한 줄만 고칩니다" if worklog_typo is not False
+                    else "표기를 다시 확인해야 합니다 — 파일에서 \"대종로 12 7\"을 찾지 못했습니다"),
          "kind": "자료", "team": "field", "step": 4, "date": anchor, "wait": "1시간 대기", "status": "pending"},
     ]
 
@@ -793,7 +798,9 @@ def build(sources, anchor, now):
             {"id": "calendar", "label": "구글 캘린더", "detail": "3dncjf · 향후 14일 %d건" % len(cal), "at": ""},
             {"id": "weather", "label": "Apple Weather", "detail": "대전 · %s° · %s" % (now_w.get("temperature_c", "—"), pm_text),
              "at": (now_w.get("time") or "")[11:16]},
-            {"id": "drive", "label": "구글 드라이브", "detail": "장부 %d건 · 문서 %s건 · 호출 %s회" % (len(jobs), docs.get("count"), hub.get("count")),
+            {"id": "drive", "label": "구글 드라이브",
+             "detail": "장부 %d건 · 문서 %s건 · 작업이력 %s줄 · 호출 %s회" %
+                       (len(jobs), docs.get("count"), (worklog_rows or "—"), hub.get("count")),
              "at": (docs.get("builtAt") or "")[11:16]},
             {"id": "github", "label": "깃허브", "detail": "manmool · hyeonjang · Jin 커밋 %d건" % len(commits.get(anchor, [])), "at": ""},
             {"id": "publish", "label": "게시기록 · 쇼츠", "detail": "게시 %d줄 · 쇼츠 %d편" % (len(postings), len(shorts.get("items") or [])), "at": ""},

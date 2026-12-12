@@ -44,7 +44,7 @@ python scripts/build_live_state.py --check                    # 3) 개인정보 
 | 화면 | 값의 출처 |
 |---|---|
 | 날씨·미세먼지·시간별 예보 | Apple Weather + AirKorea (`weather` 명령) |
-| 오늘 현장 · 루프 태스크 | 캘린더, 장부(`ledger.json`), 문서 색인(`docs.json`), 게시기록, 쇼츠 목록 |
+| 오늘 현장 · 루프 태스크 | 캘린더, 장부(`ledger.json`), 작업이력(`worklog.csv`), 문서 색인(`docs.json`), 게시기록, 쇼츠 목록 |
 | 팀별 '오늘 처리 N / M건' | 실제 처리 건수(머지·커밋·장부 완료·사진·게시 줄) ÷ **일일 목표(설정값)** |
 | 카톡봇 상태(읽음·오류) | `state.json` 의 `health` |
 | PR·머지·CI | 깃허브 PR 상태(머지 시각·변경 줄 수) |

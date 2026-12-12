@@ -17,6 +17,7 @@
   drive/docs.json      견적·내역서·계약 문서 색인
   drive/hub_usage.json 이번 달 플러그인 호출 수
   postings.md          홍보_게시기록.md 원문
+  drive/worklog.csv    작업이력.csv 원문
   shorts.json          오늘 공개한 쇼츠 목록(있으면). 없으면 이전 것을 그대로 둡니다.
 
 원칙
@@ -43,6 +44,7 @@ DRIVE_FILES = [
     ("docs.json", "drive/docs.json"),
     ("hub_usage.json", "drive/hub_usage.json"),
     ("홍보_게시기록.md", "postings.md"),
+    ("작업이력.csv", "drive/worklog.csv"),
 ]
 
 REPOS = ["01023978629/manmool", "01023978629/hyeonjang"]
@@ -169,6 +171,8 @@ def collect_drive(out):
             continue
         target = os.path.join(out, rel)
         os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.exists(target):
+            os.remove(target)                      # gog 는 같은 경로에 덮어쓰지 않습니다
         # gog 파일 경로는 워크스페이스 루트 기준입니다.
         gog_out = os.path.abspath(target)
         if not gog_out.startswith("/workspace/"):
