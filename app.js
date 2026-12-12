@@ -16,6 +16,10 @@
 
   var TABS = ['loop', 'team', 'outputs', 'settings'];
   var STORAGE_KEY = 'manmul-jin.v5';
+  var MODE_KEY = 'manmul-jin.mode';
+  var MODE = window.JIN_MODE === 'live' ? 'live' : 'demo';
+  var META = window.JIN_META || {};
+  var BOOT = window.JIN_BOOT || { error: '' };
   var DEMO = JSON.parse(JSON.stringify(window.MOCK_STATE || {}));
   var ANCHOR = DEMO.demoDate || '2026-12-12';
   var DOW = ['일', '월', '화', '수', '목', '금', '토'];
@@ -32,10 +36,13 @@
   var OUT_LABEL = { pending: '승인 대기', working: '진행 중', done: '완료', held: '보류' };
   var OUT_TONE = { pending: 'wait', working: 'live', done: 'done', held: 'hold' };
   var TYPE_META = {
-    promo: { icon: 'camera', label: '7채널 초안' },
+    promo: { icon: 'camera', label: '채널 초안' },
     notice: { icon: 'doc', label: '고객 안내문' },
     pr: { icon: 'branch', label: '깃허브 PR' },
-    video: { icon: 'video', label: '쇼츠' }
+    video: { icon: 'video', label: '쇼츠' },
+    blog: { icon: 'doc', label: '블로그 정리' },
+    grant: { icon: 'won', label: '지원사업' },
+    file: { icon: 'doc', label: '자료 정리' }
   };
 
   var ui = {
@@ -60,7 +67,8 @@
       var raw = window.localStorage.getItem(STORAGE_KEY);
       if (!raw) return base;
       var saved = JSON.parse(raw);
-      if (!saved || saved.v !== 5 || !saved.state) return base;
+      /* 저장값은 같은 모드일 때만 씁니다 (LIVE 저장값이 데모 화면을 덮지 않도록) */
+      if (!saved || saved.v !== 5 || !saved.state || saved.mode !== MODE) return base;
       if (!saved.state.loops || !saved.state.teams) return base;
       var st = saved.state;
       if (saved.ui) {
@@ -75,6 +83,7 @@
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
         v: 5,
+        mode: MODE,
         state: S,
         ui: { tab: ui.tab, date: ui.date }
       }));
@@ -973,7 +982,7 @@
           '<span class="org-role">' + esc(role) + '</span>' +
           '<strong>' + esc(t.who) + '</strong>' +
           '<small>' + esc(t.area) + '</small>' +
-          '<span class="org-state ' + esc(t.state) + '">' + esc(teamStateLabel(t.state)) + ' · ' + t.usage + '%</span>' +
+          '<span class="org-state ' + esc(t.state) + '">' + esc(teamStateLabel(t.state)) + ' · ' + esc(usageText(t)) + '</span>' +
         '</button>';
     }
 
@@ -1003,21 +1012,26 @@
 
   function pipelineStages() {
     var pending = pendingApprovals(ANCHOR).length;
-    var working = (S.outputs || []).filter(function (o) { return o.status === 'working'; }).length;
-    var doneToday = (S.outputs || []).filter(function (o) { return o.status === 'done' && String(o.at).indexOf('12/12') === 0; }).length;
-    var casesToday = (S.cases || []).filter(function (c) { return c.date >= '2026-12-11'; });
+    var working = (S.outputs || []).filter(function (o) { return o.status === 'working'; });
+    var mdNow = mdLabel(ANCHOR);
+    var doneToday = (S.outputs || []).filter(function (o) { return o.status === 'done' && String(o.at).indexOf(mdNow) === 0; });
+    var casesToday = (S.cases || []).filter(function (c) { return c.date >= addDays(ANCHOR, -1); });
 
     var collectItems = casesToday.slice(0, 2).map(function (c) { return c.title + ' · ' + c.photos.length + '장'; });
     var approveItems = pendingApprovals(ANCHOR).map(function (a) { return a.title; });
-    var publishItems = (S.outputs || []).filter(function (o) { return o.status === 'done' && String(o.at).indexOf('12/12') === 0; })
-      .map(function (o) { return o.title; });
+    var reviewItems = (S.outputs || []).filter(function (o) {
+      return (o.type === 'promo' || o.type === 'blog') && o.status !== 'done';
+    }).map(function (o) { return o.title; });
 
     return [
-      { id: 'collect', name: '사진 수집', owner: '현장·정산팀', who: '코덱스2', tone: 'done', count: casesToday.length + '묶음', items: collectItems, note: '드라이브 감시 · EXIF 제거' },
-      { id: 'draft', name: '초안 생성', owner: '홍보·콘텐츠팀', who: '코덱스1', tone: working ? 'live' : 'done', count: working + '건', items: (S.outputs || []).filter(function (o) { return o.status === 'working'; }).map(function (o) { return o.title; }), note: '7채널 · 쇼츠 · 가드' },
-      { id: 'review', name: '총괄 검수', owner: '총괄 팀장', who: '클로드', tone: 'done', count: '1건', items: ['대종로 초안 7개 · 가드 통과'], note: '문구 · 금액 · 링크 확인' },
-      { id: 'approve', name: '대표 승인', owner: '전우철 대표', who: '대표', tone: pending ? 'wait' : 'done', count: pending + '건', items: approveItems, note: '되돌리기 힘든 일' },
-      { id: 'publish', name: '채널 게시', owner: '채널 실행팀', who: '피클', tone: doneToday ? 'done' : 'idle', count: doneToday + '건', items: publishItems.concat(['유튜브 예약 10편']), note: '게시 · 예약 · 원장' }
+      { id: 'collect', name: '사진 수집', owner: '홍보·콘텐츠팀', who: '코덱스1', tone: 'done', count: casesToday.length + '묶음', items: collectItems, note: '드라이브 감시 · EXIF 제거' },
+      { id: 'draft', name: '초안 생성', owner: '홍보·콘텐츠팀', who: '코덱스1', tone: working.length ? 'live' : 'done', count: working.length + '건',
+        items: working.map(function (o) { return o.title; }), note: '채널 초안 · 쇼츠 · 가드' },
+      { id: 'review', name: '총괄 검수', owner: '총괄 팀장', who: '클로드', tone: reviewItems.length ? 'live' : 'done', count: reviewItems.length + '건',
+        items: reviewItems, note: '문구 · 금액 · 링크 확인' },
+      { id: 'approve', name: '대표 승인', owner: S.profile.name + ' 대표', who: '대표', tone: pending ? 'wait' : 'done', count: pending + '건', items: approveItems, note: '되돌리기 힘든 일' },
+      { id: 'publish', name: '채널 게시', owner: '채널 실행팀', who: '피클', tone: doneToday.length ? 'done' : 'idle', count: doneToday.length + '건',
+        items: doneToday.map(function (o) { return o.title; }), note: '게시 · 예약 · 원장' }
     ];
   }
 
@@ -1041,14 +1055,25 @@
       '</section>';
   }
 
+  function usagePctOf(t) {
+    if (typeof t.count === 'number' && t.target) return Math.round(t.count / t.target * 100);
+    return Number(t.usage) || 0;
+  }
+  function usageText(t) {
+    if (typeof t.count === 'number' && t.target) return '오늘 ' + t.count + ' / ' + t.target + (t.unit || '건');
+    return (Number(t.usage) || 0) + '%';
+  }
   function meter(w) {
     var limit = teamLimitPct();
+    var pct = usagePctOf(w);
+    var real = (typeof w.count === 'number' && w.target);
     return '' +
       '<div class="meter-line">' +
-        '<div class="meter-top"><span>오늘 한도</span><b>' + w.usage + '%</b></div>' +
-        '<div class="meter"><i class="' + (w.usage >= limit ? 'hot' : '') + '" style="width:' + Math.min(100, w.usage) + '%"></i>' +
+        '<div class="meter-top"><span>' + (real ? '오늘 처리' : '오늘 한도') + '</span><b>' + esc(usageText(w)) + '</b></div>' +
+        '<div class="meter"><i class="' + (pct >= limit ? 'hot' : '') + '" style="width:' + Math.max(2, Math.min(100, pct)) + '%"></i>' +
           '<span class="meter-mark" style="left:' + limit + '%" title="교대 기준 ' + limit + '%"></span></div>' +
-        '<p class="meter-note">' + limit + '%에서 다음 모델로 교대 · ' + esc((S.settings.limit && S.settings.limit.reset) || '매일 00:00') + ' 리셋</p>' +
+        '<p class="meter-note">' + (real ? '일일 목표 ' + w.target + (w.unit || '건') + ' · ' : '') +
+          limit + '%에서 다음 모델로 교대 · ' + esc((S.settings.limit && S.settings.limit.reset) || '매일 00:00') + ' 리셋</p>' +
       '</div>';
   }
 
@@ -1162,7 +1187,7 @@
       '<div class="stack">' +
         '<div class="summary-row">' +
           '<div class="sum-card' + (pending ? ' wait' : '') + '"><span>' + icon('approve') + '승인 대기</span><b>' + pending + ' 건</b><em>되돌리기 힘든 일만 모았습니다</em></div>' +
-          '<div class="sum-card"><span>' + icon('check') + '오늘 완료</span><b>' + done + ' 건</b><em>팀이 끝까지 처리</em></div>' +
+          '<div class="sum-card"><span>' + icon('check') + '완료 결과</span><b>' + done + ' 건</b><em>팀이 끝까지 처리</em></div>' +
           '<div class="sum-card"><span>' + icon('shield') + '가드</span><b>' + guardSummary() + '</b><em>동·호수 · 금지 문구</em></div>' +
         '</div>' +
         (pending ? bulkBar(pending) : '') +
@@ -1268,18 +1293,25 @@
         }).join('') + '</ul>' +
         '<p class="pr-url">' + icon('branch') + '<span>' + esc(o.url || '') + '</span></p>' +
         '<button class="pv-cta" data-act="pr-open" data-id="' + esc(o.id) + '">' + icon('eye') + 'PR 상세 · 변경 파일<' + '/button>';
+    } else if (o.type === 'video') {
+      body = '' +
+        '<div class="slot-list">' + (o.slots || []).map(function (s) {
+          return '<span class="slot">' + icon('clock') + esc(s) + '</span>';
+        }).join('') + '</div>' +
+        '<div class="guard-line">' + icon('check') + esc(o.ledgerNote || ('게시기록 원장 등록 · 예약 ' + (o.reserved || 0) + '편')) + '</div>';
     } else {
       body = '' +
         '<div class="slot-list">' + (o.slots || []).map(function (s) {
           return '<span class="slot">' + icon('clock') + esc(s) + '</span>';
         }).join('') + '</div>' +
-        '<div class="guard-line">' + icon('check') + '게시기록 원장 등록 · 예약 ' + (o.reserved || 0) + '편</div>';
+        '<p class="out-note">' + esc(o.note || '승인하면 실행 큐로 넘어갑니다. 되돌리기 힘든 일은 이 화면에서만 결정합니다.') + '</p>';
     }
 
+    var editable = (o.type === 'promo' || o.type === 'notice' || o.type === 'pr');
     var actions = '';
     if (o.status === 'pending') {
       actions = '<button class="btn btn-primary btn-sm" data-act="out-approve" data-id="' + esc(o.id) + '">' + icon('approve') + '승인 실행</button>' +
-        '<button class="btn btn-sm btn-warn" data-act="out-edit" data-id="' + esc(o.id) + '">' + icon('edit') + '수정</button>' +
+        (editable ? '<button class="btn btn-sm btn-warn" data-act="out-edit" data-id="' + esc(o.id) + '">' + icon('edit') + '수정</button>' : '') +
         '<button class="btn btn-sm" data-act="out-hold" data-id="' + esc(o.id) + '">보류</button>';
     } else if (o.status === 'held') {
       actions = '<button class="btn btn-sm" data-act="out-restore" data-id="' + esc(o.id) + '">' + icon('refresh') + '다시 올리기</button>' +
@@ -1413,14 +1445,38 @@
         '</div>';
     }).join('');
 
-    var budgetPct = Math.round(st.budget.used / st.budget.limit * 100);
+    var budgetPct = st.budget.limit ? Math.round(st.budget.used / st.budget.limit * 100) : 0;
+    var budgetCap = st.budget.caption || '오늘 공용 한도';
     var todayTeam = S.teams.map(function (t) {
-      return '<div class="limit-cell"><span>' + esc(t.who) + '</span><b>' + t.usage + '%</b></div>';
+      return '<div class="limit-cell"><span>' + esc(t.who) + '</span><b>' + esc(usageText(t)) + '</b></div>';
+    }).join('');
+
+    var modeSrc = ((META.sources) || []).map(function (s) {
+      return '<li><b>' + esc(s.label) + '</b><span>' + esc(s.detail) + '</span>' + (s.at ? '<em>' + esc(s.at) + '</em>' : '') + '</li>';
     }).join('');
 
     return '' +
       '<div class="settings">' +
         '<div class="col">' +
+          '<section class="card mode-card">' +
+            '<div class="card-head"><h2>' + icon('link') + '데이터 모드</h2><span class="sub">' +
+              (MODE === 'live' ? 'LIVE · 동기화 ' + esc(META.generatedLabel || '—') : 'DEMO') + '</span></div>' +
+            '<div class="mode-switch" role="group" aria-label="데이터 모드">' +
+              '<button class="mode-btn' + (MODE === 'live' ? ' on' : '') + '" data-act="mode-set" data-mode="live" aria-pressed="' + (MODE === 'live') + '">' +
+                icon('bolt') + '<b>LIVE 데이터</b><small>data/live-state.json</small></button>' +
+              '<button class="mode-btn' + (MODE === 'demo' ? ' on' : '') + '" data-act="mode-set" data-mode="demo" aria-pressed="' + (MODE === 'demo') + '">' +
+                icon('doc') + '<b>데모 데이터</b><small>data/mock-state.js</small></button>' +
+            '</div>' +
+            (MODE === 'live'
+              ? '<ul class="mode-src">' + modeSrc + '</ul>' +
+                '<p class="mode-note">' + icon('clock') + '마지막 동기화 <b>' + esc(META.generatedLabel || '—') + '</b>' +
+                  ((META.collector && META.collector.collectedAt) ? ' · 원천 수집 ' + esc(String(META.collector.collectedAt).slice(11, 16)) : '') + '</p>' +
+                '<button class="btn btn-sm" data-act="live-refresh">' + icon('refresh') + '지금 새로고침</button>'
+              : '<p class="mode-note">' + icon('alert') + '데모 데이터로 보고 있습니다.' +
+                (BOOT.error ? ' (LIVE 불러오기 실패: ' + esc(BOOT.error) + ')' : '') + '</p>' +
+                '<button class="btn btn-sm" data-act="mode-set" data-mode="live">' + icon('bolt') + 'LIVE 데이터로 전환</button>') +
+            '<p class="order-hint">LIVE는 저장소의 <b>data/live-state.json</b> 하나만 읽습니다. 동·호수·고객 이름·금액은 이 파일에 넣지 않습니다.</p>' +
+          '</section>' +
           '<section class="card">' +
             '<div class="card-head"><h2>' + icon('clock') + '5단계 일별 루프 시간표</h2><span class="sub">' +
               st.schedule.filter(function (s) { return s.on; }).length + ' / 5 켜짐</span></div>' +
@@ -1463,8 +1519,9 @@
             '<div class="card-head"><h2>' + icon('bolt') + '70% 한도 교대 규칙</h2><span class="sub">' + limit + '% 기준</span></div>' +
             '<div class="limit-row">' +
               '<div class="limit-gauge">' +
-                '<div class="meter-top"><span>오늘 공용 한도</span><b>' + st.budget.used + ' / ' + st.budget.limit + ' 호출</b></div>' +
-                '<div class="meter"><i style="width:' + budgetPct + '%"></i></div>' +
+                '<div class="meter-top"><span>' + esc(budgetCap) + '</span><b>' + st.budget.used + (st.budget.limit ? ' / ' + st.budget.limit : '') + ' 호출</b></div>' +
+                '<div class="meter"><i style="width:' + (st.budget.limit ? budgetPct : 100) + '%;' + (st.budget.limit ? '' : 'opacity:.45') + '"></i></div>' +
+                (st.budget.note ? '<p class="meter-note">' + esc(st.budget.note) + '</p>' : '' ) +
               '</div>' +
               '<label class="limit-input"><span>교대 기준</span><input class="input num-input" type="number" min="40" max="95" step="5" id="limit-threshold" value="' + limit + '" data-act="limit-threshold" /><em>%</em></label>' +
             '</div>' +
@@ -1509,7 +1566,7 @@
             '<div class="save-bar">' +
               '<span class="hint">바꾼 설정은 이 브라우저에만 저장됩니다.</span>' +
               '<span class="save-actions">' +
-                '<button class="btn btn-ghost btn-sm" data-act="reset-demo">' + icon('refresh') + (ui.resetArmed ? '한 번 더 누르면 초기화' : '데모 초기화') + '</button>' +
+                '<button class="btn btn-ghost btn-sm" data-act="reset-demo">' + icon('refresh') + (ui.resetArmed ? '한 번 더 누르면 되돌립니다' : (MODE === 'live' ? 'LIVE 값으로 되돌리기' : '데모 초기화')) + '</button>' +
                 '<button class="btn btn-primary btn-sm" data-act="save-settings">' + icon('check') + '저장</button>' +
               '</span>' +
             '</div>' +
@@ -1541,9 +1598,32 @@
     live.classList.toggle('is-paused', working === 0);
     live.innerHTML = '<i></i>' + (working === S.teams.length ? S.teams.length + 'AI 팀 가동' : working + '/' + S.teams.length + ' 팀 가동');
 
-    var usagePct = Math.round(S.settings.budget.used / S.settings.budget.limit * 100);
-    el('side-usage-text').textContent = S.settings.budget.used + ' / ' + S.settings.budget.limit;
-    el('side-usage-bar').style.width = usagePct + '%';
+    var budget = S.settings.budget || { used: 0, limit: 0 };
+    var usagePct = budget.limit ? Math.round(budget.used / budget.limit * 100) : 0;
+    var cap = el('side-usage-cap');
+    if (cap) cap.textContent = budget.caption || '오늘 한도';
+    el('side-usage-text').textContent = budget.limit ? (budget.used + ' / ' + budget.limit) : (budget.used + '건');
+    el('side-usage-bar').style.width = (budget.limit ? usagePct : 100) + '%';
+    el('side-usage-bar').style.opacity = budget.limit ? '1' : '.45';
+
+    var pill = el('demo-pill');
+    if (pill) {
+      if (MODE === 'live') {
+        pill.className = 'pill pill-live';
+        pill.innerHTML = '<i></i>LIVE · ' + esc(META.generatedLabel || '동기화');
+        pill.title = 'LIVE 데이터 · ' + (META.generatedAt || '') + ' · data/live-state.json';
+      } else {
+        pill.className = 'pill pill-muted';
+        pill.textContent = 'DEMO';
+        pill.title = '데모 데이터 · ' + (BOOT.error ? ('LIVE 불러오기 실패: ' + BOOT.error) : '설정에서 데모를 골랐습니다');
+      }
+    }
+    var sideSrc = el('side-source');
+    if (sideSrc) {
+      sideSrc.textContent = MODE === 'live'
+        ? 'LIVE · 동기화 ' + (META.generatedLabel || '—')
+        : '데모 데이터 · ' + ANCHOR;
+    }
 
     var badges = {
       loop: pendingApprovals(ui.date).length,
@@ -1679,9 +1759,11 @@
             }).join('') + '</ul>'
           : '<div class="empty-state sm">' + icon('list') + '<b>오늘 처리한 일이 아직 없어요</b><small>3단계가 시작되면 여기에 쌓입니다.</small></div>') +
       '</div>' +
-      '<div class="ts-block"><p class="ts-label">' + icon('bolt') + '한도 사용 추이 <em>오늘 ' + t.usage + '%</em></p>' +
+      '<div class="ts-block"><p class="ts-label">' + icon('bolt') + '처리 추이 <em>' + esc(usageText(t)) + '</em></p>' +
         '<div class="spark">' + hist.map(function (v) {
-          return '<span class="spark-col"><em>' + v + '</em><i class="spark-bar' + (v >= limit ? ' hot' : '') + '" style="height:' + Math.max(8, Math.min(100, v)) + '%" title="' + v + '%"></i></span>';
+          var u = t.unit || '%';
+          var h = t.target ? Math.min(100, Math.round(v / t.target * 100)) : Math.min(100, v);
+          return '<span class="spark-col"><em>' + v + '</em><i class="spark-bar' + (v >= limit ? ' hot' : '') + '" style="height:' + Math.max(8, h) + '%" title="' + v + u + '"></i></span>';
         }).join('') + '</div>' +
         '<div class="spark-labs">' + ['월', '화', '수', '목', '금', '토', '일'].map(function (d) { return '<span>' + d + '</span>'; }).join('') + '</div>' +
         '<p class="meter-note">교대 기준 ' + limit + '% · ' + esc((S.settings.limit && S.settings.limit.reset) || '매일 00:00') + ' 리셋</p>' +
@@ -1726,7 +1808,7 @@
       '</div>' +
       '<div class="ts-block"><p class="ts-label">' + icon('users') + '팀 가동 상태</p>' +
         '<div class="rep-teams">' + S.teams.map(function (t) {
-          return '<button class="rep-team" data-act="team-open" data-id="' + esc(t.id) + '"><i class="dot ' + (t.state === 'working' ? 'done' : t.state === 'limit' ? 'wait' : 'idle') + '"></i><b>' + esc(t.who) + '</b><small>' + esc(teamStateLabel(t.state)) + ' · ' + t.usage + '%</small></button>';
+          return '<button class="rep-team" data-act="team-open" data-id="' + esc(t.id) + '"><i class="dot ' + (t.state === 'working' ? 'done' : t.state === 'limit' ? 'wait' : 'idle') + '"></i><b>' + esc(t.who) + '</b><small>' + esc(teamStateLabel(t.state)) + ' · ' + esc(usageText(t)) + '</small></button>';
         }).join('') + '</div></div>';
 
     openSheet('대표 결정', body,
@@ -1786,7 +1868,7 @@
           '<button class="pv-play" data-act="pv-play" aria-label="나레이션 미리보기 재생" aria-pressed="false"><svg><use href="#i-play"/></svg></button>' +
           '<span class="pv-time" id="pv-time">00:00 / ' + fmtSec(r.total) + '</span>' +
           '<span class="pv-voice">' + icon('mic') + '인준 중저음</span>' +
-          '<span class="pv-speed">데모 5×</span>' +
+          '<span class="pv-speed">5× 미리보기</span>' +
         '</div>' +
         '<div class="pv-chaps" aria-label="자막 장면">' +
           r.chapters.map(function (x) {
@@ -2055,7 +2137,7 @@
         (pr.checks || []).map(function (ck) { return '<li>' + icon(ck.ok ? 'check' : 'alert') + esc(ck.name) + '</li>'; }).join('') +
       '</ul></div>' +
       '<p class="pr-url">' + icon('branch') + '<span>' + esc(o.url || '') + '</span></p>' +
-      '<p class="ts-sub">머지하면 만물웹 사례 3편이 바로 공개됩니다.</p>';
+      '<p class="ts-sub">' + esc(o.mergeNote || '머지하면 만물웹에 바로 반영됩니다.') + '</p>';
 
     openSheet('PR 상세', body,
       '<button class="btn" data-act="sheet-close">닫기</button>' +
@@ -2076,7 +2158,7 @@
           '<span class="bulk-check">' + icon('check') + '</span>' +
           '<span class="bulk-body">' +
             '<span class="bulk-title">' + esc(a.title) + '</span>' +
-            '<span class="bulk-sub">' + esc(a.kind) + ' · ' + esc(a.wait) + (bad ? ' · 가드 확인 필요' : ' · 가드 통과') + '</span>' +
+            '<span class="bulk-sub">' + esc(a.kind) + ' · ' + esc(a.wait) + (c ? (bad ? ' · 가드 확인 필요' : ' · 가드 통과') : ' · 대표 결정') + '</span>' +
           '</span>' +
           '<span class="chip">' + a.step + '단계</span>' +
         '</label>';
@@ -2281,7 +2363,8 @@
     });
     var n = currentStepN() || 1;
     ensureLoop(ANCHOR).steps[n - 1].tasks.push({ t: text, team: team.id, status: limited ? '대기' : '진행 중', added: true });
-    S.settings.budget.used = Math.min(S.settings.budget.limit, S.settings.budget.used + 1);
+    var bud = S.settings.budget;
+    bud.used = bud.limit ? Math.min(bud.limit, bud.used + 1) : bud.used + 1;
     pushShift('배정 · ' + team.who + ' ← "' + text + '" (' + n + '단계 루프에 추가)');
     if (!S.handoffs) S.handoffs = [];
     S.handoffs.unshift({
@@ -2323,7 +2406,8 @@
     a.status = 'done';
     a.doneAt = nowHM();
     if (out) { out.status = 'done'; out.doneAt = nowHM(); }
-    S.settings.budget.used = Math.min(S.settings.budget.limit, S.settings.budget.used + 1);
+    var bud = S.settings.budget;
+    bud.used = bud.limit ? Math.min(bud.limit, bud.used + 1) : bud.used + 1;
     pushShift('대표 승인 → 실행 · ' + a.title);
     if (out && out.type === 'promo') {
       pushShift('피클 채널 실행 · 7채널 예약 등록 (유튜브 10:30)');
@@ -2608,14 +2692,14 @@
     });
     (S.teams || []).forEach(function (t) {
       items.push({
-        kind: '팀원', icon: 'users', label: t.who + ' · ' + t.name, meta: t.area + ' · ' + teamStateLabel(t.state) + ' · 한도 ' + t.usage + '%',
+        kind: '팀원', icon: 'users', label: t.who + ' · ' + t.name, meta: t.area + ' · ' + teamStateLabel(t.state) + ' · ' + usageText(t),
         keys: t.who + ' ' + t.name + ' ' + t.area,
         run: function () { openTeamSheet(t.id); }
       });
     });
     (S.outputs || []).forEach(function (o) {
       if (o.type !== 'pr') return;
-      var num = (/pull\/(\d+)/.exec(o.url || '') || [])[1] || '';
+      var num = o.prNumber || (/pull\/(\d+)/.exec(o.url || '') || [])[1] || '';
       items.push({
         kind: 'PR', icon: 'branch', label: 'PR #' + num + ' · ' + o.title, meta: o.sub,
         keys: 'pr ' + num + ' ' + o.url + ' ' + o.title,
@@ -2716,6 +2800,36 @@
     toast('설정을 저장했어요');
   }
 
+  function refreshLive() {
+    if (!window.fetch) { toast('이 브라우저에서는 새로고침을 지원하지 않아요', 'alert'); return; }
+    toast('LIVE 데이터를 다시 읽는 중…');
+    fetch('data/live-state.json?t=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (state) {
+        if (!state || !state.loops || !state.teams) throw new Error('LIVE 상태 형식이 아닙니다');
+        DEMO = JSON.parse(JSON.stringify(state));
+        ANCHOR = DEMO.demoDate || ANCHOR;
+        META = state.live || {};
+        window.JIN_META = META;
+        S = JSON.parse(JSON.stringify(DEMO));
+        ui.date = ANCHOR;
+        ui.ba = {};
+        ui.teamFilter = 'all';
+        ui.outFilter = 'all';
+        persist();
+        render();
+        toast('LIVE · ' + (META.generatedLabel || '새 데이터') + ' 로 맞췄어요');
+      })
+      .catch(function (err) { toast('새로고침 실패 — ' + (err && err.message ? err.message : err), 'alert'); });
+  }
+
+  function setMode(mode) {
+    if (mode !== 'live' && mode !== 'demo') return;
+    try { window.localStorage.setItem(MODE_KEY, mode); } catch (e) { /* 저장 막힌 환경 */ }
+    toast(mode === 'live' ? 'LIVE 데이터로 전환합니다' : '데모 데이터로 전환합니다');
+    window.setTimeout(function () { window.location.reload(); }, 160);
+  }
+
   /* ── 8. 이벤트 ───────────────────────────────────────────────────── */
   document.addEventListener('click', function (e) {
     var nav = e.target.closest('[data-tab]');
@@ -2729,6 +2843,8 @@
 
     switch (act) {
       case 'sheet-close': closeSheet(); break;
+      case 'mode-set': setMode(t.getAttribute('data-mode')); break;
+      case 'live-refresh': refreshLive(); break;
       case 'palette-open': paletteOpen(); break;
       case 'palette-close': paletteClose(); break;
       case 'palette-go': paletteGo(Number(t.getAttribute('data-idx'))); break;
@@ -2977,9 +3093,9 @@
         var cid = t.getAttribute('data-id');
         var conn = S.settings.connections.filter(function (x) { return x.id === cid; })[0];
         if (!conn) break;
-        if (conn.state === 'off') { conn.state = 'on'; toast(conn.name + ' 연결을 켰어요 (데모)'); }
+        if (conn.state === 'off') { conn.state = 'on'; toast(conn.name + ' 연결 표시를 켰어요 — 실제 연결은 Jin 설정에서 바뀝니다'); }
         else if (conn.state === 'check' || conn.state === 'limit') { toast(conn.name + '은(는) 확인이 필요해 연결을 유지했어요', 'alert'); break; }
-        else { conn.state = 'off'; toast(conn.name + ' 연결을 껐어요 (데모)'); }
+        else { conn.state = 'off'; toast(conn.name + ' 연결 표시를 껐어요 — 실제 연결은 Jin 설정에서 바뀝니다'); }
         persist(); render();
         break;
       }
@@ -3024,7 +3140,7 @@
         if (!ui.resetArmed) {
           ui.resetArmed = true;
           render();
-          toast('한 번 더 누르면 데모 데이터로 돌아갑니다');
+          toast(MODE === 'live' ? '한 번 더 누르면 마지막 LIVE 값으로 돌아갑니다' : '한 번 더 누르면 데모 데이터로 돌아갑니다');
           window.setTimeout(function () {
             ui.resetArmed = false;
             if (ui.tab === 'settings') render();
@@ -3042,7 +3158,7 @@
         ui.probe = '';
         ui.reel = null;
         persist(); render();
-        toast('데모 데이터로 초기화했어요');
+        toast(MODE === 'live' ? '마지막 LIVE 값으로 되돌렸어요' : '데모 데이터로 초기화했어요');
         break;
       }
     }

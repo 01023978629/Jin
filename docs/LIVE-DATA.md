@@ -1,0 +1,94 @@
+# LIVE 데이터 연결 — 구조와 갱신 방법
+
+Jin UI v5는 이제 **데모 목업이 아니라 실제 연결 데이터**로 뜹니다.
+화면은 `data/live-state.json` 한 파일만 읽고, 그 파일은 `scripts/` 의 두 스크립트가 실제 소스에서 만듭니다.
+
+```
+실제 소스 ──collect_live_sources.py──▶ sources/ ──build_live_state.py──▶ data/live-state.json ──▶ app.js
+(캘린더·날씨·드라이브·깃허브)         (원천, 커밋 금지)      (가리기·검사·요약)        (커밋됨, 공개)
+```
+
+## 1. 화면이 데이터를 고르는 순서 (`data/boot.js`)
+
+1. `localStorage['manmul-jin.mode']` 를 봅니다. 값이 없으면 **LIVE**.
+2. LIVE면 `data/live-state.json` 을 `fetch` (5초 제한, 캐시 없이).
+3. 성공하면 `window.MOCK_STATE` 를 LIVE 상태로 바꾸고 `app.js` 를 읽습니다. 상단 배지가 `LIVE · 12/12 14:22` 로 바뀝니다.
+4. 실패하면(예: `file://` 로 열었거나 파일이 없음) **DEMO**로 내려갑니다. 배지는 `DEMO`, 설정 탭에 실패 이유가 보입니다.
+5. 설정 탭 → **데이터 모드**에서 `LIVE 데이터 / 데모 데이터` 를 누르면 모드를 저장하고 새로고침합니다.
+   `지금 새로고침` 은 페이지를 새로 열지 않고 `data/live-state.json` 만 다시 읽습니다.
+
+저장(localStorage)은 **모드별로 분리**됩니다. 데모에서 만진 체크·승인이 LIVE 화면을 덮지 않습니다.
+
+## 2. 갱신 (PC 또는 백엔드)
+
+```bash
+python scripts/collect_live_sources.py --out sources          # 1) 원천 수집 (읽기 전용)
+python scripts/build_live_state.py --sources sources          # 2) data/live-state.json 생성
+python scripts/build_live_state.py --check                    # 3) 개인정보 검사만
+```
+
+* `collect_live_sources.py` 는 `gog --readonly`, `weather`, `gh` 를 호출합니다. 이미 있는 `sources/*` 중 실패한 것만 건너뜁니다.
+* Windows 작업 스케줄러에 위 두 줄을 30분 간격으로 걸어 두면 화면은 항상 30분 안쪽 데이터로 뜹니다.
+* `git push` 는 `data/live-state.json` 만 하면 됩니다. `sources/` 는 `.gitignore` 에 있습니다.
+
+### 손으로 넣는 원천 (선택)
+
+| 파일 | 언제 |
+|---|---|
+| `sources/shorts.json` | 오늘 공개한 쇼츠 목록. 업로드 작업이 끝나면 `{date, items:[{no,title,url,case}]}` 로 저장합니다. |
+| `sources/verified.json` | 관리자 화면에서 확인한 게시 결과(채널별 URL)와 원장 차이. 확인한 링크만 '게시 완료'가 됩니다. |
+| `sources/.live-deny.txt` | 지우고 싶은 이름 목록(한 줄에 하나). 커밋하지 않습니다. |
+
+## 3. 무엇이 '실제'이고 무엇이 '설정'인가
+
+| 화면 | 값의 출처 |
+|---|---|
+| 날씨·미세먼지·시간별 예보 | Apple Weather + AirKorea (`weather` 명령) |
+| 오늘 현장 · 루프 태스크 | 캘린더, 장부(`ledger.json`), 문서 색인(`docs.json`), 게시기록, 쇼츠 목록 |
+| 팀별 '오늘 처리 N / M건' | 실제 처리 건수(머지·커밋·장부 완료·사진·게시 줄) ÷ **일일 목표(설정값)** |
+| 카톡봇 상태(읽음·오류) | `state.json` 의 `health` |
+| PR·머지·CI | 깃허브 PR 상태(머지 시각·변경 줄 수) |
+| 승인함 3건 | 12/18 경영안정바우처, 블로그 24편 수정안, 작업이력.csv 표기 |
+| 일일 목표(12·6·6·12건), 70% 교대 기준, 자율 권한 | Jin 설정값(사람이 정한 규칙) |
+| 정산 금액 | **넣지 않습니다.** 화면은 드라이브 원장에서만 읽습니다. |
+
+## 4. 개인정보 규칙 (공개 저장소)
+
+`data/live-state.json` 은 공개 저장소에 올라갑니다. 그래서 변환기가 마지막에 검사를 돌리고, 걸리면 **파일을 쓰지 않고 멈춥니다**.
+
+* 동·호수(`101동 1203호`), `116-2404` 같은 주소 꼴 번호 → `○○동 ○○호` 로 치환
+* 고객·거래처 이름 → `○○` (기본 목록 + `.live-deny.txt`)
+* 연락처는 `010-2397-8629` 하나만 허용
+* 토큰·API 키 패턴이 보이면 중단
+* 금액·계좌는 원천에서 읽지 않습니다
+
+## 5. 스키마 (mock-state.js 와 동일 + 확장)
+
+기존 키는 그대로입니다: `demoDate`, `weekStart`, `profile`, `today`, `checklist`, `teams`, `loopSteps`, `loops`, `queue`, `shifts`, `shiftPlan`, `handoffs`, `approvals`, `outputs`, `cases`, `channels`, `sites`, `settings`.
+
+LIVE에서 더한 것:
+
+```jsonc
+{
+  "live": {                       // 상단 배지·설정 카드가 읽는 동기화 정보
+    "mode": "live",
+    "generatedAt": "2026-12-12T14:22+09:00",
+    "generatedLabel": "12/12 14:22",
+    "sources": [{ "id": "calendar", "label": "구글 캘린더", "detail": "3dncjf · 향후 14일 7건", "at": "" }],
+    "notes": ["동·호수, 고객 이름, 계좌·금액은 이 파일에 넣지 않습니다."],
+    "collector": { "collectedAt": "...", "days": 14 }
+  },
+  "teams": [{ "count": 10, "target": 12, "unit": "건", "usage": 83, "history": [1,1,0,13,11,10,0] }],
+  "settings": { "budget": { "used": 83, "limit": null, "caption": "2026-12 플러그인 호출", "note": "hub_usage.json · 마지막 12/12 11:01" } },
+  "outputs": [{ "type": "blog|grant|file|video|pr|promo|notice", "slots": ["..."], "ledgerNote": "..." }]
+}
+```
+
+`usage` 는 `count / target` 으로 계산한 값입니다. `limit` 이 없는 예산은 막대를 흐리게 두고 숫자만 보여 줍니다.
+
+## 6. 확인
+
+```bash
+python scripts/build_live_state.py --check          # 개인정보 검사
+python scratch/test_live.py                         # PC 1280×800 · 모바일 390×844 전수 테스트
+```

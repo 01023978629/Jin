@@ -1,7 +1,9 @@
 # 만물인테리어 24시 AI 운영 허브 — UI-First v5
 
-하루를 **5단계 일별 루프**로 돌리고, 그 일을 **AI 팀 체계**가 나눠 맡는 웹 대시보드 **UI 프로토타입**입니다.
-백엔드 없이 `index.html` 하나로 열리고, 모바일은 하단 탭바 · PC는 좌측 사이드바로 갈아 끼웁니다.
+하루를 **5단계 일별 루프**로 돌리고, 그 일을 **AI 팀 체계**가 나눠 맡는 웹 대시보드입니다.
+이제 **데모 목업이 아니라 실제 연결 데이터**로 뜹니다 — 캘린더 · 날씨 · 드라이브 장부 · 깃허브 · 게시기록 · 쇼츠를
+`scripts/` 가 모아 `data/live-state.json` 으로 만들고, 화면은 그 한 파일만 읽습니다. (`docs/LIVE-DATA.md`)
+서버 없이도 열리고(`file://` 는 DEMO로 내려감), 모바일은 하단 탭바 · PC는 좌측 사이드바로 갈아 끼웁니다.
 탭은 **일별 루프 / AI 팀 체계 / 팀 결과·승인함 / 루프 규칙·설정** 네 개이고 모두 눌러서 동작합니다.
 
 v5는 "실전 운영실"을 목표로 네 가지를 더했습니다.
@@ -82,12 +84,22 @@ v5는 "실전 운영실"을 목표로 네 가지를 더했습니다.
 
 ## 구조
 ```
-index.html          화면 골격 (아이콘 스프라이트 · 사이드바 · 하단 탭바 · 시트 · 팔레트 · 퀵 액션)
-styles.css          반응형 스타일 — 860px 이하에서 하단 탭바 4개
-app.js              렌더 · 상호작용 · 단계 상태 계산 · 초안 가드 · 시트 · 팔레트 · 전후 슬라이더
-data/mock-state.js  데모 데이터 = 서버가 돌려줄 상태 한 덩어리
-data/site-art.js    공정별 커스텀 SVG 현장 일러스트 (vent · waterproof · pipe · valve · floor)
+index.html             화면 골격 (아이콘 스프라이트 · 사이드바 · 하단 탭바 · 시트 · 팔레트 · 퀵 액션)
+styles.css             반응형 스타일 — 860px 이하에서 하단 탭바 4개
+app.js                 렌더 · 상호작용 · 단계 상태 계산 · 초안 가드 · 시트 · 팔레트 · 전후 슬라이더
+data/boot.js           시작할 데이터 고르기 (LIVE fetch → 실패하면 DEMO)
+data/live-state.json   실제 연결 데이터로 만든 상태 (LIVE)
+data/mock-state.js     데모 데이터 (DEMO)
+data/site-art.js       공정별 커스텀 SVG 현장 일러스트 (vent · waterproof · pipe · valve · floor)
+scripts/collect_live_sources.py   원천 수집 (캘린더·날씨·깃허브·드라이브 → sources/)
+scripts/build_live_state.py       LIVE 상태 생성 + 개인정보 검사 (sources/ → data/live-state.json)
+docs/LIVE-DATA.md      연동 구조 · 갱신 방법 · 무엇이 실제 값인지
 ```
+
+### 데모 / LIVE 전환
+- 상단 배지: LIVE면 `LIVE · 12/12 14:22`, 데모면 `DEMO`.
+- **설정 → 데이터 모드**에서 `LIVE 데이터 / 데모 데이터` 를 고르고, `지금 새로고침` 으로 `data/live-state.json` 만 다시 읽습니다.
+- LIVE 갱신: `python scripts/collect_live_sources.py --out sources && python scripts/build_live_state.py --sources sources`
 
 ### 상태 모양
 | 키 | 뜻 |
@@ -119,3 +131,9 @@ data/site-art.js    공정별 커스텀 SVG 현장 일러스트 (vent · waterpr
 - Playwright로 PC 1280×800 · 모바일 390×844 전수 테스트: **96/96 통과**, **JS 콘솔 오류 0건**, **가로 넘침 0px**.
 - 스크린샷: `downloads/jin_v5_loop_pc.png` · `jin_v5_loop_mobile.png` · `jin_v5_team_pc.png` · `jin_v5_preview_pc.png`
   (추가: `jin_v5_reel_pc.png` · `jin_v5_settings_pc.png` · `jin_v5_cmdk_pc.png` · `jin_v5_team_mobile.png` · `jin_v5_fab_mobile.png`)
+
+### LIVE 연결 검증 (v5.1)
+- 실제 데이터(12/12 14:22 동기화) 상태로 PC · 모바일 전수 테스트 — 결과는 `downloads/jin_live_loop_pc.png` ·
+  `jin_live_outputs_pc.png` · `jin_live_loop_mobile.png` 와 함께 보고서에 남겼습니다.
+- 테스트: `python scratch/test_live.py` (레포 밖, 재현용) — LIVE 배지 · 탭 4개 · 주간 스트립 · 태스크/팀원/핸드오프 시트 ·
+  승인함/미리보기/가드 · ⌘K 검색 · LIVE↔DEMO 전환 · `file://` 폴백까지 확인합니다.

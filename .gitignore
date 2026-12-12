@@ -1,0 +1,9 @@
+# 원천 자료는 동·호수·고객 이름이 들어 있을 수 있어 커밋하지 않습니다.
+sources/
+.live-deny.txt
+
+# 도구 부산물
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
