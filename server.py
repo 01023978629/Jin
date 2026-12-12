@@ -98,6 +98,8 @@ DOCTOR_SCRIPT = SCRIPTS / "doctor.py"
 
 # v5.5 실행 엔진 — scripts/ai_runner.py (표준 라이브러리만)
 sys.path.insert(0, str(SCRIPTS))
+
+from account_usage import account_usage
 try:
     import ai_runner                                        # noqa: E402
     AI_ENGINE = True
@@ -127,7 +129,7 @@ SOURCE_MARKERS = [
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated")}      # 실행 상세·초안은 API 로만
-DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json"}
+DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json"}
 
 STATE_LOCK = threading.RLock()          # 파일 읽기/쓰기 직렬화
 SYNC_LOCK = threading.Lock()            # 동기화는 한 번에 하나
@@ -1396,6 +1398,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self._err(400, "invalid_body", str(e), {"Connection": "close"})
 
+        if path == "/api/account-usage" and method == "GET":
+            host, port = self.server.server_address[:2]
+            local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+            request_host = self.headers.get("Host")
+            origin = self.headers.get("Origin")
+            fetch_site = self.headers.get("Sec-Fetch-Site")
+            if (host != "127.0.0.1" or self.client_address[0] != "127.0.0.1" or request_host not in local_hosts
+                    or (origin is not None and origin != f"http://{request_host}")
+                    or fetch_site not in (None, "same-origin", "none")):
+                return self._err(403, "local_only", "계정 사용량은 이 PC의 Jin 화면에서만 볼 수 있습니다")
+            return self._json(account_usage(DATA / "t3.json"))
         if path == "/api/health":
             return self._api_health()
         if path == "/api/sync" and method == "POST":

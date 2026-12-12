@@ -129,3 +129,11 @@ start_jin.bat                            # Windows
 * **`sources/` 는 서버가 절대 내보내지 않습니다.** 정적 파일 경로에 `..` 가 있거나 숨김 파일이어도 403/404 입니다.
 * 서버는 기본 `127.0.0.1` 에만 엽니다. 같은 네트워크에 열려면 `--host 0.0.0.0` 을 직접 주세요.
   그때는 `sources/` 가 막혀 있어도 런타임 파일에 지시·설정이 담기므로, 신뢰하는 네트워크에서만 쓰세요.
+
+## 계정 사용량
+
+로컬 서버의 **계정 사용량**에서 코덱스 1·2·3과 클로드 계정의 사용률, 기록 시각, 초기화 시각을 봅니다. 코덱스는 `~/.codex`, `~/.codex-2`, `~/.codex-3`의 세션 기록을 읽습니다.
+
+클로드 한도는 T3 Code 프로필의 캐시에서 읽습니다. Jin을 시작할 때 기존 `T3CODE_HOME`을 상속하거나 로컬 `data/t3.json`의 `env.T3CODE_HOME`에 실제 T3 Code 프로필 경로를 지정합니다. T3 Code의 **Usage → Limits → Refresh limits**로 원천을 새로 읽을 수 있습니다. 허브의 **새로 확인**은 T3에 저장된 최신 기록을 불러옵니다. Claude Duet은 같은 구독 한도를 공유합니다. [Anthropic 안내](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet)
+
+로컬 서버를 `127.0.0.1`에 바인딩한 경우에만 사용량 API를 제공합니다.

@@ -16,6 +16,7 @@ data/generated/
 
 # 대상 저장소 경로 설정(절대 경로가 들어갈 수 있음)
 data/repo-paths.json
+data/t3.json
 
 # 도구 부산물
 __pycache__/
