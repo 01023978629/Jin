@@ -15,9 +15,13 @@
   'use strict';
 
   var TABS = ['loop', 'team', 'outputs', 'settings'];
-  var STORAGE_KEY = 'manmul-jin.v5';
+  var STORAGE_BASE = 'manmul-jin.v5';          /* v5 초기 통합 키 — 모드가 섞여 저장되던 자리 */
   var MODE_KEY = 'manmul-jin.mode';
   var MODE = window.JIN_MODE === 'live' ? 'live' : 'demo';
+  /* 저장은 모드별로 완전히 분리: manmul-jin.v5.live / manmul-jin.v5.demo
+     데모에서 만진 체크·승인이 LIVE 저장을 덮거나, LIVE 값이 데모를 지우지 않습니다.
+     (boot.js 가 window.JIN_STORAGE_KEY 를 정해 두면 그것을 먼저 씁니다) */
+  var STORAGE_KEY = window.JIN_STORAGE_KEY || (STORAGE_BASE + '.' + MODE);
   var META = window.JIN_META || {};
   var BOOT = window.JIN_BOOT || { error: '' };
   var DEMO = JSON.parse(JSON.stringify(window.MOCK_STATE || {}));
@@ -61,14 +65,29 @@
   var S = loadState();
 
   /* ── 1. 상태 ─────────────────────────────────────────────────────── */
+  function readSaved(key) {
+    try {
+      var raw = window.localStorage.getItem(key);
+      if (!raw) return null;
+      var saved = JSON.parse(raw);
+      if (!saved || saved.v !== 5 || !saved.state) return null;
+      return saved;
+    } catch (e) { return null; }
+  }
+
   function loadState() {
     var base = JSON.parse(JSON.stringify(DEMO));
     try {
-      var raw = window.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return base;
-      var saved = JSON.parse(raw);
+      var saved = readSaved(STORAGE_KEY);
+      /* 예전 통합 키(manmul-jin.v5)에 남은 같은 모드 저장값은 한 번만 옮겨 옵니다.
+         다른 모드 값이면 건드리지 않습니다 (그 모드로 열 때 옮겨집니다). */
+      if (!saved) {
+        var legacy = readSaved(STORAGE_BASE);
+        if (legacy && legacy.mode === MODE) saved = legacy;
+      }
+      if (!saved) return base;
       /* 저장값은 같은 모드일 때만 씁니다 (LIVE 저장값이 데모 화면을 덮지 않도록) */
-      if (!saved || saved.v !== 5 || !saved.state || saved.mode !== MODE) return base;
+      if (saved.mode && saved.mode !== MODE) return base;
       if (!saved.state.loops || !saved.state.teams) return base;
       var st = saved.state;
       if (saved.ui) {
@@ -902,7 +921,9 @@
     var pins = (S.handoffs || []).map(function (h) {
       var at = h.at === '지금' ? nowHM() : ((/^(\d{2}:\d{2})/.exec(String(h.at)) || [])[1]);
       if (!at) return '';
-      return '<button class="shift-pin ' + esc(kindTone(h.kind)) + '" style="left:' + shiftPct(at).toFixed(2) + '%" ' +
+      var pct = shiftPct(at);
+      return '<button class="shift-pin ' + esc(kindTone(h.kind)) + '" style="left:' + pct.toFixed(2) + '%" ' +
+        'data-x="' + pct.toFixed(3) + '" data-row="0" ' +
         'data-act="handoff-open" data-id="' + esc(h.id) + '" title="' + esc(at + ' · ' + h.kind + ' · ' + h.title) + '" ' +
         'aria-label="' + esc(at + ' ' + h.title) + '"><i></i></button>';
     }).join('');
@@ -1642,6 +1663,40 @@
     if (fabBadge) fabBadge.textContent = badges.outputs ? String(badges.outputs) : '';
 
     el('view').innerHTML = VIEWS[tab]();
+    afterRender(tab);
+  }
+
+  /* 렌더 뒤 실제 폭을 재서 손보는 일들 */
+  function afterRender(tab) {
+    if (tab === 'team') layoutShiftPins();
+  }
+
+  /* 인계 핀이 같은 시각(또는 겹치는 x)에 놓이면 줄을 바꿔 아래로 엇갈려 놓습니다.
+     앞·뒤 핀이 서로를 가리지 않아 각각 누를 수 있습니다. */
+  function layoutShiftPins() {
+    var track = document.querySelector('.shift-pin-track');
+    if (!track) return;
+    var pins = Array.prototype.slice.call(track.querySelectorAll('.shift-pin'));
+    if (!pins.length) return;
+    var width = track.clientWidth || 0;
+    if (!width) return;
+    var PIN = 20;      /* 핀 18px + 틈 2px */
+    var STEP = 20;     /* 줄 사이 간격(px) — 핀 지름 18 + 2 */
+    var rows = [];     /* 줄마다 마지막으로 놓은 x(px) */
+    var deepest = 0;
+    pins.forEach(function (pin) {
+      var pct = parseFloat(pin.getAttribute('data-x'));
+      if (isNaN(pct)) pct = parseFloat(pin.style.left) || 0;
+      var x = Math.min(width, Math.max(0, pct / 100 * width));
+      var row = 0;
+      while (row < 8 && rows[row] != null && Math.abs(x - rows[row]) < PIN) row++;
+      rows[row] = x;
+      if (row > deepest) deepest = row;
+      pin.style.setProperty('--pin-row', String(row));
+      pin.style.top = (-8 + row * STEP) + 'px';
+      pin.setAttribute('data-row', String(row));
+    });
+    track.style.height = Math.max(15, 15 + deepest * STEP) + 'px';
   }
 
   function go(tab, opts) {
@@ -3264,6 +3319,15 @@
       var tab = TABS[Number(e.key) - 1];
       if (tab) go(tab);
     }
+  });
+
+  /* 화면 폭이 바뀌면 인계 핀을 다시 겹침 없이 배치합니다 */
+  var pinResizeTimer = 0;
+  window.addEventListener('resize', function () {
+    window.clearTimeout(pinResizeTimer);
+    pinResizeTimer = window.setTimeout(function () {
+      if (ui.tab === 'team') layoutShiftPins();
+    }, 120);
   });
 
   /* ── 9. 시작 ─────────────────────────────────────────────────────── */

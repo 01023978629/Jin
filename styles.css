@@ -1966,6 +1966,15 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .shift-pin{width:18px;height:18px;top:-8px}
 .shift-pin i{width:6px;height:6px}
 
+/* 인계 핀 겹침 방지 — app.js 의 layoutShiftPins() 가 --pin-row 를 정합니다.
+   같은 시각에 겹친 핀은 아래 줄로 내려가고, 제 축까지 얇은 선으로 이어 둡니다. */
+.shift-pin-track{transition:height .16s ease}
+.shift-pin::before{
+  content:'';position:absolute;left:50%;bottom:100%;width:1px;margin-left:-.5px;
+  height:calc(var(--pin-row,0) * 20px - 8px);background:#cdd8e6;
+}
+.shift-pin[data-row="0"]::before{display:none}
+
 /* ── LIVE 데이터 모드 (v5.1) ───────────────────────────────────────────── */
 .pill-live b{font-weight:800}
 #demo-pill.pill-live{letter-spacing:0;font-size:10.5px;gap:5px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

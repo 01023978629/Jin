@@ -121,8 +121,9 @@ docs/LIVE-DATA.md      연동 구조 · 갱신 방법 · 무엇이 실제 값인
 실제 API를 붙일 때는 `data/mock-state.js`와 같은 모양으로 `GET /api/state`를 만들고
 `app.js`의 `loadState()`만 `fetch`로 바꾸면 화면 코드는 그대로 씁니다.
 
-승인·보류·설정·체크 상태는 브라우저 `localStorage`(`manmul-jin.v5`)에만 저장되고
-**설정 → 데모 초기화**로 되돌립니다.
+승인·보류·설정·체크 상태는 브라우저 `localStorage` 에만 저장되고, 키는 모드별로 나뉩니다 —
+LIVE `manmul-jin.v5.live` · DEMO `manmul-jin.v5.demo` (고른 모드는 `manmul-jin.mode`).
+**설정 → LIVE 값으로 되돌리기 / 데모 초기화** 로 그 모드 저장만 지웁니다.
 
 ### 키보드
 `⌘K` / `Ctrl+K` 빠른 검색 · `↑↓` 결과 이동 · `Enter` 열기 · `Esc` 닫기 · `1~4` 화면 이동
@@ -137,3 +138,14 @@ docs/LIVE-DATA.md      연동 구조 · 갱신 방법 · 무엇이 실제 값인
   `jin_live_outputs_pc.png` · `jin_live_loop_mobile.png` 와 함께 보고서에 남겼습니다.
 - 테스트: `python /workspace/scratch/test_live.py` (레포 밖, 재현용) — LIVE 배지 · 탭 4개 · 주간 스트립 · 태스크/팀원/핸드오프 시트 ·
   승인함/미리보기/가드 · ⌘K 검색 · LIVE↔DEMO 전환 · `file://` 폴백까지 확인합니다.
+
+### 인계 핀 겹침 · 모드별 저장 분리 (v5.2)
+- **인계 핀**: 24시 교대 타임라인에서 핀 두 개가 같은 시각(또는 20px 안쪽)에 놓이면
+  `layoutShiftPins()` 가 실제 폭을 재서 아래 줄로 내리고, 제 축까지 옅은 선으로 이어 둡니다.
+  겹친 핀이 서로를 가리지 않아 **둘 다 누를 수 있습니다** (화면 폭이 바뀌면 다시 배치).
+- **저장 키 분리**: `manmul-jin.v5.live` / `manmul-jin.v5.demo`. DEMO에서 연습한 체크·승인·설정이
+  LIVE 탭 전환으로 덮어쓰이거나 사라지지 않습니다. 예전 통합 키 `manmul-jin.v5`는 같은 모드일 때 한 번만 옮겨 옵니다.
+  자세한 표는 `docs/LIVE-DATA.md` 1장.
+- 테스트: `python /workspace/scratch/test_pins_storage.py` — PC 1280×800 · 모바일 390×844에서
+  핀 5개가 서로 겹치지 않고 각자 열리는지, DEMO↔LIVE를 두 번 오가도 각자 체크·문구가 남는지, 옛 키 이동까지 **63/63 통과**.
+  스크린샷: `downloads/jin_v52_pins_pc.png` · `jin_v52_pins_mobile.png`

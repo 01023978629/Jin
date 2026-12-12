@@ -17,7 +17,18 @@ Jin UI v5는 이제 **데모 목업이 아니라 실제 연결 데이터**로 �
 5. 설정 탭 → **데이터 모드**에서 `LIVE 데이터 / 데모 데이터` 를 누르면 모드를 저장하고 새로고침합니다.
    `지금 새로고침` 은 페이지를 새로 열지 않고 `data/live-state.json` 만 다시 읽습니다.
 
-저장(localStorage)은 **모드별로 분리**됩니다. 데모에서 만진 체크·승인이 LIVE 화면을 덮지 않습니다.
+저장(localStorage)은 **모드별로 키가 따로**입니다. 데모에서 만진 체크·승인이 LIVE 화면을 덮지 않고, LIVE로 갔다 와도 데모 저장이 사라지지 않습니다.
+
+| 키 | 무엇을 담나 | 되돌리기 |
+|---|---|---|
+| `manmul-jin.mode` | 마지막으로 고른 모드(`live` / `demo`). 없으면 LIVE | 설정 → 데이터 모드 |
+| `manmul-jin.v5.live` | LIVE 화면에서 만진 체크 · 승인 · 설정 · 보고 있던 탭/날짜 | 설정 → **LIVE 값으로 되돌리기** |
+| `manmul-jin.v5.demo` | DEMO 화면에서 만진 같은 것들 (LIVE와 무관) | 설정 → **데모 초기화** |
+
+* 저장값은 `{ v: 5, mode, state, ui }` 한 덩어리입니다. 읽을 때 `mode` 가 지금 모드와 다르면 쓰지 않습니다(안전장치). 키 이름에도 모드가 들어 있어 둘이 섞이지 않습니다.
+* `data/boot.js` 가 모드를 확정한 뒤 `window.JIN_STORAGE_KEY` 로 그 모드의 키를 넘기고, `app.js` 는 그 키로 읽고 씁니다.
+* 예전 통합 키 `manmul-jin.v5` 가 남아 있으면, **같은 모드일 때 한 번만** 새 키로 옮겨 옵니다. 옮긴 키는 지우지 않습니다(다른 모드 값이 들어 있을 수 있어서).
+* DEMO → LIVE → DEMO 로 오가도 각자의 체크·승인이 그대로 남습니다.
 
 ## 2. 갱신 (PC 또는 백엔드)
 
@@ -91,4 +102,5 @@ LIVE에서 더한 것:
 ```bash
 python scripts/build_live_state.py --check                     # 개인정보 검사
 python /workspace/scratch/test_live.py                         # PC 1280×800 · 모바일 390×844 전수 테스트 (레포 밖)
+python /workspace/scratch/test_pins_storage.py                 # 인계 핀 겹침 · 모드별 저장 분리 검사 (레포 밖)
 ```
