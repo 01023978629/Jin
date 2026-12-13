@@ -30,3 +30,5 @@ data/live-state.local.json
 # 작업방(Agents Room) — 요청 · 답 글과 수신함 파일은 이 PC 에만 둡니다
 data/rooms.json
 data/rooms-inbox/
+# 텔레그램 봇 토큰 · 연결한 휴대폰
+data/telegram.json

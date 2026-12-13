@@ -261,6 +261,20 @@ class RoomsApiTest(unittest.TestCase):
             status, _ = self.srv.get(p)
             self.assertIn(status, (403, 404), p)
 
+    def test_telegram_api_without_network(self):
+        s, doc = self.srv.json("/api/telegram")
+        self.assertEqual(s, 200)
+        self.assertFalse(doc["configured"])
+        self.assertNotIn("token", doc)
+        s, doc = self.srv.json("/api/telegram", "POST", {"action": "token", "token": "nope"})
+        self.assertEqual(s, 400)
+        s, doc = self.srv.json("/api/telegram", "POST", {"action": "pair"})
+        self.assertEqual(s, 409)
+        s, doc = self.srv.json("/api/telegram", "POST", {"action": "explode"})
+        self.assertEqual(s, 400)
+        status, _ = self.srv.get("/data/telegram.json")
+        self.assertIn(status, (403, 404))
+
     def test_cross_site_write_blocked(self):
         s, doc = self.srv.json("/api/rooms", "POST", {"title": "x"}, headers={"Origin": "http://evil.example"})
         self.assertEqual(s, 403)

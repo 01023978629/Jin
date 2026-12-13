@@ -68,7 +68,7 @@ PRIORITIES = ("low", "normal", "high", "urgent")
 COLUMNS = ("todo", "doing", "review", "done")
 STEP_LABEL = {"todo": "대기", "waiting": "응답 대기", "review": "승인 대기", "done": "완료"}
 ROOM_LABEL = {"running": "진행 중", "paused": "일시 정지", "stopped": "중단", "done": "완료"}
-VIA_LABEL = {"file": "파일", "mcp": "MCP", "manual": "화면 등록", "api": "API"}
+VIA_LABEL = {"file": "파일", "mcp": "MCP", "manual": "화면 등록", "api": "API", "telegram": "텔레그램"}
 
 
 class RoomError(ValueError):
@@ -614,8 +614,38 @@ class RoomStore:
                 continue
             out.append({"room": room["id"], "step": st["no"], "stepName": st["name"], "agent": st["agent"],
                         "agentName": AGENT_NAME.get(st["agent"], st["agent"]), "title": room["title"],
-                        "paused": room.get("status") == "paused",
+                        "paused": room.get("status") == "paused", "startedAt": st.get("startedAt", ""),
                         "requestFile": "data/rooms-inbox/%s.request.md" % self._base(room, st)})
+        return out
+
+    def request_text(self, room_id, step_no):
+        """답을 기다리는 단계의 요청 글 (텔레그램 · MCP 로 보낼 때)."""
+        with self.lock:
+            doc = self._load()
+            room = self._room(doc, room_id)
+            st = self.current(room)
+            if st is None or st["no"] != step_no or st.get("status") != "waiting":
+                raise RoomError("not_waiting", "그 단계는 지금 답을 기다리지 않습니다", 409)
+            try:
+                return self.request_path(room, st).read_text(encoding="utf-8")
+            except OSError:
+                return self._request_text(room, st)
+
+    def pending_reviews(self):
+        """대표 승인을 기다리는 단계 목록 — 마지막 답 미리보기 포함."""
+        with self.lock:
+            doc = self._load()
+        out = []
+        for room in doc["rooms"]:
+            st = self.current(room)
+            if room.get("status") == "stopped" or st is None or st.get("status") != "review":
+                continue
+            outs = [o for o in room.get("outputs", []) if o.get("step") == st["no"]]
+            last = outs[-1] if outs else {}
+            out.append({"room": room["id"], "step": st["no"], "stepName": st["name"], "agent": st["agent"],
+                        "agentName": AGENT_NAME.get(st["agent"], st["agent"]), "title": room["title"],
+                        "answerAt": last.get("at", ""), "preview": (last.get("text") or "")[:600],
+                        "last": st["no"] == len(room.get("steps", []))})
         return out
 
     def write_answer_file(self, room_id, step_no, text, via="mcp"):

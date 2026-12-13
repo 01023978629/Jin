@@ -3131,3 +3131,16 @@ html:not([data-theme="dark"]){--ink-3:#647186}
 .kb-link svg{width:13px;height:13px}
 @media (max-width:1180px){.rm-grid{grid-template-columns:200px minmax(0,1fr)}.rm-side{grid-column:1 / -1}}
 @media (max-width:760px){.rm-grid{grid-template-columns:1fr}.kb-board{grid-template-columns:repeat(4,minmax(220px,1fr))}.rm-flow{justify-content:flex-start}}
+/* 작업방 · 텔레그램 연결 시트 */
+.tg-steps{margin:8px 0 0;padding-left:20px;font-size:12.5px;line-height:1.6;color:var(--ink-2)}
+.tg-bot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;padding:10px 12px;border:1px solid var(--line);border-radius:12px}
+.tg-bot svg{width:16px;height:16px;color:var(--blue)}
+.tg-bot .rm-stop{margin-left:auto}
+.tg-chat{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:8px}
+.tg-chat-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.tg-chat-h em{font-style:normal;font-size:11.5px;color:var(--ink-3)}
+.tg-chat-h .rm-stop{margin-left:auto}
+.tg-ags{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:8px}
+.tg-ag{display:flex;align-items:center;gap:5px;font-size:12.5px;color:var(--ink)}
+.tg-code{display:flex;flex-direction:column;gap:6px;margin-top:12px;padding:12px;border-radius:12px;background:var(--blue-soft);font-size:12.5px;color:var(--ink-2)}
+.tg-code code{font-size:22px;font-weight:800;letter-spacing:.06em;color:var(--blue);user-select:all}
