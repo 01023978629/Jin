@@ -53,6 +53,9 @@ Jin 은 대표님 윈도우 PC 에서 `server.py` 하나로 돕니다(24시 워�
   팀에 배정된 AI 계정의 CLI 를 부릅니다. 꺼져 있으면 로컬 점검(git · 문법 · 테스트)만 해서 구독 사용량을 쓰지 않습니다.
   값은 `data/runtime-state.json` 의 `settings.allowLiveCli` 에 두고 `POST /api/live-agents` 로만 바꿉니다.
   명령줄에서는 `python scripts/ai_runner.py --kind coding --live` 처럼 `--live` 를 붙여야 CLI 를 부릅니다.
+  작업 폴더는 기본으로 `<저장소 부모>\jin-ai-worktrees` 아래에 만들고, `JIN_AI_WORKTREE_ROOT` 로 위치를 바꿀 수 있습니다.
+  변경이 없으면 작업 폴더와 브랜치를 지우고, 변경이 있으면 남겨 둡니다.
+  남은 작업 폴더는 `git worktree list` 로 확인하고, 변경을 처리한 뒤 `git worktree remove <작업 폴더>` 로 정리합니다.
 - **팀별 AI 계정 · CLI 제한 시간** — 실행 허용 줄 아래에서 클로드 · 코덱스1·2·3 · 부르지 않음을 팀마다 고르고, 제한 시간을 정합니다(기본 10분).
   계정 준비 상태를 같은 화면에서 확인할 수 있으며, 변경은 이 PC 에서 `/api/agent-settings` 로 즉시 저장됩니다.
 - **이 PC 화면에서 온 요청만 받기** — `127.0.0.1` 에 묶인 서버는 `Host` 가 `127.0.0.1:포트` · `localhost:포트` 이고,

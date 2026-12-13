@@ -822,6 +822,7 @@ def run_command_action(item):
         detail["kind"] = doc.get("kind")
         detail["repo"] = doc.get("repo")
         detail["exitCode"] = doc.get("exitCode")
+        detail["worktree"] = doc.get("worktree") or {}
         lp = doc.get("loop") or {}
         detail["loop"] = {
             "enabled": bool(lp.get("enabled")),
