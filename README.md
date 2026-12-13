@@ -428,7 +428,7 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
 | 파일 | 무엇을 보나 |
 | --- | --- |
 | `tests/test_loop_engine.py` · `tests/test_server_loop.py` | v5.6 루프 규칙 · 판정 · 일시정지 (함수 단위) |
-| `tests/test_account_usage.py` | 계정 사용량 읽기 (v5.7, PR #2) |
+| `tests/test_account_usage.py` | 계정 사용량 읽기 (PR #2) |
 | `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일 차단 · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 초안 지시를 끝까지 실행 |
 
 - 진짜 `data/` 파일, 홈 폴더의 계정 기록, 네트워크는 건드리지 않습니다. `/api/sync` 는 외부 명령을 부르므로 돌리지 않습니다.
