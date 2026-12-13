@@ -1279,6 +1279,45 @@
   }
 
   /* ── 4-D. 루프 규칙 · 설정 ───────────────────────────────────────── */
+  function agentSettingsRows() {
+    var ai = (BK.health && BK.health.ai) || {};
+    var assignments = ai.agentAccounts;
+    var roster = (BK.sched && BK.sched.teams) || S.teams;
+    var disabled = BK.state !== 'server' || BK.agentSettingsBusy ? ' disabled' : '';
+    var accounts = ai.accounts && ai.accounts.length ? ai.accounts : [
+      { id: 'claude', label: '클로드' }, { id: 'codex', label: '코덱스1' },
+      { id: 'codex2', label: '코덱스2' }, { id: 'codex3', label: '코덱스3' },
+      { id: 'none', label: '부르지 않음' }
+    ];
+    var teamIds = assignments ? Object.keys(assignments) : roster.map(function (t) { return t.id; });
+    var rows = teamIds.map(function (id) {
+      var team = roster.filter(function (t) { return t.id === id; })[0] || teamById(id);
+      var name = team.name || id;
+      var selected = assignments
+        ? accounts.filter(function (a) { return a.id === assignments[id]; })[0]
+        : accounts.filter(function (a) { return a.label === team.who; })[0];
+      selected = selected || accounts[accounts.length - 1];
+      var options = accounts.map(function (a) {
+        return '<option value="' + esc(a.id) + '"' + (a === selected ? ' selected' : '') + '>' + esc(a.label) + '</option>';
+      }).join('');
+      return '<div class="rule-row"><span class="set-body"><strong>' + esc(name) +
+        (team.who ? ' · ' + esc(team.who) : '') + '</strong>' +
+        (!selected.ready && selected.reason ? '<small>' + esc(selected.reason) + '</small>' : '') +
+        '</span><select class="sb-select" data-act="agent-account" data-team="' + esc(id) +
+        '" aria-label="' + esc(name) + ' AI 계정"' + disabled + '>' + options + '</select></div>';
+    }).join('');
+    var timeout = ai.cliTimeoutSec || 600;
+    var times = [60, 300, 600, 1200, 1800, 3600];
+    var timeOptions = times.map(function (sec) {
+      return '<option value="' + sec + '"' + (timeout === sec ? ' selected' : '') + '>' + sec / 60 + '분</option>';
+    }).join('');
+    if (times.indexOf(timeout) < 0) {
+      timeOptions += '<option value="' + esc(timeout) + '" selected>' + esc(timeout) + '초</option>';
+    }
+    return rows + '<label class="rule-row"><span class="set-body"><strong>CLI 제한 시간</strong></span>' +
+      '<select class="sb-select" data-act="cli-timeout" aria-label="CLI 제한 시간"' + disabled + '>' + timeOptions + '</select></label>';
+  }
+
   function viewSettings() {
     var st = S.settings;
     var limit = st.limit.threshold;
@@ -1435,9 +1474,10 @@
             '<div class="t3-foot"><span class="sc-hint">' + icon('shield') + '바꾸면 바로 <b>/api/runtime</b> 에 저장되고 실행부터 적용됩니다</span>' +
               '<button class="btn btn-sm btn-ghost" data-act="t3-open-order">' + icon('bolt') + 'T3 루프로 지시하기</button></div>' +
             '<div class="rule-row"><span class="rule-ico">' + icon('shield') + '</span>' +
-              '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 claude · codex CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다.</small></span>' +
+              '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 팀에 배정된 AI 계정(클로드 · 코덱스1·2·3)의 CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다.</small></span>' +
               '<button class="switch" role="switch" aria-label="실제 AI 실행 허용" aria-checked="' + (!!(BK.health && BK.health.ai && BK.health.ai.allowLiveCli)) + '"' +
                 (BK.state !== 'server' ? ' disabled' : '') + ' data-act="live-ai-toggle"></button></div>' +
+            agentSettingsRows() +
           '</section>' +
           '<section class="card auto-card">' +
             '<div class="card-head"><h2>' + icon('bolt') + '자율 권한 매트릭스</h2><span class="sub">자동 <b>' + autoN + '</b> · 승인 <b>' + (autonomy.length - autoN) + '</b></span></div>' +
@@ -2692,6 +2732,18 @@
       return;
     }
 
+    if (act === 'agent-account' || act === 'cli-timeout') {
+      var patch = {};
+      if (act === 'agent-account') {
+        patch.agentAccounts = Object.create(null);
+        patch.agentAccounts[t.getAttribute('data-team')] = t.value;
+      } else {
+        patch.cliTimeoutSec = Number(t.value);
+      }
+      bkAgentSettingsPost(patch);
+      return;
+    }
+
     if (act === 'sched-time') {
       var n2 = Number(t.getAttribute('data-n'));
       var sc = scheduleOf(n2);
@@ -2788,7 +2840,8 @@
     doctorAt: 0,
     pollTimer: 0,
     pollBusy: false,
-    schedBusy: false
+    schedBusy: false,
+    agentSettingsBusy: false
   };
   var BK_TIMEOUT = 4500;
 
@@ -2811,6 +2864,28 @@
         throw new Error('HTTP ' + r.status);
       });
     }, function (err) { window.clearTimeout(timer); throw err; });
+  }
+
+  function bkAgentSettingsPost(patch) {
+    if (BK.state !== 'server' || BK.agentSettingsBusy) return;
+    BK.agentSettingsBusy = true;
+    document.querySelectorAll('[data-act="agent-account"], [data-act="cli-timeout"]').forEach(function (select) {
+      select.disabled = true;
+    });
+    bkJson('/api/agent-settings', { method: 'POST', body: JSON.stringify(patch) }).then(function (doc) {
+      if (!doc.ok) throw new Error('save');
+      BK.health = BK.health || {};
+      var ai = BK.health.ai = BK.health.ai || {};
+      ai.cliTimeoutSec = doc.cliTimeoutSec;
+      ai.agentAccounts = doc.agentAccounts;
+      ai.accounts = doc.accounts;
+      toast('AI 계정 설정을 저장했어요');
+    }).catch(function () {
+      toast('AI 계정 설정을 저장하지 못했어요', 'alert');
+    }).then(function () {
+      BK.agentSettingsBusy = false;
+      render();
+    });
   }
 
   function bkLog(kind, message, detail) {
@@ -3935,7 +4010,7 @@
   }
 
   var BK_KIND = { sync: '동기화', command: '지시', decision: '결정', runtime: '저장', server: '서버',
-    error: '오류', static: '정적', shift: '교대', loop: '루프' };
+    error: '오류', static: '정적', shift: '교대', loop: '루프', settings: '설정' };
 
   function bkRenderLog() {
     var list = el('log-list');
