@@ -149,6 +149,7 @@ DEFAULT_THRESHOLD = 70
 WORKER_POLL = 0.9               # 큐 워커가 새 지시를 찾는 간격(초)
 SCHED_POLL = 2.0                # 스케줄러가 nextAt 을 보는 간격(초)
 BOUND_PORT = 8765
+QUIET = False                       # --quiet 면 요청 한 줄 로그를 남기지 않습니다
 STOP = threading.Event()        # 서버 종료 신호
 WAKE = threading.Event()        # 새 지시 · 재실행으로 워커를 깨우는 신호
 CYCLE_LOCK = threading.Lock()   # 24시 사이클은 한 번에 하나
@@ -1315,6 +1316,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # 로그를 우리 형식으로 짧게
     def log_message(self, fmt, *args):                  # noqa: A003
+        # pythonw(창 없는 실행 · 시작 프로그램)에서는 sys.stderr 가 None 이라 그대로 쓰면
+        # 응답을 보내기 전에 오류가 나서 연결이 끊깁니다.
+        if QUIET or sys.stderr is None:
+            return
         sys.stderr.write("  · %s %s\n" % (self.address_string(), fmt % args))
 
     # ── 응답 도우미 ──
@@ -1894,7 +1899,7 @@ class Handler(BaseHTTPRequestHandler):
 
 # ── 시작 ────────────────────────────────────────────────────────────────────
 def main():
-    global BOUND_PORT
+    global BOUND_PORT, QUIET
     ap = argparse.ArgumentParser(description="만물인테리어 24시 AI 운영 허브 — 로컬 백엔드")
     ap.add_argument("--host", default="127.0.0.1", help="기본 127.0.0.1 (이 PC에서만). 와이파이 공개는 0.0.0.0")
     ap.add_argument("--port", type=int, default=8765)
@@ -1903,6 +1908,7 @@ def main():
     ap.add_argument("--no-worker", action="store_true",
                     help="큐 워커 · 24시 스케줄러를 켜지 않고 HTTP 만 띄웁니다 (점검 · 테스트용)")
     args = ap.parse_args()
+    QUIET = bool(args.quiet)
 
     for p in (RUNTIME_FILE, QUEUE_FILE, LOGS_FILE):
         if not p.exists():

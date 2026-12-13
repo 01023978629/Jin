@@ -205,6 +205,16 @@ class CollectorTest(unittest.TestCase):
                 self.assertTrue(json.load(f)["keep"])
 
 
+class PythonwLoggingTest(unittest.TestCase):
+    """시작 프로그램처럼 pythonw 로 켜면 sys.stderr 가 None 입니다 — 요청 로그가 응답을 막으면 안 됩니다."""
+
+    def test_log_message_without_stderr(self):
+        handler = server.Handler.__new__(server.Handler)
+        handler.client_address = ("127.0.0.1", 1)
+        with patch.object(sys, "stderr", None):
+            handler.log_message('"%s" %s', "GET /api/health HTTP/1.1", "200")
+
+
 class PrivacyReportTest(unittest.TestCase):
     def test_issues_do_not_repeat_found_values(self):
         text = "연락 010-1234-5678 · 메일 someone@example.com · 123동 456호 · 가나다로 89 · 홍길동"
