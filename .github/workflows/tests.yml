@@ -1,0 +1,53 @@
+name: tests
+
+# Jin 검사를 push · PR 마다 Linux · Windows 에서 돌립니다.
+# 12/12 UI-First v2 로 새로 시작하면서 지워진 워크플로를 지금 구조(server.py · scripts · app.js)에 맞춰 되살린 것입니다.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · py${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.10', '3.12']
+    env:
+      # Windows 콘솔 기본 인코딩으로는 한글 출력이 깨지거나 오류가 납니다
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 파이썬 문법 검사
+        run: python -m compileall -q server.py scripts tests
+
+      - name: 자바스크립트 문법 검사
+        run: |
+          for f in app.js data/boot.js data/mock-state.js data/site-art.js; do
+            node --check "$f"
+          done
+
+      - name: LIVE 데이터 형식 · 개인정보 검사
+        run: |
+          python -c "import json; json.load(open('data/live-state.json', encoding='utf-8'))"
+          python scripts/build_live_state.py --check
+
+      - name: 단위 · API 통합 테스트
+        run: python -m unittest discover -s tests -v

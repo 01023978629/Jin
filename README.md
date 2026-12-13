@@ -415,3 +415,22 @@ v5.5 의 코딩 실행은 **한 번 만들고 한 번 검토**했습니다. v5.6
 - 확인한 것: 테마 토글(localStorage·서버) · T3 토글/스테퍼(1~5) · `loop_rules` 저장과 되읽기 · 실행 상세의 **3단 스텝 카드 + 라운드 탭 전환** · 큐의 **일시정지 → 서버 paused → 재개** · 정적 모드의 임시 저장 표시 · 정적 403/404 · `data/live-state.json` 원본 보존.
 - 실제 라운드 기록: 이 저장소(테스트 28/28, 고칠 점 0)는 **1라운드 통과 · 승인 대기**, 문법 오류가 있는 검증 저장소는 **1라운드 되돌림 → 2라운드 진전 없음(안전 중단)**.
 - 스크린샷: `downloads/jin_v56_dark_loop.png` · `jin_v56_light_loop.png` · `jin_v56_detail_rounds.png` · `jin_v56_mobile_dark.png`(+ `jin_v56_settings_dark.png` · `jin_v56_mobile_settings_dark.png` · `jin_v56_static_dark_settings.png`)
+
+---
+
+## 검사 — 저장소 안에서 돌리기 (2026-12-13)
+
+```bash
+python -m unittest discover -s tests -v       # 단위 + API 통합 (약 20초, 외부 호출 없음)
+python scripts/build_live_state.py --check    # data/live-state.json 개인정보 검사
+```
+
+| 파일 | 무엇을 보나 |
+| --- | --- |
+| `tests/test_loop_engine.py` · `tests/test_server_loop.py` | v5.6 루프 규칙 · 판정 · 일시정지 (함수 단위) |
+| `tests/test_account_usage.py` | 계정 사용량 읽기 (v5.7, PR #2) |
+| `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일 차단 · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 초안 지시를 끝까지 실행 |
+
+- 진짜 `data/` 파일, 홈 폴더의 계정 기록, 네트워크는 건드리지 않습니다. `/api/sync` 는 외부 명령을 부르므로 돌리지 않습니다.
+- GitHub Actions(`.github/workflows/tests.yml`)가 push · PR 마다 Linux · Windows × Python 3.10 · 3.12 에서 위 검사와 `node --check` 를 돌립니다.
+- 화면(Playwright) 전수 검사 스크립트(`test_v56_ui.py` 등)는 아직 저장소 밖에 있습니다. 찾으면 `tests/ui/` 로 옮겨 주세요.
