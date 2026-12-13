@@ -4026,7 +4026,7 @@
       bkLog('static', '정적 미리보기 — 파일만 다시 읽어요', 'data/live-state.json');
       toast('정적 미리보기 — 서버가 없어 파일만 다시 읽었어요', 'alert');
       window.setTimeout(function () {
-        bkReloadLive().then(function () { done(); render(); bkLog('static', '파일 다시 읽기 완료 · ' + (META.generatedLabel || '')); })
+        bkReloadLive().then(function () { persist(); done(); render(); bkLog('static', '파일 다시 읽기 완료 · ' + (META.generatedLabel || '')); })
           .catch(function (err) { done(); toast('새로고침 실패 — ' + ((err && err.message) || err), 'alert'); });
       }, 180);
       return;
@@ -4044,6 +4044,7 @@
       var sec = ((Date.now() - t0) / 1000).toFixed(1);
       bkReloadLive().then(function () {
         if (BK.runtime) bkApplyRuntime(BK.runtime);
+        persist();          /* 새 LIVE 를 브라우저 저장값에도 남겨, 페이지를 다시 열어도 예전 값이 덮지 않게 */
         done();
         render();
         bkLoadLogs();
