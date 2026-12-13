@@ -467,12 +467,15 @@ def _git_snapshot(path):
 
 
 # ── 라운드 루프 : 1 · 만들기 ────────────────────────────────────────────────
-def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None):
-    """1 · 만들기 — claude CLI 가 있으면 실제로 고치고, 없으면 점검 대상을 준비합니다."""
+def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None, allow_live=False):
+    """1 · 만들기 — 실제 AI 실행이 허용되고 claude CLI 가 있으면 실제로 고치고, 아니면 점검 대상을 준비합니다.
+
+    allow_live 는 설정 화면의 '실제 AI 실행 허용'(기본 꺼짐)입니다. 꺼져 있으면 CLI 를 부르지 않아
+    구독 사용량을 쓰지 않습니다 (테스트 · 자동 루프에서 모르게 실행되는 일을 막습니다)."""
     t0 = time.time()
     _call_pause(pause_check, "만들기")
     stdout_parts, stderr_parts = [], []
-    cli_name, cli_exe = pick_cli()
+    cli_name, cli_exe = pick_cli() if allow_live else (None, None)
     mode = "local-check"
     rc, ms = 0, 0
     if cli_exe:
@@ -491,7 +494,8 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None)
     snap = _git_snapshot(path)
     py_files = _python_files(path)
     if not cli_exe:
-        stdout_parts.append("[local-check · 만들기] 점검 대상 준비\n대상 저장소 %s · Python 파일 %d개" % (repo, len(py_files)))
+        stdout_parts.append("[local-check · 만들기] 점검 대상 준비\n대상 저장소 %s · Python 파일 %d개%s" % (
+            repo, len(py_files), "" if allow_live else "\n실제 AI 실행이 꺼져 있어 CLI 를 부르지 않았습니다"))
     if snap.get("log"):
         stdout_parts.append("[최근 커밋]\n" + snap["log"])
     if mode == "live-cli":
@@ -790,7 +794,7 @@ def _loop_summary_head(review, rounds, max_rounds):
         int(last.get("tests_passed") or 0), int(last.get("tests_total") or 0))
 
 
-def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None, hooks=None):
+def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None, hooks=None, allow_live=False):
     """T3 라운드 검증 루프 — 만들기 → 검토하기 → 판정을 통과할 때까지 되풀이합니다."""
     rules = loop_cfg["rules"]
     max_rounds = loop_cfg["maxRounds"]
@@ -809,7 +813,7 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
         prev_items = None
         if rounds:
             prev_items = ((rounds[-1].get("review") or {}).get("issues") or [])
-        make = _make_pass(path, repo, text, n, prev_items, pause_check)
+        make = _make_pass(path, repo, text, n, prev_items, pause_check, allow_live)
         if _call_stop(should_stop):
             rounds.append({"n": n, "make": make, "review": None, "verdict": "stopped",
                            "verdictLabel": VERDICT_LABEL["stopped"], "reason": "cancel",
@@ -921,9 +925,9 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
     }
 
 
-def _single_coding(path, repo, text, loop_cfg, pause_check=None):
+def _single_coding(path, repo, text, loop_cfg, pause_check=None, allow_live=False):
     """loop_enabled=false — 예전처럼 한 번 만들고 한 번 검토합니다."""
-    make = _make_pass(path, repo, text, 1, None, pause_check)
+    make = _make_pass(path, repo, text, 1, None, pause_check, allow_live)
     review = _review_pass(path, repo)
     checks = review["checks"]
     ok = bool(review["ok"])
@@ -982,7 +986,7 @@ def _single_coding(path, repo, text, loop_cfg, pause_check=None):
     }
 
 
-def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks=None):
+def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks=None, allow_live=False):
     path = repo_path(repo)
     loop_cfg = normalize_loop(loop_cfg)
     if path is None:
@@ -1000,8 +1004,8 @@ def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks
             "git_status": "", "diff_stat": "", "stdout": "", "stderr": "",
         }
     if loop_cfg["enabled"]:
-        return _coding_loop(path, repo, text, loop_cfg, pause_check, should_stop, hooks)
-    return _single_coding(path, repo, text, loop_cfg, pause_check)
+        return _coding_loop(path, repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live)
+    return _single_coding(path, repo, text, loop_cfg, pause_check, allow_live)
 
 
 # ── 동기화 · 진단 · CLI 점검 ────────────────────────────────────────────────
@@ -1084,13 +1088,14 @@ def _dry_run(text):
 
 # ── 실행 ────────────────────────────────────────────────────────────────────
 def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who="",
-        adapters=None, loop=None, pause_check=None, should_stop=None, hooks=None):
+        adapters=None, loop=None, pause_check=None, should_stop=None, hooks=None, allow_live=False):
     """지시 하나를 실제로 실행하고 실행 기록을 남깁니다.
 
     loop = {"enabled": bool, "maxRounds": 1~5, "rules": {...}} — 생략하면 기본 켜짐(3라운드)이고
     중단 조건은 data/runtime-state.json 의 loop_rules 를 따릅니다.
     pause_check(where) · should_stop() 은 서버(일시정지/취소)가 넘기는 게이트입니다.
     hooks 는 테스트 전용 — 운영 경로에서는 넘기지 않습니다.
+    allow_live=True 일 때만 claude/codex CLI 를 실제로 부릅니다 (서버는 설정의 allowLiveCli 를 넘깁니다).
     """
     kind = (kind or "auto").strip().lower()
     if kind not in KINDS:
@@ -1130,7 +1135,7 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
     }
     try:
         if resolved == "coding":
-            res = _coding(repo, text, loop_cfg, pause_check, should_stop, hooks)
+            res = _coding(repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live)
         elif resolved == "sync":
             res = _sync(adapters)
         elif resolved == "doctor":
@@ -1184,9 +1189,11 @@ def main():
     ap.add_argument("--no-loop", action="store_true", help="T3 라운드 루프 없이 한 번만 만들고 검토합니다")
     ap.add_argument("--max-rounds", type=int, default=LOOP_DEFAULT_ROUNDS, help="최대 라운드 (1~5)")
     ap.add_argument("--json", action="store_true", help="실행 기록 전체를 JSON 으로 출력")
+    ap.add_argument("--live", action="store_true", help="claude/codex CLI 를 실제로 부릅니다 (기본은 로컬 점검만)")
     args = ap.parse_args()
     loop_cfg = {"enabled": not args.no_loop, "maxRounds": args.max_rounds}
-    doc = run(kind=args.kind, repo=args.repo, text=args.text, queue_id=args.queue_id, loop=loop_cfg)
+    doc = run(kind=args.kind, repo=args.repo, text=args.text, queue_id=args.queue_id, loop=loop_cfg,
+              allow_live=args.live)
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, indent=1))
     else:

@@ -1187,7 +1187,7 @@
         (list.length
           ? '<div class="out-grid">' + list.map(outputCard).join('') + '</div>'
           : '<div class="card empty-state">' + icon('inbox') + '<b>이 조건에 맞는 결과가 없어요</b><small>다른 필터를 눌러 보세요. 승인 대기 ' + pending + '건이 남아 있습니다.</small><button class="btn btn-sm" data-act="out-filter" data-id="all">전체 보기</button></div>') +
-        '<p class="loop-foot">' + icon('shield') + '<span>승인 실행은 로그를 남기고, 보류한 건은 <b>다시 올리기</b>로 되돌릴 수 있습니다.</span></p>' +
+        '<p class="loop-foot">' + icon('shield') + '<span>승인은 기록을 남기고, 보류한 건은 <b>다시 올리기</b>로 되돌릴 수 있습니다.</span></p>' +
       '</div>';
   }
 
@@ -1243,7 +1243,7 @@
     var editable = o.type === 'pr';
     var actions = '';
     if (o.status === 'pending') {
-      actions = '<button class="btn btn-primary btn-sm" data-act="out-approve" data-id="' + esc(o.id) + '">' + icon('approve') + '승인 실행</button>' +
+      actions = '<button class="btn btn-primary btn-sm" data-act="out-approve" data-id="' + esc(o.id) + '">' + icon('approve') + '승인 기록</button>' +
         (editable ? '<button class="btn btn-sm btn-warn" data-act="out-edit" data-id="' + esc(o.id) + '">' + icon('edit') + '수정</button>' : '') +
         '<button class="btn btn-sm" data-act="out-hold" data-id="' + esc(o.id) + '">보류</button>';
     } else if (o.status === 'held') {
@@ -1434,6 +1434,10 @@
             loopSavedText() +
             '<div class="t3-foot"><span class="sc-hint">' + icon('shield') + '바꾸면 바로 <b>/api/runtime</b> 에 저장되고 실행부터 적용됩니다</span>' +
               '<button class="btn btn-sm btn-ghost" data-act="t3-open-order">' + icon('bolt') + 'T3 루프로 지시하기</button></div>' +
+            '<div class="rule-row"><span class="rule-ico">' + icon('shield') + '</span>' +
+              '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 claude · codex CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다.</small></span>' +
+              '<button class="switch" role="switch" aria-label="실제 AI 실행 허용" aria-checked="' + (!!(BK.health && BK.health.ai && BK.health.ai.allowLiveCli)) + '"' +
+                (BK.state !== 'server' ? ' disabled' : '') + ' data-act="live-ai-toggle"></button></div>' +
           '</section>' +
           '<section class="card auto-card">' +
             '<div class="card-head"><h2>' + icon('bolt') + '자율 권한 매트릭스</h2><span class="sub">자동 <b>' + autoN + '</b> · 승인 <b>' + (autonomy.length - autoN) + '</b></span></div>' +
@@ -1833,7 +1837,7 @@
           '<strong class="approval-title">' + esc(a.title) + '</strong>' +
           '<p class="approval-detail">' + esc(a.detail) + '</p>' +
           '<div class="approval-actions">' +
-            '<button class="btn btn-primary btn-sm" data-act="approve" data-id="' + esc(a.id) + '">' + icon('check') + '승인 실행</button>' +
+            '<button class="btn btn-primary btn-sm" data-act="approve" data-id="' + esc(a.id) + '">' + icon('check') + '승인 기록</button>' +
             '<button class="btn btn-sm" data-act="defer" data-id="' + esc(a.id) + '">보류</button>' +
           '</div>' +
         '</div>';
@@ -2072,9 +2076,7 @@
     a.status = 'done';
     a.doneAt = nowHM();
     if (out) { out.status = 'done'; out.doneAt = nowHM(); }
-    var bud = S.settings.budget;
-    if (bud) bud.used = bud.limit ? Math.min(bud.limit, bud.used + 1) : bud.used + 1;
-    pushShift('대표 승인 → 실행 · ' + a.title);
+    pushShift('대표 승인 기록 · ' + a.title);
     return { ok: true, title: a.title };
   }
 
@@ -2084,7 +2086,8 @@
     closeSheet();
     render();
     if (r.ok) {
-      toast(r.title + ' — 승인해서 실행했어요 · ' + bkDecide(id, 'approve', r.title));
+      bkDecide(id, 'approve', r.title);
+      toast(r.title + ' — 승인 기록을 남겼어요');
     } else toast('이미 처리된 승인입니다', 'alert');
   }
 
@@ -2544,7 +2547,7 @@
         var o = outputById(t.getAttribute('data-id'));
         if (!o) break;
         if (o.approvalId && approvalById(o.approvalId)) approve(o.approvalId);
-        else { o.status = 'done'; pushShift('대표 승인 → 실행 · ' + o.title); persist(); closeSheet(); render(); toast(o.title + ' — 승인했어요 · ' + bkDecide(o.id, 'approve', o.title)); }
+        else { o.status = 'done'; pushShift('대표 승인 기록 · ' + o.title); persist(); closeSheet(); render(); bkDecide(o.id, 'approve', o.title); toast(o.title + ' — 승인 기록을 남겼어요'); }
         break;
       }
 
@@ -2587,6 +2590,19 @@
         sc3.on = !sc3.on;
         persist(); render();
         toast(stepMeta(sc3.n).title + ' ' + (sc3.on ? '자동 실행 켜짐' : '꺼짐'));
+        break;
+      }
+
+      case 'live-ai-toggle': {
+        if (BK.state !== 'server' || !BK.health || !BK.health.ai) break;
+        var enable = !BK.health.ai.allowLiveCli;
+        if (enable && !window.confirm('실제 AI 실행을 허용할까요? 코딩 지시와 대상 저장소의 작업 맥락이 claude · codex CLI 로 전달되고 구독 사용량을 씁니다.')) break;
+        bkJson('/api/live-agents', { method: 'POST', body: JSON.stringify({ allowLiveCli: enable }) }).then(function (doc) {
+          if (!doc.ok) throw new Error(doc.message || 'save');
+          BK.health.ai.allowLiveCli = doc.allowLiveCli === true;
+          render();
+          toast(doc.allowLiveCli ? '실제 AI 실행을 허용했어요' : '실제 AI 실행을 껐어요');
+        }).catch(function () { toast('실제 AI 실행 설정을 저장하지 못했어요', 'alert'); });
         break;
       }
 

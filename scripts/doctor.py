@@ -114,8 +114,15 @@ def check_gh():
     if not exe:
         return _row("gh", "GitHub CLI", WARN, "명령 없음", "PR · CI 를 자동으로 다루려면 gh 를 설치하세요")
     rc, out, err = _run([exe, "--version"], timeout=10)
-    return _row("gh", "GitHub CLI", OK if rc == 0 else WARN,
-                _first_line(out or err) or "버전 확인 실패", "" if rc == 0 else "gh 실행을 확인해 주세요")
+    if rc != 0:
+        return _row("gh", "GitHub CLI", WARN, _first_line(out or err) or "버전 확인 실패",
+                    "gh 실행을 확인해 주세요")
+    # 동기화는 gh 로 PR 을 읽으므로, 설치만이 아니라 로그인까지 확인합니다.
+    auth_rc, _, _ = _run([exe, "auth", "status", "--hostname", "github.com"], timeout=10)
+    if auth_rc != 0:
+        return _row("gh", "GitHub CLI", WARN, "설치됨 · GitHub 로그인 확인 실패",
+                    "gh auth login -h github.com 으로 로그인하거나 인증 상태를 확인해 주세요")
+    return _row("gh", "GitHub CLI", OK, _first_line(out) + " · 로그인 확인됨", "")
 
 
 def check_cli(name, label, hint):

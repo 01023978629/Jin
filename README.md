@@ -48,7 +48,22 @@ Jin 은 대표님 윈도우 PC 에서 `server.py` 하나로 돕니다(24시 워�
   - `설정 → 연결 → PC` 의 `카톡봇` 줄(동기화할 때 갱신)과 `PC 환경 진단`(누를 때 바로 읽음)에 나옵니다.
   - 상태 파일이 2분 넘게 안 바뀌면 꺼진 것으로 봅니다.
   - 폴더는 `문서\mm-kakaobot` 을 찾고, 다른 곳에 있으면 환경변수 `JIN_KAKAOBOT_DIR` 에 그 폴더를 적습니다.
-- PC 진단은 11항목입니다(카톡봇 추가).
+- PC 진단은 11항목입니다(카톡봇 추가). `gh` 는 설치만이 아니라 GitHub 로그인까지 확인합니다.
+- **실제 AI 실행은 기본 꺼짐** — `설정 → T3 라운드 루프` 의 `실제 AI 실행 허용` 을 켜야 코딩 지시의 만들기 단계가
+  `claude` · `codex` CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검(git · 문법 · 테스트)만 해서 구독 사용량을 쓰지 않습니다.
+  값은 `data/runtime-state.json` 의 `settings.allowLiveCli` 에 두고 `POST /api/live-agents` 로만 바꿉니다.
+  명령줄에서는 `python scripts/ai_runner.py --kind coding --live` 처럼 `--live` 를 붙여야 CLI 를 부릅니다.
+- **이 PC 화면에서 온 요청만 받기** — `127.0.0.1` 에 묶인 서버는 `Host` 가 `127.0.0.1:포트` · `localhost:포트` 이고,
+  `Origin` 이 같은 주소이며, `/api/*` 의 `Sec-Fetch-Site` 가 `same-origin` · `none` 일 때만 받습니다(아니면 403).
+  본문이 있는 `POST` 는 `application/json` 만 받습니다(아니면 415). 다른 웹사이트가 브라우저를 시켜 지시를 넣거나
+  화면 데이터를 읽는 일(CSRF · DNS 리바인딩)을 막습니다.
+- **동기화가 흔들려도 화면 지키기** — 수집기 자체가 실패하면 기존 LIVE 를 그대로 두고, 깃허브는 저장소마다 새로 읽어
+  못 읽은 저장소는 지난 값을 유지합니다(원천 파일은 임시 파일에 다 쓴 뒤 바꿔치기).
+  동기화하는 동안 화면에서 24시 루프를 끄면 그 값이 사이클 끝에 되살아나지 않습니다.
+- **윈도우 실행 · 끄기** — `start_jin.bat` 과 `scripts\register_task.ps1` 은 진짜 파이썬(3.8+)을 찾아 씁니다
+  (`.venv` → `py -3` → `python` → `%LOCALAPPDATA%\Python\pythoncore-*`, 스토어 바로가기는 건너뜀 · `JIN_PYTHON` 으로 지정 가능).
+  8765 만 끄려면 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop_jin.ps1` —
+  8765 가 이 저장소의 Jin 인지 확인하고, 동기화 · 실행 중인 작업이 있으면 끄지 않습니다.
 
 PC 에서 처음 한 번:
 ```powershell

@@ -132,7 +132,8 @@ SOURCE_MARKERS = [
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated")}      # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
-DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json"}
+DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
+              "repo-paths.json"}                                  # 이 PC 의 절대 경로가 들어 있음
 
 STATE_LOCK = threading.RLock()          # 파일 읽기/쓰기 직렬화
 SYNC_LOCK = threading.Lock()            # 동기화는 한 번에 하나
@@ -238,6 +239,8 @@ def normalize_scheduler(v):
         base["cycles"] = 0
     if not isinstance(base.get("lastCycle"), dict):
         base["lastCycle"] = {}
+    if not base["enabled"]:
+        base["nextAt"] = ""
     return base
 
 
@@ -247,7 +250,7 @@ def runtime_default():
         "savedAt": "",
         "orders": [],
         "decisions": [],
-        "settings": {},
+        "settings": {"allowLiveCli": False},   # 실제 AI(CLI) 실행 허용 — 기본 꺼짐, 설정 화면에서만 켭니다
         "ui": {},
         "scheduler": scheduler_default(),
         "teams": {},
@@ -783,6 +786,7 @@ def run_command_action(item):
                             executor=item.get("executor") or "",
                             executor_who=item.get("executor_who") or "",
                             adapters={"sync": do_sync, "doctor": run_doctor},
+                            allow_live=(rt.get("settings") or {}).get("allowLiveCli") is True,
                             loop=loop_cfg,
                             pause_check=(lambda where: pause_gate(iid, where)),
                             should_stop=should_stop)
@@ -1041,24 +1045,30 @@ def run_cycle(reason="auto"):
                     "다음 %s단계 %s" % (stage.get("nextN", ""), stage.get("nextAt", "")), ok=True)
 
         now = datetime.now(KST)
-        sch["lastCycleAt"] = now.isoformat(timespec="seconds")
-        sch["nextAt"] = (now + timedelta(minutes=sch["sync_interval_min"])).isoformat(timespec="seconds")
-        sch["cycles"] = int(sch.get("cycles") or 0) + 1
         sync_doc = result.get("sync") or {}
-        sch["lastCycle"] = {
-            "at": sch["lastCycleAt"],
+        cycle = {
+            "at": now.isoformat(timespec="seconds"),
             "reason": reason,
             "ms": round((time.time() - t0) * 1000),
-            "ok": bool(sync_doc.get("ok", True)) if sync_doc else True,
+            "ok": bool(sync_doc.get("ok")) if sync_doc else True,
             "message": sync_doc.get("message", "") if sync_doc else "",
         }
-        SCHED_STATE["last"] = sch["lastCycle"]
+        SCHED_STATE["last"] = cycle
+        # 동기화하는 동안 화면에서 스케줄러를 끄거나 주기를 바꿨을 수 있으므로,
+        # 사이클 시작 때 읽은 값이 아니라 지금 저장된 값 위에 결과만 덧붙입니다.
         with STATE_LOCK:
-            rt["scheduler"] = sch
-            write_json(RUNTIME_FILE, rt)
-        add_log("loop", "24시 루프 사이클 완료", "다음 %s" % (sch["nextAt"][11:16] if len(sch["nextAt"]) > 16 else sch["nextAt"]),
-                ok=True, ms=sch["lastCycle"]["ms"])
-        return {"ok": True, "cycle": sch["lastCycle"], "stage": result.get("stage"),
+            latest = load_runtime()
+            sch = normalize_scheduler(latest.get("scheduler"))
+            sch["lastCycleAt"] = cycle["at"]
+            sch["nextAt"] = ((now + timedelta(minutes=sch["sync_interval_min"])).isoformat(timespec="seconds")
+                             if sch["enabled"] else "")
+            sch["cycles"] = int(sch.get("cycles") or 0) + 1
+            sch["lastCycle"] = cycle
+            latest["scheduler"] = sch
+            write_json(RUNTIME_FILE, latest)
+        add_log("loop", "24시 루프 사이클 종료", "다음 %s" % (sch["nextAt"][11:16] or "—"),
+                ok=cycle["ok"], ms=cycle["ms"])
+        return {"ok": cycle["ok"], "cycle": cycle, "stage": result.get("stage"),
                 "scheduler": sch,
                 "sync": ({k: sync_doc.get(k) for k in ("ok", "fallback", "message", "reason")}
                          if sync_doc else None)}
@@ -1152,8 +1162,14 @@ def do_sync(days=14, quick=False):
         detail = ("원천 %d개 저장" % saved) if saved else ""
         if failed:
             detail = (detail + " · " if detail else "") + "건너뜀 %d개" % failed
-        add_log("sync", "원천 수집 " + ("완료" if ok else "경고 있음"),
+        add_log("sync", "원천 수집 " + (("일부 건너뜀" if failed else "완료") if ok else "실패"),
                 detail or tail(out, 120) or tail(err, 120), ok=ok, ms=ms)
+        if not ok:
+            # 수집기 자체가 실패하면(예외 · 시간 초과) 반쯤 쓴 원천으로 화면을 다시 만들지 않습니다.
+            return {"ok": False, "fallback": True, "reason": "collection_failed",
+                    "message": "원천 수집을 끝내지 못해 기존 LIVE 데이터를 그대로 둡니다",
+                    "steps": steps, "sources": sources_summary(), "live": live_meta(),
+                    "elapsedMs": round((time.time() - started) * 1000)}
 
     found = sources_summary()
     if not found:
@@ -1355,6 +1371,31 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("JSON 객체가 아닙니다")
         return doc
 
+    def _local_guard(self, method, path):
+        """127.0.0.1 에 묶인 서버는 이 PC 의 Jin 화면에서 온 요청만 받습니다.
+
+        다른 웹사이트가 브라우저를 시켜 /api/* 를 부르거나(CSRF), 남의 도메인 이름을
+        127.0.0.1 로 돌려 화면 데이터를 읽는 일(DNS 리바인딩)을 막습니다.
+        막히면 (상태 코드, 오류 코드, 메시지) 를, 괜찮으면 None 을 돌려줍니다."""
+        if self.server.server_address[0] != "127.0.0.1":
+            return None
+        port = self.server.server_address[1]
+        hosts = self.headers.get_all("Host", [])
+        origins = self.headers.get_all("Origin", [])
+        fetch_sites = self.headers.get_all("Sec-Fetch-Site", [])
+        if (len(hosts) != 1
+                or hosts[0] not in ("127.0.0.1:%d" % port, "localhost:%d" % port)
+                or (origins and origins != ["http://" + hosts[0]])
+                or (path.startswith("/api/") and fetch_sites
+                    and fetch_sites not in (["same-origin"], ["none"]))):
+            return 403, "local_origin_required", "Jin 로컬 화면에서만 연결할 수 있습니다"
+        if method == "POST":
+            ctype = self.headers.get("Content-Type")
+            # 본문이 있으면 JSON 이어야 합니다 — 폼 · text/plain 처럼 사전 확인 없이 보낼 수 있는 요청을 막습니다.
+            if (ctype is not None or self._raw) and self.headers.get_content_type() != "application/json":
+                return 415, "json_required", "JSON 요청만 받습니다"
+        return None
+
     # ── 라우팅 ──
     def do_GET(self):
         try:
@@ -1390,6 +1431,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self._err(400, "invalid_body", str(e), {"Connection": "close"})
 
+        blocked = self._local_guard(method, path)
+        if blocked:
+            self.close_connection = True
+            return self._err(*blocked)
+
         if path == "/api/account-usage" and method == "GET":
             host, port = self.server.server_address[:2]
             local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
@@ -1409,6 +1455,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
         if path == "/api/runtime":
             return self._api_runtime(method)
+        if path == "/api/live-agents" and method == "POST":
+            return self._api_live_agents()
         if path == "/api/actions/command" and method == "POST":
             return self._api_command()
         if path.startswith("/api/actions/command/") and method == "POST":
@@ -1465,6 +1513,7 @@ class Handler(BaseHTTPRequestHandler):
             "loop": {"rules": rt.get("loop_rules") or loop_rules_default(),
                      "paused": len([1 for ev in list(PAUSE_EVENTS.values()) if ev.is_set()])},
             "ai": {"engine": AI_ENGINE,
+                    "allowLiveCli": (rt.get("settings") or {}).get("allowLiveCli") is True,
                     "runs": len(list(AI_RUNS_DIR.glob("*.json"))) if AI_RUNS_DIR.is_dir() else 0},
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
                        "current": WORKER.current, "pollSec": WORKER_POLL},
@@ -1510,6 +1559,20 @@ class Handler(BaseHTTPRequestHandler):
             SYNC_STATE["running"] = False
             SYNC_LOCK.release()
 
+    def _api_live_agents(self):
+        """실제 AI(claude · codex CLI) 실행 허용 스위치 — 이 PC 의 로컬 화면에서만 바꿉니다."""
+        if self.server.server_address[0] != "127.0.0.1":
+            return self._err(403, "local_only", "실제 AI 실행 설정은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
+        enabled = self._body().get("allowLiveCli")
+        if type(enabled) is not bool:
+            return self._err(400, "bad_setting", "allowLiveCli 값은 true 또는 false 여야 합니다")
+        with STATE_LOCK:
+            rt = load_runtime()
+            rt["settings"]["allowLiveCli"] = enabled
+            write_json(RUNTIME_FILE, rt)
+        add_log("settings", "대표 설정 · 실제 AI 실행 " + ("켜짐" if enabled else "꺼짐"))
+        return self._json({"ok": True, "allowLiveCli": enabled})
+
     def _api_runtime(self, method):
         if method == "GET":
             rt = load_runtime()
@@ -1530,8 +1593,8 @@ class Handler(BaseHTTPRequestHandler):
                 rt["decisions"] = (merged + rt["decisions"])[:RUNTIME_KEEP]
             if isinstance(body.get("settings"), dict):
                 for k, v in body["settings"].items():
-                    if k in ("phrases", "contact", "newPhotoAuto", "rules"):
-                        continue
+                    if k in ("phrases", "contact", "newPhotoAuto", "rules", "allowLiveCli"):
+                        continue                    # allowLiveCli 는 /api/live-agents 로만 바꿉니다
                     if k == "limit" and isinstance(v, dict) and isinstance(rt["settings"].get("limit"), dict):
                         rt["settings"]["limit"].update(v)
                     else:
@@ -1859,7 +1922,7 @@ def main():
 
     httpd.daemon_threads = True
     BOUND_PORT = httpd.server_address[1]
-    url = "http://%s:%d/" % ("127.0.0.1" if args.host in ("0.0.0.0", "") else args.host, args.port)
+    url = "http://%s:%d/" % ("127.0.0.1" if args.host in ("0.0.0.0", "") else args.host, BOUND_PORT)
 
     add_log("server", "서버 시작", "%s · Python %s" % (url, sys.version.split()[0]))
 

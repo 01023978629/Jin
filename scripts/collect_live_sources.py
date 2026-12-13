@@ -62,17 +62,34 @@ def run(cmd, timeout=120):
 
 
 def save(path, obj):
+    """임시 파일에 다 쓴 뒤 바꿔치기 — 수집 중 꺼져도 지난 원천이 반쯤 쓴 파일로 바뀌지 않습니다."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         if isinstance(obj, str):
             f.write(obj)
         else:
             json.dump(obj, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
     print("  saved", path)
 
 
+def load_previous(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
 def collect_github(out):
-    doc = {"collectedAt": datetime.now(KST).isoformat(timespec="minutes"), "repos": {}}
+    """PR 목록을 저장소마다 새로 읽고, 못 읽은 저장소는 지난 값을 그대로 둡니다."""
+    path = os.path.join(out, "github.json")
+    doc = load_previous(path)
+    if not isinstance(doc.get("repos"), dict):
+        doc["repos"] = {}
+    updated = 0
     for repo in REPOS:
         ok, raw = run(["gh", "pr", "list", "-R", repo, "--state", "all", "--limit", "40",
                        "--json", "number,title,state,isDraft,mergedAt,createdAt,url,"
@@ -81,21 +98,32 @@ def collect_github(out):
             print("  ! pr", repo, raw)
             continue
         try:
-            doc["repos"][repo] = {"prs": json.loads(raw)}
+            rows = json.loads(raw)
+            if not isinstance(rows, list):
+                raise ValueError("PR 목록 형식이 올바르지 않습니다")
+            doc["repos"][repo] = {"prs": rows}
+            updated += 1
         except Exception as e:                              # noqa: BLE001
             print("  ! pr parse", repo, e)
     ok, raw = run(["gh", "api", "repos/%s/commits?per_page=30" % JIN_REPO,
                    "--jq", '[.[] | {sha: .sha, at: .commit.committer.date, msg: (.commit.message | split("\\n")[0])}]'])
     if ok:
         try:
-            doc["jinCommits"] = json.loads(raw)
+            rows = json.loads(raw)
+            if not isinstance(rows, list):
+                raise ValueError("커밋 목록 형식이 올바르지 않습니다")
+            doc["jinCommits"] = rows
+            updated += 1
         except Exception as e:                              # noqa: BLE001
             print("  ! jin commits parse", e)
-    if not doc["repos"]:
+    else:
+        print("  ! jin commits", raw)
+    if not updated:
         # 하나도 못 읽었으면(인터넷 끊김 · gh 로그인 풀림) 지난 원천을 그대로 둡니다.
         print("  ! github 전부 실패 · 지난 github.json 을 그대로 둡니다")
         return
-    save(os.path.join(out, "github.json"), doc)
+    doc["collectedAt"] = datetime.now(KST).isoformat(timespec="minutes")
+    save(path, doc)
 
 
 def collect_kakaobot(out):

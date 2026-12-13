@@ -152,17 +152,27 @@ def mask(text, deny):
 
 
 def privacy_issues(text, deny):
+    """걸린 종류만 돌려줍니다. 찾은 값 자체는 로그 · 화면에 다시 적지 않습니다."""
     issues = []
-    for m in re.finditer(r"\d{1,4}\s*동\s*\d{1,4}\s*호", text):
-        issues.append("동·호수: " + m.group(0))
-    for m in re.finditer(r"(?<![\d-])\d{2,4}-\d{3,4}(?![\d-])", text):
-        issues.append("주소 꼴 번호: " + m.group(0))
-    for m in re.finditer(r"0\d{1,2}[- .]?\d{3,4}[- .]?\d{4}", text):
-        if re.sub(r"[^0-9]", "", m.group(0)) != re.sub(r"[^0-9]", "", ALLOWED_PHONE):
-            issues.append("허용되지 않은 연락처: " + m.group(0))
-    for n in deny:
-        if n and n in text:
-            issues.append("이름: " + n)
+    date = r"(?:\d{4}[-./]\s*)?\d{1,2}[-./월]\s*\d{1,2}(?:일)?\b"
+    complex_name = r"[가-힣A-Za-z0-9][가-힣A-Za-z0-9 ·]{1,34}(?:아파트|빌라|단지|마을|타운|파크|오피스텔|주공)"
+    for label, pattern in (
+        ("동·호수", r"\d{1,4}\s*동\s*\d{1,4}\s*호"),
+        ("주소 꼴 번호", r"(?<![\d-])\d{2,4}-\d{3,4}(?![\d-])"),
+        ("도로명 주소", r"[가-힣][가-힣\d]*(?:대로|번길|로|길)\s+\d{1,5}(?:[- ]\d{1,5})?\b"),
+        ("이메일", r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+        ("단지명과 날짜", complex_name + r'[^"\n]{0,18}' + date + "|" + date + r'[^"\n]{0,18}' + complex_name),
+    ):
+        n = len(re.findall(pattern, text))
+        if n:
+            issues.append("%s %d곳" % (label, n))
+    bad_phones = [m.group(0) for m in re.finditer(r"0\d{1,2}[- .]?\d{3,4}[- .]?\d{4}", text)
+                  if re.sub(r"[^0-9]", "", m.group(0)) != re.sub(r"[^0-9]", "", ALLOWED_PHONE)]
+    if bad_phones:
+        issues.append("허용되지 않은 연락처 %d곳" % len(bad_phones))
+    hits = sum(1 for n in deny if n and n in text)
+    if hits:
+        issues.append("가릴 이름 목록 일치 %d개" % hits)
     for pat, label in [(r"ghp_[A-Za-z0-9]{20,}", "GitHub 토큰"),
                        (r"github_pat_[A-Za-z0-9_]{20,}", "GitHub 토큰"),
                        (r"AIza[0-9A-Za-z_-]{20,}", "API 키"),
