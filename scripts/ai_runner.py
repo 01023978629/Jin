@@ -69,6 +69,8 @@ CLI_TIMEOUT = CLI_TIMEOUT_DEFAULT   # 기존 이름과 호환
 CLI_DISABLED_MESSAGE = "실제 AI 실행이 꺼져 있어 CLI 를 부르지 않았습니다"
 CHECK_TIMEOUT = 60               # unittest discover
 GIT_TIMEOUT = 20
+WORKTREE_BRANCH_PREFIX = "jin-ai/"
+WORKTREE_DIR_NAME = "jin-ai-worktrees"
 RUN_KEEP = 200                   # 실행 기록 보존 개수
 STDOUT_KEEP = 6000               # 실행 기록에 남기는 출력 길이
 
@@ -254,6 +256,9 @@ def repo_path(name):
 def mask_repo_paths(text, path):
     if not text or not path:
         return text or ""
+    if os.name == "nt":
+        pattern = r"[\\/]+".join(map(re.escape, re.split(r"[\\/]+", str(path))))
+        return re.sub(pattern, "<repo>", str(text), flags=re.IGNORECASE)
     return str(text).replace(str(path), "<repo>")
 
 
@@ -276,6 +281,67 @@ def run_cmd(args, cwd, timeout=30, env=None, input_text=None):
         return 124, "", "%d초 제한을 넘겨 중단했습니다" % timeout, round((time.time() - t0) * 1000)
     except Exception as ex:                              # noqa: BLE001
         return 1, "", str(ex), round((time.time() - t0) * 1000)
+
+
+# ── 작업 폴더 ────────────────────────────────────────────────────────────────
+def worktree_root(path) -> Path:
+    root = os.environ.get("JIN_AI_WORKTREE_ROOT")
+    return Path(root) if root else Path(path).resolve().parent / WORKTREE_DIR_NAME
+
+
+def _worktree_error(message, origin_path, path):
+    """Git 오류에서 첫 줄만 취하고 작업 폴더와 원본 경로를 가립니다."""
+    line = message.splitlines()[0] if message else "Git 오류"
+    for hidden_path in (path, path.parent, Path(origin_path).resolve()):
+        line = mask_repo_paths(line, hidden_path)
+    return mask_text(line)
+
+
+def make_worktree(path, repo, run_id) -> dict:
+    rc, base, _err, _ms = run_cmd(["git", "rev-parse", "--verify", "HEAD"], path, timeout=GIT_TIMEOUT)
+    if rc != 0 or not base:
+        return {"ok": False, "reason": "git 저장소가 아니거나 커밋이 없습니다"}
+
+    branch = WORKTREE_BRANCH_PREFIX + run_id
+    try:
+        workdir = worktree_root(path).resolve() / ("%s-%s" % (repo, run_id))
+        workdir.parent.mkdir(parents=True, exist_ok=True)
+    except (OSError, RuntimeError, ValueError):
+        return {"ok": False, "reason": "작업 폴더를 만들지 못했습니다: 상위 폴더를 준비할 수 없습니다"}
+
+    rc, out, err, _ms = run_cmd(["git", "worktree", "add", "-b", branch, str(workdir), base],
+                              path, timeout=GIT_TIMEOUT * 3)
+    if rc != 0:
+        return {"ok": False, "reason": "작업 폴더를 만들지 못했습니다: " + _worktree_error(err or out, path, workdir)}
+    return {"ok": True, "path": workdir, "branch": branch, "base": base[:12],
+            "label": "%s/%s" % (WORKTREE_DIR_NAME, workdir.name)}
+
+
+def finish_worktree(origin_path, wt) -> dict:
+    path = wt["path"]
+    meta = {"used": True, "ok": True, "branch": wt["branch"], "base": wt["base"], "label": wt["label"],
+            "changed": 0, "kept": True, "removed": False, "reason": ""}
+    rc, out, err, _ms = run_cmd(["git", "status", "--porcelain"], path, timeout=GIT_TIMEOUT)
+    if rc != 0:
+        # 상태 확인에 실패한 폴더는 삭제하지 않습니다.
+        meta["reason"] = "작업 폴더 상태를 확인하지 못했습니다: " + _worktree_error(err or out, origin_path, path)
+        return meta
+    meta["changed"] = len(out.splitlines())
+    if meta["changed"]:
+        return meta
+
+    rc, out, err, _ms = run_cmd(["git", "worktree", "remove", str(path)], origin_path, timeout=GIT_TIMEOUT)
+    if rc != 0:
+        meta["reason"] = "작업 폴더를 지우지 못했습니다: " + _worktree_error(err or out, origin_path, path)
+        return meta
+
+    meta["kept"] = False
+    rc, out, err, _ms = run_cmd(["git", "branch", "-D", wt["branch"]], origin_path, timeout=GIT_TIMEOUT)
+    if rc != 0:
+        meta["reason"] = "작업 브랜치를 지우지 못했습니다: " + _worktree_error(err or out, origin_path, path)
+    else:
+        meta["removed"] = True
+    return meta
 
 
 def normalize_cli_timeout(value) -> int:
@@ -787,9 +853,9 @@ def _review_pass(path, repo):
     checks.append({"name": "git status", "ok": True,
                    "detail": ((("%d개 변경" % len(snap["changed"])) if snap.get("changed")
                                else "변경 없음 (clean)") if snap.get("ok")
-                              else ("건너뜀 · " + (snap.get("err") or "git 없음")))})
+                              else ("건너뜀 · " + (mask_repo_paths(snap.get("err"), path) or "git 없음")))})
     checks.append({"name": "git diff --stat", "ok": True,
-                   "detail": (snap.get("diffStat") or "").splitlines()[-1] if snap.get("diffStat")
+                   "detail": mask_repo_paths(snap["diffStat"].splitlines()[-1], path) if snap.get("diffStat")
                    else ("변경 없음" if snap.get("ok") else "건너뜀 · git 없음")})
 
     # 4) JSON 문법
@@ -1087,13 +1153,20 @@ def _single_coding(path, repo, text, loop_cfg, pause_check=None, allow_live=Fals
 
 
 def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks=None, allow_live=False,
-            account="none", cli_timeout=CLI_TIMEOUT_DEFAULT):
+            account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, run_id=""):
     path = repo_path(repo)
     loop_cfg = normalize_loop(loop_cfg)
+    wt = make_worktree(path, repo, run_id or new_run_id()) if allow_live and path is not None else None
+    live = bool(wt and wt["ok"])
+    worktree = {"used": False, "ok": True, "reason": ""}
+    prefix = ""
+    if allow_live and not live:
+        worktree.update(ok=False, reason=wt["reason"] if wt else "대상 저장소를 찾지 못했습니다")
+        prefix = "작업 폴더를 만들지 못해 AI 를 부르지 않았습니다 · "
     if path is None:
         return {
             "ok": False, "mode": "local-check", "exit_code": 2,
-            "summary": "대상 저장소를 찾지 못했습니다 · %s" % repo,
+            "summary": prefix + ("대상 저장소를 찾지 못했습니다 · %s" % repo),
             "detail": {"reason": "repo_missing", "repo": repo,
                        "hint": "data/repo-paths.json 또는 JIN_REPO_%s 환경변수로 경로를 지정하세요" % repo.upper()},
             "checks": [{"name": "저장소 경로", "ok": False, "detail": "찾지 못함"}],
@@ -1103,12 +1176,29 @@ def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks
                      "rules": dict(loop_cfg["rules"]), "rounds": [], "approval": None,
                      "summary": "저장소 없음", "durationMs": 0},
             "git_status": "", "diff_stat": "", "stdout": "", "stderr": "",
+            "worktree": worktree,
         }
-    if loop_cfg["enabled"]:
-        return _coding_loop(path, repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live,
-                            account=account, cli_timeout=cli_timeout)
-    return _single_coding(path, repo, text, loop_cfg, pause_check, allow_live,
-                          account=account, cli_timeout=cli_timeout)
+
+    workdir = wt["path"] if live else path
+    try:
+        if loop_cfg["enabled"]:
+            res = _coding_loop(workdir, repo, text, loop_cfg, pause_check, should_stop, hooks, live,
+                               account=account, cli_timeout=cli_timeout)
+        else:
+            res = _single_coding(workdir, repo, text, loop_cfg, pause_check, live,
+                                 account=account, cli_timeout=cli_timeout)
+    except Exception as ex:                              # noqa: BLE001
+        if not live:
+            raise
+        # 오류가 나도 작업 폴더 정리 결과를 기록하고 경로는 가립니다.
+        res = {"ok": False, "mode": "error", "exit_code": 1,
+               "summary": "실행 중 오류: " + _worktree_error(str(ex), path, workdir)[:140]}
+    finally:
+        if live:
+            worktree = finish_worktree(path, wt)
+    res["summary"] = prefix + res["summary"]
+    res["worktree"] = worktree
+    return res
 
 
 # ── 동기화 · 진단 · CLI 점검 ────────────────────────────────────────────────
@@ -1247,7 +1337,7 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
     try:
         if resolved == "coding":
             res = _coding(repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live,
-                          account=account, cli_timeout=cli_timeout)
+                          account=account, cli_timeout=cli_timeout, run_id=run_id)
         elif resolved == "sync":
             res = _sync(adapters)
         elif resolved == "doctor":
@@ -1272,6 +1362,7 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
     doc["checks"] = res.get("checks") or []
     doc["summary"] = res.get("summary") or ""
     doc["detail"] = res.get("detail") or {}
+    doc["worktree"] = (res.get("worktree") or {}) if resolved == "coding" else {}
     loop_doc = res.get("loop")
     if isinstance(loop_doc, dict) and loop_doc:
         doc["loop"] = loop_doc
