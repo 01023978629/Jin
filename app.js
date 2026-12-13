@@ -4181,7 +4181,7 @@
   var RM_PRI = { low: '낮음', normal: '보통', high: '높음', urgent: '긴급' };
   var RM_TONE = { '응답 대기': 'live', '승인 대기': 'wait', '완료': 'done', '일시 정지': 'hold', '중단': 'off',
     '대기': 'idle', '진행 중': 'live' };
-  var RM_VIA = { file: '파일', mcp: 'MCP', manual: '화면 등록', api: 'API' };
+  var RM_VIA = { file: '파일', mcp: 'MCP', manual: '화면 등록', api: 'API', telegram: '텔레그램' };
 
   function rmAgent(id) {
     for (var i = 0; i < RM.agents.length; i++) if (RM.agents[i].id === id) return RM.agents[i];
@@ -4283,6 +4283,7 @@
       '<button class="' + (RM.mode === 'kanban' ? 'on' : '') + '" data-ract="mode" data-v="kanban">' + icon('list') + '칸반 보드</button>' +
       '</div><div class="rm-top-act">' +
       (RM.mode === 'kanban' ? '<button class="btn btn-sm btn-ghost" data-ract="card-new">' + icon('plus') + '새 카드</button>' : '') +
+      '<button class="btn btn-sm btn-ghost" data-ract="tg-open">' + icon('phone') + '텔레그램</button>' +
       '<button class="btn btn-sm btn-primary" data-ract="room-new">' + icon('plus') + '새 작업방</button></div></div>';
     if (BK.state !== 'server') {
       return '<div class="rm-view">' + head + '<div class="card empty-state">' + icon('shield') +
@@ -4638,6 +4639,86 @@
   document.addEventListener('input', function (e) {
     var t = e.target;
     if (t && t.getAttribute && t.getAttribute('data-rinput') === 'search') { RM.q = t.value; RM.focusSearch = true; render(); }
+  });
+
+  /* 작업방 ↔ 텔레그램 — 여러 휴대폰 연결 (scripts/rooms_telegram.py) */
+  function rmOpenTelegram(st) {
+    if (!st) {
+      bkJson('/api/telegram', { timeout: 8000 }).then(function (doc) {
+        if (doc.ok) rmOpenTelegram(doc); else toast(doc.message || '텔레그램 설정을 읽지 못했어요', 'alert');
+      }).catch(function () { toast('Jin 서버에 닿지 못했어요', 'alert'); });
+      return;
+    }
+    var body = '';
+    if (!st.configured) {
+      body = '<p class="rm-help">휴대폰 여러 대에서 작업방 요청을 받고, 답 · 승인 · 수정 요청을 보낼 수 있어요. ' +
+        'Jin 을 인터넷에 열지 않고, 이 PC 가 텔레그램에 묻기만 해요.</p>' +
+        '<ol class="tg-steps"><li>휴대폰 텔레그램에서 <b>@BotFather</b> → <b>/newbot</b> → 봇 이름 · 아이디(…bot)를 정해요.</li>' +
+        '<li>BotFather 가 준 <b>토큰</b>(숫자:글자)을 아래 칸에 붙여 넣어요. 토큰은 이 PC 의 data/telegram.json 에만 저장되고 화면 · 깃허브에 다시 나오지 않아요.</li></ol>' +
+        '<label class="rm-lab">봇 토큰<input id="tg-token" class="rm-in" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AA…"></label>';
+    } else {
+      var chats = st.chats.length ? st.chats.map(function (c) {
+        var boxes = st.agents.map(function (a) {
+          return '<label class="tg-ag"><input type="checkbox" data-rchange="tg-agent" data-key="' + esc(c.key) + '" data-agent="' + esc(a.id) + '"' +
+            (c.agents.indexOf(a.id) >= 0 ? ' checked' : '') + '>' + esc(a.name) + '</label>';
+        }).join('');
+        return '<div class="tg-chat"><div class="tg-chat-h"><b>' + esc(c.name) + '</b><em>' + esc(c.key) + ' · ' + esc(rmTime(c.pairedAt)) + ' 연결</em>' +
+          '<button class="rm-stop" data-ract="tg-remove" data-key="' + esc(c.key) + '">' + icon('x') + '연결 끊기</button></div>' +
+          '<div class="tg-ags">' + boxes + '</div>' +
+          '<label class="rm-radio"><input type="checkbox" data-rchange="tg-appr" data-key="' + esc(c.key) + '"' + (c.approvals ? ' checked' : '') + '> 승인 대기 알림 받기</label></div>';
+      }).join('') : '<div class="empty-line">아직 연결한 휴대폰이 없어요.</div>';
+      var pair = st.pairing
+        ? '<div class="tg-code"><span>그 휴대폰 텔레그램에서 <b>@' + esc(st.bot) + '</b> 을 열고 이 글을 보내요 (' + esc(rmTime(st.pairing.until).slice(-5)) + ' 까지)</span>' +
+          '<code>/start ' + esc(st.pairing.code) + '</code></div>'
+        : '';
+      body = '<div class="tg-bot">' + icon('send') + '<b>@' + esc(st.bot || '?') + '</b> 연결됨' +
+        (st.lastError ? '<span class="rm-chip rm-off">' + esc(st.lastError) + '</span>' : (st.lastOkAt ? '<span class="rm-chip rm-done">' + esc(rmTime(st.lastOkAt)) + ' 확인</span>' : '')) +
+        '<button class="rm-stop" data-ract="tg-clear">봇 연결 끊기</button></div>' +
+        '<div class="rm-lab">연결한 휴대폰 <small>휴대폰마다 받을 에이전트를 골라요 (예: 휴대폰 A = 피클2)</small></div>' + chats + pair +
+        '<p class="rm-help">휴대폰에서: 요청 메시지에 \'답장\'으로 답 → [등록] · 승인 메시지 [승인] 또는 \'답장\'으로 수정 요청 · /목록 · /도움. ' +
+        '글은 텔레그램 서버를 거쳐요 — 요청에 고객 이름 · 동호수 · 전화번호를 넣지 마세요.</p>';
+    }
+    openSheet('텔레그램으로 휴대폰 연결', body,
+      '<button class="btn btn-ghost" data-ract="sheet-close">닫기</button>' +
+      (st.configured ? '<button class="btn btn-primary" data-ract="tg-pair">' + icon('phone') + '휴대폰 연결 코드 만들기</button>'
+        : '<button class="btn btn-primary" data-ract="tg-token">' + icon('check') + '저장 · 확인</button>'),
+      { kicker: '작업방 · 여러 휴대폰', wide: true });
+  }
+
+  function rmTelegram(body, okMsg) {
+    return bkJson('/api/telegram', { method: 'POST', body: JSON.stringify(body), timeout: 20000 }).then(function (doc) {
+      if (!doc.ok) { toast(doc.message || '처리하지 못했어요', 'alert'); return; }
+      if (okMsg) toast(okMsg);
+      rmOpenTelegram(doc);
+    }).catch(function () { toast('Jin 서버에 닿지 못했어요', 'alert'); });
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-ract^="tg-"]');
+    if (!t) return;
+    var act = t.getAttribute('data-ract');
+    if (act === 'tg-open') { if (BK.state === 'server') rmOpenTelegram(null); else toast('PC 의 Jin 서버에서만 연결할 수 있어요', 'alert'); }
+    else if (act === 'tg-token') {
+      var v = (el('tg-token') && el('tg-token').value || '').trim();
+      if (!v) { toast('토큰을 붙여 넣어 주세요', 'alert'); return; }
+      rmTelegram({ action: 'token', token: v }, '봇을 연결했어요');
+    }
+    else if (act === 'tg-clear') { rmTelegram({ action: 'clear' }, '봇 연결을 끊었어요'); }
+    else if (act === 'tg-pair') { rmTelegram({ action: 'pair' }, '연결 코드를 만들었어요 — 10분 동안 쓸 수 있어요'); }
+    else if (act === 'tg-remove') { rmTelegram({ action: 'remove', key: t.getAttribute('data-key') }, '휴대폰 연결을 끊었어요'); }
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    var kind = t && t.getAttribute && t.getAttribute('data-rchange');
+    if (kind !== 'tg-agent' && kind !== 'tg-appr') return;
+    var key = t.getAttribute('data-key');
+    if (kind === 'tg-appr') { rmTelegram({ action: 'chat', key: key, approvals: !!t.checked }, ''); return; }
+    var agents = [];
+    document.querySelectorAll('[data-rchange="tg-agent"][data-key="' + key + '"]').forEach(function (x) {
+      if (x.checked) agents.push(x.getAttribute('data-agent'));
+    });
+    rmTelegram({ action: 'chat', key: key, agents: agents }, '');
   });
 
   /* 칸반 끌어 옮기기 — 작업방과 연결되지 않은 카드만 */

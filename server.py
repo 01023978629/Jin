@@ -121,9 +121,13 @@ except Exception as _ai_err:                                # noqa: BLE001
 try:
     import rooms                                            # noqa: E402 — 작업방(Agents Room) · 칸반
     ROOMS = rooms.RoomStore(DATA)
+    import rooms_telegram                                   # noqa: E402 — 작업방 ↔ 텔레그램(여러 휴대폰)
+    TELEGRAM = rooms_telegram.TelegramRelay(ROOMS, DATA)
 except Exception as _rooms_err:                             # noqa: BLE001
     rooms = None
     ROOMS = None
+    rooms_telegram = None
+    TELEGRAM = None
     print("[rooms] 불러오지 못했습니다: %s" % _rooms_err, flush=True)
 
 SERVER_NAME = "jin-local-backend"
@@ -142,7 +146,7 @@ SOURCE_MARKERS = [
 DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox")}      # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
-              "repo-paths.json", "rooms.json"}                                  # 이 PC 의 절대 경로가 들어 있음
+              "repo-paths.json", "rooms.json", "telegram.json"}                                  # 이 PC 의 절대 경로가 들어 있음
 
 STATE_LOCK = threading.RLock()          # 파일 읽기/쓰기 직렬화
 SYNC_LOCK = threading.Lock()            # 동기화는 한 번에 하나
@@ -1518,6 +1522,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_doctor()
         if path == "/api/logs":
             return self._api_logs(query)
+        if path == "/api/telegram":
+            return self._api_telegram(method)
         if path == "/api/rooms" or path.startswith("/api/rooms/") or path == "/api/cards" or path.startswith("/api/cards/"):
             return self._api_rooms(method, path)
         if path.startswith("/api/"):
@@ -1616,6 +1622,39 @@ class Handler(BaseHTTPRequestHandler):
             write_json(RUNTIME_FILE, rt)
         add_log("settings", "대표 설정 · 실제 AI 실행 " + ("켜짐" if enabled else "꺼짐"))
         return self._json({"ok": True, "allowLiveCli": enabled})
+
+    def _api_telegram(self, method):
+        """작업방 텔레그램 중계 설정 — 토큰은 받기만 하고 돌려주지 않습니다."""
+        if TELEGRAM is None:
+            return self._err(503, "telegram_off", "텔레그램 중계 모듈을 불러오지 못했습니다")
+        if method in ("GET", "HEAD"):
+            return self._json({"ok": True, **TELEGRAM.status()})
+        if self.server.server_address[0] != "127.0.0.1":
+            return self._err(403, "local_only", "텔레그램 연결은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "bad_body", "JSON 객체로 보내 주세요")
+        act = body.get("action")
+        try:
+            if act == "token":
+                doc = TELEGRAM.set_token(body.get("token"))
+                add_log("telegram", "텔레그램 봇 연결", "@" + (doc.get("bot") or "?"))
+            elif act == "clear":
+                doc = TELEGRAM.clear_token()
+                add_log("telegram", "텔레그램 봇 연결 끊음")
+            elif act == "pair":
+                doc = TELEGRAM.start_pairing()
+            elif act == "chat":
+                doc = TELEGRAM.update_chat(body.get("key"), body.get("agents"), body.get("approvals"), body.get("name"))
+            elif act == "remove":
+                doc = TELEGRAM.remove_chat(body.get("key"))
+                add_log("telegram", "텔레그램 휴대폰 연결 끊음")
+            else:
+                return self._err(400, "bad_action", "token · clear · pair · chat · remove 만 됩니다")
+        except rooms.RoomError as e:
+            return self._err(e.status, e.code, e.message)
+        return self._json({"ok": True, **doc})
 
     def _api_rooms(self, method, path):
         """작업방(Agents Room) · 칸반 — 저장과 규칙은 scripts/rooms.py 에 있습니다."""
@@ -2081,6 +2120,17 @@ def main():
                                                      sch["sync_interval_min"]))
     else:
         add_log("server", "24시 엔진 꺼짐", "--no-worker · HTTP 만 동작합니다")
+
+    if TELEGRAM is not None and not args.no_worker and not os.environ.get("JIN_TELEGRAM_OFF"):
+        _tg_last = {"msg": ""}
+
+        def _tg_log(msg):
+            if msg != _tg_last["msg"]:
+                _tg_last["msg"] = msg
+                add_log("telegram", "텔레그램 중계 오류", msg, ok=False)
+
+        threading.Thread(target=rooms_telegram.run_forever, args=(TELEGRAM, STOP, _tg_log),
+                         name="jin-telegram", daemon=True).start()
 
     print("""
   만물인테리어 24시 AI 운영 허브 — 로컬 백엔드 v%s
