@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var TABS = ['loop', 'team', 'outputs', 'settings'];
+  var TABS = ['loop', 'team', 'outputs', 'rooms', 'settings'];
   var STORAGE_BASE = 'manmul-jin.v5';          /* v5 초기 통합 키 — 모드가 섞여 저장되던 자리 */
   var MODE_KEY = 'manmul-jin.mode';
   var MODE = window.JIN_MODE === 'live' ? 'live' : 'demo';
@@ -33,6 +33,7 @@
     loop: { title: '일별 루프', eyebrow: '하루 24시간 · 5단계 순환' },
     team: { title: 'AI 팀 체계', eyebrow: '대표 결정 → 총괄 팀장 → 3팀' },
     outputs: { title: '팀 결과 · 승인함', eyebrow: '팀이 만들어 낸 결과와 대표님 결정' },
+    rooms: { title: '작업방 · 칸반', eyebrow: '에이전트 단계 · 단계마다 승인 · 수신함(파일 · MCP)' },
     settings: { title: '루프 규칙 · 설정', eyebrow: '시간표 · 한도 · 연결 · 권한' }
   };
 
@@ -1516,7 +1517,7 @@
   }
 
   /* ── 5. 렌더 ─────────────────────────────────────────────────────── */
-  var VIEWS = { loop: viewLoop, team: viewTeam, outputs: viewOutputs, settings: viewSettings };
+  var VIEWS = { loop: viewLoop, team: viewTeam, outputs: viewOutputs, rooms: viewRooms, settings: viewSettings };
 
   function render() {
     var tab = TABS.indexOf(ui.tab) >= 0 ? ui.tab : 'loop';
@@ -1601,6 +1602,7 @@
   /* 렌더 뒤 실제 폭을 재서 손보는 일들 */
   function afterRender(tab) {
     if (tab === 'team') layoutShiftPins();
+    if (tab === 'rooms') roomsAfterRender();
   }
 
   /* 인계 핀이 같은 시각(또는 겹치는 x)에 놓이면 줄을 바꿔 아래로 엇갈려 놓습니다.
@@ -4163,6 +4165,513 @@
       })();
     });
   }
+
+  /* ── 9b. 작업방(Agents Room) · 칸반 ─────────────────────────────────
+     기존 루프 · 팀 · 승인함은 그대로 두고 붙는 화면입니다. 저장은 server.py 의 /api/rooms · /api/cards
+     (scripts/rooms.py) 가 맡고, 이 화면은 보여 주고 누른 것을 보내기만 합니다. */
+  var RM = { loaded: false, loading: false, err: '', agents: [], defaultSteps: [], rooms: [], cards: [],
+    pending: 0, waiting: 0, sel: '', detail: null, mode: 'rooms', pane: 'chat', external: false, q: '',
+    timer: 0, armStop: 0 };
+  var RM_COLS = [
+    { id: 'todo', label: '할 일', icon: 'list' },
+    { id: 'doing', label: '진행 중', icon: 'play' },
+    { id: 'review', label: '검토', icon: 'approve' },
+    { id: 'done', label: '완료', icon: 'check' }
+  ];
+  var RM_PRI = { low: '낮음', normal: '보통', high: '높음', urgent: '긴급' };
+  var RM_TONE = { '응답 대기': 'live', '승인 대기': 'wait', '완료': 'done', '일시 정지': 'hold', '중단': 'off',
+    '대기': 'idle', '진행 중': 'live' };
+  var RM_VIA = { file: '파일', mcp: 'MCP', manual: '화면 등록', api: 'API' };
+
+  function rmAgent(id) {
+    for (var i = 0; i < RM.agents.length; i++) if (RM.agents[i].id === id) return RM.agents[i];
+    return { id: id, name: id, short: '?', where: '' };
+  }
+  function rmTime(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || '');
+    return m ? (Number(m[2]) + '/' + Number(m[3]) + ' ' + m[4] + ':' + m[5]) : '';
+  }
+  function rmChip(label) {
+    return '<span class="rm-chip rm-' + (RM_TONE[label] || 'idle') + '">' + esc(label) + '</span>';
+  }
+  function rmAvatar(agentId, size) {
+    var a = rmAgent(agentId);
+    return '<span class="rm-ava rm-ava-' + esc(String(agentId).replace(/\d+$/, '')) + (size ? ' rm-ava-' + size : '') +
+      '" title="' + esc(a.name) + '">' + esc(a.short) + '</span>';
+  }
+  function rmClip(text, n) {
+    text = String(text || '');
+    return text.length > n ? text.slice(0, n) + '\n… (전체는 결과물 탭)' : text;
+  }
+
+  function rmFetch(full) {
+    if (BK.state !== 'server' || RM.loading) return Promise.resolve();
+    RM.loading = true;
+    return bkJson('/api/rooms', { timeout: 8000 }).then(function (doc) {
+      if (!doc.ok) throw new Error(doc.message || 'rooms');
+      RM.loaded = true; RM.err = '';
+      RM.agents = doc.agents || []; RM.defaultSteps = doc.defaultSteps || [];
+      RM.rooms = doc.rooms || []; RM.cards = doc.cards || [];
+      RM.pending = doc.pendingApprovals || 0; RM.waiting = doc.waiting || 0;
+      if (!RM.sel && RM.rooms.length) RM.sel = RM.rooms[0].id;
+      if (RM.sel && full !== false) {
+        return bkJson('/api/rooms/' + encodeURIComponent(RM.sel), { timeout: 8000 }).then(function (d) {
+          RM.detail = d.ok ? d.room : null;
+          if (!d.ok) RM.sel = '';
+        });
+      }
+    }).catch(function (e) {
+      RM.err = '작업방을 불러오지 못했어요 (' + (e && e.message ? e.message : '연결') + ')';
+    }).then(function () {
+      RM.loading = false;
+      rmBadge();
+    });
+  }
+
+  function rmBadge() {
+    ['nav-badge-rooms', 'tab-badge-rooms'].forEach(function (id) {
+      var b = el(id);
+      if (b) b.textContent = RM.pending ? String(RM.pending) : '';
+    });
+  }
+
+  function rmTyping() {
+    var a = document.activeElement;
+    var box = el('rm-composer');
+    return !!((box && box.value) || (a && a.closest && a.closest('.rm-view') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)));
+  }
+
+  function rmRefresh(force) {
+    return rmFetch().then(function () {
+      if (ui.tab === 'rooms' && (force || (sheet.hidden && !rmTyping()))) render();
+    });
+  }
+
+  function rmPost(path, body, okMsg) {
+    if (BK.state !== 'server') { toast('PC 의 Jin 서버에서만 바꿀 수 있어요', 'alert'); return Promise.resolve(null); }
+    return bkJson(path, { method: 'POST', body: JSON.stringify(body || {}), timeout: 8000 }).then(function (doc) {
+      if (!doc.ok) { toast(doc.message || '처리하지 못했어요', 'alert'); return null; }
+      if (doc.room) { RM.sel = doc.room.id; RM.detail = doc.room; }
+      if (okMsg) toast(okMsg);
+      return rmRefresh(true).then(function () { return doc; });
+    }).catch(function () { toast('Jin 서버에 닿지 못했어요', 'alert'); return null; });
+  }
+
+  function rmStartPolling() {
+    if (RM.timer) return;
+    RM.timer = window.setInterval(function () {
+      if (ui.tab !== 'rooms' || BK.state !== 'server' || document.hidden) return;
+      rmRefresh(false);
+    }, 6000);
+  }
+
+  function roomsAfterRender() {
+    if (BK.state === 'server') {
+      rmStartPolling();
+      if (!RM.loaded && !RM.loading) rmRefresh(true);
+    }
+    var q = el('rm-search');
+    if (q && RM.q && document.activeElement !== q && RM.focusSearch) {
+      q.focus(); q.setSelectionRange(q.value.length, q.value.length); RM.focusSearch = false;
+    }
+  }
+
+  function viewRooms() {
+    var head = '<div class="rm-top">' +
+      '<div class="rm-seg" role="tablist">' +
+      '<button class="' + (RM.mode === 'rooms' ? 'on' : '') + '" data-ract="mode" data-v="rooms">' + icon('comment') + '작업방</button>' +
+      '<button class="' + (RM.mode === 'kanban' ? 'on' : '') + '" data-ract="mode" data-v="kanban">' + icon('list') + '칸반 보드</button>' +
+      '</div><div class="rm-top-act">' +
+      (RM.mode === 'kanban' ? '<button class="btn btn-sm btn-ghost" data-ract="card-new">' + icon('plus') + '새 카드</button>' : '') +
+      '<button class="btn btn-sm btn-primary" data-ract="room-new">' + icon('plus') + '새 작업방</button></div></div>';
+    if (BK.state !== 'server') {
+      return '<div class="rm-view">' + head + '<div class="card empty-state">' + icon('shield') +
+        '<b>작업방은 이 PC 의 Jin 서버에서 열려요</b><span>start_jin.bat 으로 켠 화면(127.0.0.1:8765)에서 쓸 수 있어요. ' +
+        '요청 · 답 글은 이 PC 의 data/rooms.json · data/rooms-inbox 에만 남고 깃허브에 올라가지 않아요.</span></div></div>';
+    }
+    if (!RM.loaded) {
+      return '<div class="rm-view">' + head + '<div class="card empty-state">' + esc(RM.err || '작업방을 불러오는 중…') + '</div></div>';
+    }
+    return '<div class="rm-view">' + head + (RM.err ? '<div class="rm-err">' + esc(RM.err) + '</div>' : '') +
+      (RM.mode === 'kanban' ? rmKanban() : rmRoomsPane()) + '</div>';
+  }
+
+  function rmRoomsPane() {
+    var list = RM.rooms.length ? RM.rooms.map(function (r) {
+      var st = r.steps && r.current ? r.steps[r.current - 1] : null;
+      return '<button class="rm-item' + (r.id === RM.sel ? ' on' : '') + '" data-ract="room-open" data-id="' + esc(r.id) + '">' +
+        '<span class="rm-item-t">' + esc(r.title) + '</span>' +
+        '<span class="rm-item-m">' + rmChip(r.statusLabel) + (st ? '<em>' + esc(st.agentName) + ' · ' + esc(st.name) + '</em>' : '') +
+        '</span></button>';
+    }).join('') : '<div class="empty-line">아직 작업방이 없어요. 오른쪽 위 [새 작업방] 으로 시작해요.</div>';
+    var r = RM.detail && RM.detail.id === RM.sel ? RM.detail : null;
+    return '<div class="rm-grid"><aside class="rm-list card"><div class="rm-h">최근 작업방</div>' + list + '</aside>' +
+      (r ? rmRoomMain(r) + rmRoomSide(r)
+         : '<section class="rm-main card empty-state">' + icon('comment') + '<b>작업방을 고르거나 새로 만들어요</b>' +
+           '<span>요청 하나를 클로드 → 코덱스 → 피클이 단계마다 넘겨받고, 단계마다 대표님이 승인해요.</span></section>') +
+      '</div>';
+  }
+
+  function rmRoomMain(r) {
+    var flow = r.steps.map(function (s, i) {
+      return (i ? '<span class="rm-arrow" aria-hidden="true"></span>' : '') +
+        '<div class="rm-node rm-node-' + esc(s.status) + (r.current === s.no ? ' cur' : '') + '">' +
+        rmAvatar(s.agent, 'lg') + '<b>' + esc(s.agentName) + '</b><small>' + esc(s.name) + '</small>' + rmChip(s.label) + '</div>';
+    }).join('');
+    var body;
+    if (RM.pane === 'outputs') {
+      body = r.outputs && r.outputs.length ? r.outputs.slice().reverse().map(function (o) {
+        return '<details class="rm-out"' + (o.final ? ' open' : '') + '><summary>' + rmAvatar(o.agent) +
+          '<b>' + o.step + '. ' + esc(o.stepName) + '</b><em>' + esc(rmAgent(o.agent).name) + ' · ' + esc(RM_VIA[o.via] || o.via) +
+          ' · ' + esc(rmTime(o.at)) + '</em>' + (o.final ? '<span class="rm-chip rm-done">최종</span>' : '') +
+          '</summary><pre class="rm-pre">' + esc(o.text) + '</pre></details>';
+      }).join('') : '<div class="empty-line">아직 받은 결과물이 없어요.</div>';
+    } else if (RM.pane === 'activity') {
+      body = (r.activity || []).slice().reverse().map(function (a) {
+        return '<div class="rm-act"><time>' + esc(rmTime(a.at)) + '</time><span>' + esc(a.text) + '</span></div>';
+      }).join('') || '<div class="empty-line">기록이 없어요.</div>';
+    } else {
+      body = (r.messages || []).map(function (m) {
+        var mine = m.from === '관리자';
+        var to = rmAgent(m.to).name || m.to;
+        return '<div class="rm-msg' + (mine ? ' mine' : '') + '"><div class="rm-msg-h"><b>' + esc(m.from) + '</b> → ' + esc(to) +
+          (m.kind === 'revise' ? ' <span class="rm-chip rm-wait">수정 요청</span>' : '') +
+          '<time>' + esc(rmTime(m.at)) + '</time></div><div class="rm-msg-b">' + esc(rmClip(m.text, 1500)) + '</div></div>';
+      }).join('') || '<div class="empty-line">대화가 없어요.</div>';
+    }
+    var cur = r.current ? r.steps[r.current - 1] : null;
+    var canRevise = cur && (cur.status === 'waiting' || cur.status === 'review') && (r.status === 'running' || r.status === 'paused');
+    var runBtn = r.status === 'running'
+      ? '<button class="btn btn-sm btn-ghost" data-ract="room-state" data-v="pause">' + icon('pause') + '일시 정지</button>'
+      : (r.status === 'paused' ? '<button class="btn btn-sm btn-ghost" data-ract="room-state" data-v="resume">' + icon('play') + '다시 시작</button>' : '');
+    return '<section class="rm-main card">' +
+      '<div class="rm-main-h"><div><h2>' + esc(r.title) + '</h2>' + rmChip(r.statusLabel) + '</div>' + runBtn + '</div>' +
+      '<div class="rm-flow">' + flow + '</div>' +
+      '<div class="rm-tabs">' +
+      '<button class="' + (RM.pane === 'chat' ? 'on' : '') + '" data-ract="pane" data-v="chat">팀 대화</button>' +
+      '<button class="' + (RM.pane === 'outputs' ? 'on' : '') + '" data-ract="pane" data-v="outputs">결과물 <em>' + (r.outputs || []).length + '</em></button>' +
+      '<button class="' + (RM.pane === 'activity' ? 'on' : '') + '" data-ract="pane" data-v="activity">활동 기록</button></div>' +
+      '<div class="rm-body">' + body + '</div>' +
+      '<form class="rm-compose" data-rform="revise"><span class="rm-to">@' + esc(cur ? cur.agentName : '-') + '</span>' +
+      '<input id="rm-composer" maxlength="4000" autocomplete="off" placeholder="' +
+      (canRevise ? '담당자에게 수정할 내용을 입력하세요' : '지금은 수정 요청을 보낼 단계가 없어요') + '"' + (canRevise ? '' : ' disabled') + '>' +
+      '<button class="btn btn-sm btn-primary" type="submit"' + (canRevise ? '' : ' disabled') + ' aria-label="보내기">' + icon('send') + '</button></form>' +
+      '</section>';
+  }
+
+  function rmRoomSide(r) {
+    var cur = r.current ? r.steps[r.current - 1] : null;
+    var box = '';
+    if (r.waiting && cur) {
+      var ag = rmAgent(cur.agent);
+      box = '<div class="rm-box rm-box-wait"><div class="rm-box-h">' + icon('comment') + esc(ag.name) + ' 응답 대기</div>' +
+        '<p>수신함에 요청을 준비했어요. 담당 에이전트가 파일이나 MCP 로 답하면 자동으로 반영해요.' +
+        (r.status === 'paused' ? ' (일시 정지 중이라 답은 다시 시작할 때 반영돼요)' : '') + '</p>' +
+        '<button class="btn btn-sm btn-primary rm-wide" data-ract="answer-open">' + icon('edit') + '요청 확인 · 답변 등록</button>' +
+        '<button class="btn btn-sm btn-ghost rm-wide" data-ract="copy-open">' + icon('copy') + (ag.open ? '복사하고 앱 열기' : '요청 복사') + '</button>' +
+        '<small class="rm-where">' + esc(ag.where || '') + '</small></div>';
+    } else if (r.needsApproval && cur) {
+      box = '<div class="rm-box rm-box-review"><div class="rm-box-h">' + icon('approve') + esc(cur.agentName) + ' 결과 승인 대기</div>' +
+        '<p>' + esc(cur.name) + ' 결과를 확인하고 승인하면 다음 단계로 넘어가요.</p>' +
+        '<button class="btn btn-sm btn-primary rm-wide" data-ract="approve">' + icon('check') + '승인 · 다음 단계</button>' +
+        '<button class="btn btn-sm btn-ghost rm-wide" data-ract="pane" data-v="outputs">' + icon('eye') + '결과물 보기</button></div>';
+    } else if (r.status === 'done') {
+      box = '<div class="rm-box rm-box-done"><div class="rm-box-h">' + icon('check') + '모든 단계 완료</div><p>최종 결과는 결과물 탭에 있어요.</p></div>';
+    }
+    var steps = r.steps.map(function (s) {
+      return '<li class="rm-step rm-step-' + esc(s.status) + '"><span class="rm-step-dot"></span><b>' + esc(s.name) + '</b>' +
+        '<em>' + esc(s.agentName) + '</em>' + rmChip(s.label) + '</li>';
+    }).join('');
+    var done = r.steps.filter(function (s) { return s.status === 'done'; }).length;
+    var stop = (r.status === 'running' || r.status === 'paused')
+      ? '<button class="rm-stop" data-ract="room-stop">' + icon('x') + (RM.armStop && RM.armStop > Date.now() ? '한 번 더 누르면 중단해요' : '작업 중단') + '</button>' : '';
+    return '<aside class="rm-side card"><div class="rm-h">작업 관리</div>' + box +
+      '<div class="rm-steps-h"><b>작업 단계</b><em>' + done + ' / ' + r.steps.length + '</em></div><ol class="rm-steps">' + steps + '</ol>' +
+      '<dl class="rm-kv"><dt>승인 방식</dt><dd>' + (r.approval === 'auto' ? '자동 진행' : '단계마다 승인') + '</dd>' +
+      '<dt>전달 방식</dt><dd>파일 · MCP</dd></dl>' +
+      '<button class="btn btn-sm btn-ghost rm-wide" data-ract="inbox">' + icon('inbox') + '수신함 열기</button>' + stop + '</aside>';
+  }
+
+  function rmKanban() {
+    var q = RM.q.trim().toLowerCase();
+    var cards = RM.cards.filter(function (c) {
+      if (RM.external && !c.external) return false;
+      if (!q) return true;
+      return (c.title + ' ' + (c.desc || '') + ' ' + (c.channel || '')).toLowerCase().indexOf(q) >= 0;
+    });
+    var cols = RM_COLS.map(function (col) {
+      var mine = cards.filter(function (c) { return c.column === col.id; });
+      return '<div class="kb-col" data-col="' + col.id + '"><div class="kb-col-h">' + icon(col.icon) + '<b>' + col.label + '</b><em>' + mine.length + '</em>' +
+        '<button class="kb-add" data-ract="card-new" data-col="' + col.id + '" aria-label="' + col.label + ' 에 카드 추가">' + icon('plus') + '</button></div>' +
+        (mine.map(rmCard).join('') || '<div class="kb-empty">비어 있어요</div>') + '</div>';
+    }).join('');
+    return '<div class="kb-bar"><span class="kb-note">' + icon('alert') + '직접 관리하는 카드는 끌어서 옮겨요. 작업방과 연결된 카드는 진행 상태를 따라가요.</span>' +
+      '<label class="kb-ext"><input type="checkbox" data-rchange="external"' + (RM.external ? ' checked' : '') + '> 외부 요청만</label>' +
+      '<label class="kb-search">' + icon('search') + '<input id="rm-search" data-rinput="search" placeholder="업무 검색" value="' + esc(RM.q) + '"></label></div>' +
+      '<div class="kb-board">' + cols + '</div>';
+  }
+
+  function rmCard(c) {
+    var room = c.linked ? '<div class="kb-foot">' + rmAvatar(rmCardAgent(c)) + '<b>' + esc(c.roomAgent || '') + '</b>' + rmChip(c.roomStatus || '') + '</div>'
+      : '<div class="kb-foot kb-link">' + icon('branch') + '작업방 연결</div>';
+    return '<div class="kb-card" draggable="' + (c.linked ? 'false' : 'true') + '" data-ract="card-open" data-id="' + esc(c.id) + '">' +
+      '<div class="kb-card-h"><span class="kb-pri kb-pri-' + esc(c.priority) + '">' + icon('flag') + esc(RM_PRI[c.priority] || c.priority) + '</span>' +
+      (c.external ? '<span class="kb-ext-tag">외부</span>' : '') + '</div>' +
+      '<b class="kb-title">' + esc(c.title) + '</b>' + (c.desc ? '<p class="kb-desc">' + esc(c.desc) + '</p>' : '') +
+      (c.channel ? '<div class="kb-meta">' + icon('inbox') + esc(c.channel) + '</div>' : '') +
+      (c.due ? '<div class="kb-meta">' + icon('cal') + esc(c.due) + '</div>' : '') + room + '</div>';
+  }
+  function rmCardAgent(c) {
+    var r = RM.rooms.filter(function (x) { return x.id === c.roomId; })[0];
+    if (!r || !r.steps) return 'claude';
+    var s = r.current ? r.steps[r.current - 1] : r.steps[r.steps.length - 1];
+    return s ? s.agent : 'claude';
+  }
+
+  /* ── 작업방 시트 ── */
+  function rmAgentOptions(sel, allowNone) {
+    return (allowNone ? '<option value="">— 이 단계 빼기 —</option>' : '') + RM.agents.map(function (a) {
+      return '<option value="' + esc(a.id) + '"' + (a.id === sel ? ' selected' : '') + '>' + esc(a.name) + ' · ' + esc(a.where) + '</option>';
+    }).join('');
+  }
+
+  function rmOpenNewRoom(card) {
+    var steps = (RM.defaultSteps.length ? RM.defaultSteps : [{ name: '기획', agent: 'claude' }]).slice();
+    while (steps.length < 4) steps.push({ name: '', agent: '' });
+    var rows = steps.map(function (s, i) {
+      return '<div class="rm-row"><span class="rm-row-n">' + (i + 1) + '</span><input class="rm-in" data-step-name="' + i + '" maxlength="40" value="' + esc(s.name) + '" placeholder="단계 이름">' +
+        '<select class="rm-in" data-step-agent="' + i + '">' + rmAgentOptions(s.agent, i > 0) + '</select></div>';
+    }).join('');
+    openSheet(card ? '카드로 작업방 만들기' : '새 작업방',
+      (card ? '<p class="rm-help">카드 「' + esc(card.title) + '」 를 작업방에 연결해요. 카드는 방 진행 상태를 따라가요.</p>'
+        : '<label class="rm-lab">제목<input id="rm-new-title" class="rm-in" maxlength="120" placeholder="예: 파트너 안내문 초안"></label>' +
+          '<label class="rm-lab">요청 내용<textarea id="rm-new-req" class="rm-in" rows="4" placeholder="첫 담당자에게 보낼 요청을 적어요"></textarea></label>') +
+      '<div class="rm-lab">단계와 담당 에이전트</div>' + rows +
+      '<p class="rm-help">피클은 한 앱에 피클 ID 하나만 로그인돼요. 피클2~4 는 휴대폰 등 다른 기기의 다른 ID 로 답을 받아 등록해요.</p>' +
+      '<div class="rm-lab">승인 방식</div><label class="rm-radio"><input type="radio" name="rm-appr" value="each" checked> 단계마다 승인 (권장)</label>' +
+      '<label class="rm-radio"><input type="radio" name="rm-appr" value="auto"> 자동 진행 — 답이 오면 바로 다음 단계</label>' +
+      (card ? '' : '<label class="rm-radio"><input type="checkbox" id="rm-new-card" checked> 칸반 카드도 만들기</label>'),
+      '<button class="btn btn-ghost" data-ract="sheet-close">닫기</button>' +
+      '<button class="btn btn-primary" data-ract="room-create"' + (card ? ' data-card="' + esc(card.id) + '"' : '') + '>' + icon('play') + '만들고 시작</button>',
+      { kicker: '작업방', wide: true });
+  }
+
+  function rmCollectSteps() {
+    var out = [];
+    for (var i = 0; i < 8; i++) {
+      var n = document.querySelector('[data-step-name="' + i + '"]');
+      var a = document.querySelector('[data-step-agent="' + i + '"]');
+      if (!n || !a) break;
+      if (!a.value) continue;
+      out.push({ name: n.value.trim() || ('단계 ' + (out.length + 1)), agent: a.value });
+    }
+    return out;
+  }
+
+  function rmOpenAnswer() {
+    var r = RM.detail;
+    if (!r || !r.waiting) return;
+    var cur = r.steps[r.current - 1];
+    openSheet(cur.agentName + ' · ' + cur.name + ' 답변 등록',
+      '<div class="rm-lab">수신함 요청 <small>' + esc(r.answerFile || '') + ' 에 답을 써도 돼요</small></div>' +
+      '<pre class="rm-pre rm-req">' + esc(r.currentRequest || '') + '</pre>' +
+      '<label class="rm-lab">받은 답 (마크다운)<textarea id="rm-answer" class="rm-in" rows="9" placeholder="담당 에이전트가 준 답을 붙여 넣어요"></textarea></label>',
+      '<button class="btn btn-ghost" data-ract="copy-open">' + icon('copy') + '요청 복사</button>' +
+      '<button class="btn btn-primary" data-ract="answer-save">' + icon('check') + '답변 등록</button>',
+      { kicker: '작업방 ' + r.id, wide: true });
+  }
+
+  function rmOpenCard(c, col) {
+    var editing = !!c;
+    c = c || { title: '', desc: '', priority: 'normal', column: col || 'todo', channel: '', due: '', external: false };
+    var pri = ['low', 'normal', 'high', 'urgent'].map(function (p) {
+      return '<option value="' + p + '"' + (c.priority === p ? ' selected' : '') + '>' + RM_PRI[p] + '</option>';
+    }).join('');
+    var cols = RM_COLS.map(function (x) {
+      return '<option value="' + x.id + '"' + (c.column === x.id ? ' selected' : '') + '>' + x.label + '</option>';
+    }).join('');
+    openSheet(editing ? '카드' : '새 카드',
+      '<label class="rm-lab">제목<input id="kb-title" class="rm-in" maxlength="120" value="' + esc(c.title) + '"></label>' +
+      '<label class="rm-lab">설명<textarea id="kb-desc" class="rm-in" rows="3">' + esc(c.desc || '') + '</textarea></label>' +
+      '<div class="rm-row2"><label class="rm-lab">중요도<select id="kb-pri" class="rm-in">' + pri + '</select></label>' +
+      '<label class="rm-lab">칸<select id="kb-col" class="rm-in"' + (c.linked ? ' disabled' : '') + '>' + cols + '</select></label></div>' +
+      '<div class="rm-row2"><label class="rm-lab">채널<input id="kb-ch" class="rm-in" maxlength="40" value="' + esc(c.channel || '') + '" placeholder="예: 콘텐츠 캘린더"></label>' +
+      '<label class="rm-lab">마감일<input id="kb-due" class="rm-in" type="date" value="' + esc(c.due || '') + '"></label></div>' +
+      '<label class="rm-radio"><input type="checkbox" id="kb-ext"' + (c.external ? ' checked' : '') + '> 외부 요청</label>' +
+      (c.linked ? '<p class="rm-help">작업방과 연결된 카드라 칸은 방 진행 상태를 따라가요.</p>' : ''),
+      '<button class="btn btn-ghost" data-ract="sheet-close">닫기</button>' +
+      (editing && !c.linked ? '<button class="btn btn-ghost" data-ract="card-room" data-id="' + esc(c.id) + '">' + icon('branch') + '작업방 연결</button>' : '') +
+      (editing && c.linked ? '<button class="btn btn-ghost" data-ract="room-open" data-id="' + esc(c.roomId) + '">' + icon('comment') + '작업방 열기</button>' : '') +
+      '<button class="btn btn-primary" data-ract="card-save"' + (editing ? ' data-id="' + esc(c.id) + '"' : '') + '>' + icon('check') + '저장</button>',
+      { kicker: '칸반 보드' });
+  }
+
+  function rmCopy(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return rmCopyOld(text); });
+    }
+    return Promise.resolve(rmCopyOld(text));
+  }
+  function rmCopyOld(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function rmVal(id) { var x = el(id); return x ? x.value : ''; }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-ract]');
+    if (!t) return;
+    var act = t.getAttribute('data-ract');
+    var id = t.getAttribute('data-id');
+    var r = RM.detail;
+    if (act === 'mode') { RM.mode = t.getAttribute('data-v'); render(); return; }
+    if (act === 'pane') { RM.pane = t.getAttribute('data-v'); render(); return; }
+    if (act === 'sheet-close') { closeSheet(); return; }
+    if (act === 'room-open') {
+      RM.sel = id; RM.mode = 'rooms'; RM.pane = 'chat'; RM.armStop = 0;
+      if (!sheet.hidden) closeSheet();
+      if (ui.tab !== 'rooms') go('rooms');
+      rmRefresh(true); return;
+    }
+    if (act === 'room-new') { if (BK.state === 'server') rmOpenNewRoom(null); else toast('PC 의 Jin 서버에서만 만들 수 있어요', 'alert'); return; }
+    if (act === 'room-create') {
+      var cardId = t.getAttribute('data-card');
+      var appr = document.querySelector('input[name="rm-appr"]:checked');
+      var body = { steps: rmCollectSteps(), approval: appr ? appr.value : 'each' };
+      if (!body.steps.length) { toast('단계를 하나 이상 골라 주세요', 'alert'); return; }
+      var path = '/api/rooms';
+      if (cardId) path = '/api/cards/' + encodeURIComponent(cardId) + '/room';
+      else {
+        body.title = rmVal('rm-new-title').trim();
+        body.request = rmVal('rm-new-req');
+        body.newCard = !!(el('rm-new-card') && el('rm-new-card').checked);
+        if (!body.title) { toast('제목을 적어 주세요', 'alert'); return; }
+      }
+      rmPost(path, body, '작업방을 만들고 첫 단계 요청을 수신함에 넣었어요').then(function (doc) {
+        if (doc) { closeSheet(); RM.mode = 'rooms'; RM.pane = 'chat'; render(); }
+      });
+      return;
+    }
+    if (act === 'answer-open') { rmOpenAnswer(); return; }
+    if (act === 'answer-save') {
+      var txt = rmVal('rm-answer');
+      if (!txt.trim()) { toast('받은 답을 붙여 넣어 주세요', 'alert'); return; }
+      rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/answer', { text: txt, step: r.current },
+        r.approval === 'auto' ? '답을 등록하고 다음 단계로 넘겼어요' : '답을 등록했어요 — 승인을 기다려요').then(function (doc) {
+        if (doc) { closeSheet(); RM.pane = 'outputs'; render(); }
+      });
+      return;
+    }
+    if (act === 'copy-open') {
+      if (!r || !r.waiting) return;
+      var ag = rmAgent(r.steps[r.current - 1].agent);
+      rmCopy(r.currentRequest || '').then(function (ok) {
+        toast(ok ? (ag.open ? '요청을 복사했어요 — 피클 앱에 붙여 넣어 주세요' : '요청을 복사했어요 — ' + ag.name + ' 에 붙여 넣어 주세요') : '복사하지 못했어요', ok ? '' : 'alert');
+        if (ok && ag.open) { var a = document.createElement('a'); a.href = ag.open; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); }
+      });
+      return;
+    }
+    if (act === 'approve') { rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/approve', {}, '승인했어요 — 다음 단계 요청을 넣었어요'); return; }
+    if (act === 'room-state') { rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/' + t.getAttribute('data-v'), {}, t.getAttribute('data-v') === 'pause' ? '일시 정지했어요' : '다시 시작했어요'); return; }
+    if (act === 'room-stop') {
+      if (!(RM.armStop && RM.armStop > Date.now())) {
+        RM.armStop = Date.now() + 4000; render();
+        window.setTimeout(function () { if (RM.armStop && RM.armStop <= Date.now()) { RM.armStop = 0; if (ui.tab === 'rooms') render(); } }, 4100);
+        return;
+      }
+      RM.armStop = 0;
+      rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/stop', {}, '작업을 중단했어요 — 수신함 요청은 _지난요청 으로 옮겼어요');
+      return;
+    }
+    if (act === 'inbox') {
+      rmPost('/api/rooms/open-inbox', {}, '').then(function (doc) {
+        if (doc) toast(doc.opened ? '수신함 폴더를 열었어요' : '수신함: ' + doc.inbox);
+      });
+      return;
+    }
+    if (act === 'card-new') { if (BK.state === 'server') rmOpenCard(null, t.getAttribute('data-col')); return; }
+    if (act === 'card-open') {
+      if (e.target.closest('a,button,select,input')) return;
+      var c = RM.cards.filter(function (x) { return x.id === id; })[0];
+      if (c) rmOpenCard(c); return;
+    }
+    if (act === 'card-save') {
+      var cb = { title: rmVal('kb-title').trim(), desc: rmVal('kb-desc'), priority: rmVal('kb-pri'), channel: rmVal('kb-ch'),
+        due: rmVal('kb-due'), external: !!(el('kb-ext') && el('kb-ext').checked) };
+      if (el('kb-col') && !el('kb-col').disabled) cb.column = rmVal('kb-col');
+      if (!cb.title) { toast('제목을 적어 주세요', 'alert'); return; }
+      rmPost(id ? '/api/cards/' + encodeURIComponent(id) : '/api/cards', cb, '카드를 저장했어요').then(function (doc) {
+        if (doc) { closeSheet(); render(); }
+      });
+      return;
+    }
+    if (act === 'card-room') {
+      var cc = RM.cards.filter(function (x) { return x.id === id; })[0];
+      if (cc) rmOpenNewRoom(cc);
+      return;
+    }
+  });
+
+  document.addEventListener('submit', function (e) {
+    var f = e.target.closest && e.target.closest('[data-rform="revise"]');
+    if (!f) return;
+    e.preventDefault();
+    var box = el('rm-composer');
+    var txt = box ? box.value.trim() : '';
+    if (!txt || !RM.detail) return;
+    rmPost('/api/rooms/' + encodeURIComponent(RM.detail.id) + '/revise', { text: txt },
+      '수정 요청을 넣었어요 — 같은 단계에 다시 요청했어요').then(function (doc) {
+      if (doc && el('rm-composer')) { el('rm-composer').value = ''; render(); }
+    });
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t && t.getAttribute && t.getAttribute('data-rchange') === 'external') { RM.external = !!t.checked; render(); }
+  });
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t && t.getAttribute && t.getAttribute('data-rinput') === 'search') { RM.q = t.value; RM.focusSearch = true; render(); }
+  });
+
+  /* 칸반 끌어 옮기기 — 작업방과 연결되지 않은 카드만 */
+  document.addEventListener('dragstart', function (e) {
+    var c = e.target.closest && e.target.closest('.kb-card[draggable="true"]');
+    if (!c) return;
+    e.dataTransfer.setData('text/plain', c.getAttribute('data-id'));
+    e.dataTransfer.effectAllowed = 'move';
+    c.classList.add('dragging');
+  });
+  document.addEventListener('dragend', function (e) {
+    var c = e.target.closest && e.target.closest('.kb-card');
+    if (c) c.classList.remove('dragging');
+    document.querySelectorAll('.kb-col.over').forEach(function (x) { x.classList.remove('over'); });
+  });
+  document.addEventListener('dragover', function (e) {
+    var col = e.target.closest && e.target.closest('.kb-col');
+    if (!col) return;
+    e.preventDefault();
+    document.querySelectorAll('.kb-col.over').forEach(function (x) { if (x !== col) x.classList.remove('over'); });
+    col.classList.add('over');
+  });
+  document.addEventListener('drop', function (e) {
+    var col = e.target.closest && e.target.closest('.kb-col');
+    if (!col) return;
+    e.preventDefault();
+    col.classList.remove('over');
+    var cid = e.dataTransfer.getData('text/plain');
+    var card = RM.cards.filter(function (x) { return x.id === cid; })[0];
+    var to = col.getAttribute('data-col');
+    if (!card || card.linked || card.column === to) return;
+    card.column = to; render();
+    rmPost('/api/cards/' + encodeURIComponent(cid), { column: to }, '');
+  });
 
   /* ── 10. 시작 ────────────────────────────────────────────────────── */
   var hash = (window.location.hash || '').replace('#', '').replace('/', '');

@@ -26,3 +26,7 @@ Thumbs.db
 
 # 이 PC 에서 동기화한 LIVE 상태(카톡봇 상태 포함) — 서버가 data/live-state.json 대신 내보냅니다
 data/live-state.local.json
+
+# 작업방(Agents Room) — 요청 · 답 글과 수신함 파일은 이 PC 에만 둡니다
+data/rooms.json
+data/rooms-inbox/

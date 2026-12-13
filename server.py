@@ -118,6 +118,14 @@ except Exception as _ai_err:                                # noqa: BLE001
     AI_ENGINE = False
     print("[ai_runner] 불러오지 못했습니다: %s" % _ai_err, flush=True)
 
+try:
+    import rooms                                            # noqa: E402 — 작업방(Agents Room) · 칸반
+    ROOMS = rooms.RoomStore(DATA)
+except Exception as _rooms_err:                             # noqa: BLE001
+    rooms = None
+    ROOMS = None
+    print("[rooms] 불러오지 못했습니다: %s" % _rooms_err, flush=True)
+
 SERVER_NAME = "jin-local-backend"
 SERVER_VERSION = "1.6"
 MODE = "local-backend"
@@ -132,9 +140,9 @@ SOURCE_MARKERS = [
 
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
-DENY_DIRS = {("data", "ai-runs"), ("data", "generated")}      # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
+DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox")}      # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
-              "repo-paths.json"}                                  # 이 PC 의 절대 경로가 들어 있음
+              "repo-paths.json", "rooms.json"}                                  # 이 PC 의 절대 경로가 들어 있음
 
 STATE_LOCK = threading.RLock()          # 파일 읽기/쓰기 직렬화
 SYNC_LOCK = threading.Lock()            # 동기화는 한 번에 하나
@@ -1510,6 +1518,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_doctor()
         if path == "/api/logs":
             return self._api_logs(query)
+        if path == "/api/rooms" or path.startswith("/api/rooms/") or path == "/api/cards" or path.startswith("/api/cards/"):
+            return self._api_rooms(method, path)
         if path.startswith("/api/"):
             return self._err(404, "not_found", "없는 API 입니다: " + path)
 
@@ -1606,6 +1616,67 @@ class Handler(BaseHTTPRequestHandler):
             write_json(RUNTIME_FILE, rt)
         add_log("settings", "대표 설정 · 실제 AI 실행 " + ("켜짐" if enabled else "꺼짐"))
         return self._json({"ok": True, "allowLiveCli": enabled})
+
+    def _api_rooms(self, method, path):
+        """작업방(Agents Room) · 칸반 — 저장과 규칙은 scripts/rooms.py 에 있습니다."""
+        if ROOMS is None:
+            return self._err(503, "rooms_off", "작업방 모듈을 불러오지 못했습니다")
+        parts = [p for p in path.split("/") if p][1:]
+        try:
+            if method in ("GET", "HEAD"):
+                if parts == ["rooms"]:
+                    return self._json({"ok": True, **ROOMS.overview()})
+                if len(parts) == 2 and parts[0] == "rooms":
+                    return self._json({"ok": True, "room": ROOMS.detail(parts[1])})
+                return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
+            if self.server.server_address[0] != "127.0.0.1":
+                return self._err(403, "local_only", "작업방은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
+            try:
+                body = self._body()
+            except ValueError:
+                return self._err(400, "bad_body", "JSON 객체로 보내 주세요")
+            if parts == ["rooms"]:
+                room = ROOMS.create_room(body.get("title"), body.get("request"), body.get("steps"),
+                                         body.get("approval") or "each", new_card=bool(body.get("newCard")))
+                add_log("rooms", "작업방 만들기 · " + room["title"])
+                return self._json({"ok": True, "room": room})
+            if parts == ["rooms", "open-inbox"]:
+                ROOMS.inbox.mkdir(parents=True, exist_ok=True)
+                opened = False
+                if os.name == "nt" and not os.environ.get("JIN_NO_OPEN"):
+                    os.startfile(str(ROOMS.inbox))          # noqa: S606 — 이 PC 의 수신함 폴더만 엽니다
+                    opened = True
+                return self._json({"ok": True, "opened": opened, "inbox": "data/rooms-inbox"})
+            if len(parts) == 3 and parts[0] == "rooms":
+                rid, act = parts[1], parts[2]
+                if act == "answer":
+                    step = body.get("step")
+                    if step is not None and type(step) is not int:
+                        return self._err(400, "bad_step", "단계 번호는 정수로 보내 주세요")
+                    room = ROOMS.submit_answer(rid, body.get("text"), step, "manual")
+                elif act == "approve":
+                    room = ROOMS.approve(rid)
+                elif act == "revise":
+                    room = ROOMS.revise(rid, body.get("text"))
+                elif act in ("pause", "resume", "stop"):
+                    room = ROOMS.set_state(rid, act)
+                else:
+                    return self._err(404, "not_found", "없는 작업방 동작입니다: " + act)
+                add_log("rooms", "작업방 %s · %s" % (act, room["title"]))
+                return self._json({"ok": True, "room": room})
+            if parts == ["cards"]:
+                card = ROOMS.create_card(body)
+                return self._json({"ok": True, "card": card})
+            if len(parts) == 2 and parts[0] == "cards":
+                card = ROOMS.update_card(parts[1], body)
+                return self._json({"ok": True, "card": card})
+            if len(parts) == 3 and parts[0] == "cards" and parts[2] == "room":
+                room = ROOMS.room_from_card(parts[1], body.get("steps"), body.get("approval") or "each")
+                add_log("rooms", "카드로 작업방 만들기 · " + room["title"])
+                return self._json({"ok": True, "room": room})
+            return self._err(404, "not_found", "없는 API 입니다: " + path)
+        except rooms.RoomError as e:
+            return self._err(e.status, e.code, e.message)
 
     def _api_agent_settings(self, method):
         if method == "GET":
