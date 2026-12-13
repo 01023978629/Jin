@@ -1,0 +1,3 @@
+# 윈도우 배치 파일은 CRLF 여야 call :라벨 이 어긋나지 않습니다
+*.bat text eol=crlf
+*.cmd text eol=crlf

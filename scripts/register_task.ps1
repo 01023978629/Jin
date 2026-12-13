@@ -30,13 +30,30 @@ $Server    = Join-Path $Root "server.py"
 
 function Find-PythonExe {
   param([string]$Given)
+  $probe = 'import sys; assert sys.version_info >= (3, 8); print(sys.executable)'
+  $candidates = @()
   if ($Given) {
-    if (Test-Path -LiteralPath $Given) { return (Resolve-Path -LiteralPath $Given).Path }
-    throw "Python path not found: $Given"
+    $candidates += @{ Exe = $Given; Args = @() }
+  } else {
+    $candidates += @{ Exe = (Join-Path $Root '.venv\Scripts\python.exe'); Args = @() }
+    $candidates += @{ Exe = 'py'; Args = @('-3') }
+    $candidates += @{ Exe = 'python'; Args = @() }
+    $localPython = Join-Path $env:LOCALAPPDATA 'Python'
+    foreach ($dir in (Get-ChildItem -LiteralPath $localPython -Directory -Filter 'pythoncore-*' -ErrorAction SilentlyContinue)) {
+      $candidates += @{ Exe = (Join-Path $dir.FullName 'python.exe'); Args = @() }
+    }
   }
-  foreach ($name in @("python", "python3", "py")) {
-    $cmd = Get-Command $name -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source) { return $cmd.Source }
+  foreach ($candidate in $candidates) {
+    $exe = $candidate.Exe
+    $flags = $candidate.Args
+    try {
+      $resolved = & $exe @flags -c $probe 2>$null
+      if ($LASTEXITCODE -eq 0 -and $resolved -is [string] -and (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $resolved).Path
+      }
+    } catch {
+      continue
+    }
   }
   throw "python was not found. Install Python 3.8+ or pass -Python <path to python.exe>."
 }

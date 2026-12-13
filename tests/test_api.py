@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Jin 로컬 백엔드 API 통합 테스트 (저장소 안에서 재현 가능한 판).
+
+README 의 'API 통합' 검사를 저장소 밖 스크립트 대신 여기서 돌립니다.
+저장소를 임시 폴더로 복사한 뒤 그 안의 server.py 를 실제로 띄우고 HTTP 로만 확인합니다.
+진짜 data/ 파일 · 홈 폴더의 계정 기록 · 네트워크는 건드리지 않습니다
+(동기화 /api/sync 는 외부 명령을 부르므로 여기서 돌리지 않습니다).
+"""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+COPY_TOP = ["index.html", "app.js", "styles.css", "server.py", "scripts", "tests"]
+COPY_DATA = ["boot.js", "live-state.json", "mock-state.js"]
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def make_copy(base):
+    """서버가 쓸 저장소 사본. 런타임 파일은 스케줄러를 끈 상태로 미리 둡니다."""
+    for name in COPY_TOP:
+        src = ROOT / name
+        if src.is_dir():
+            shutil.copytree(src, base / name, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(src, base / name)
+    (base / "data").mkdir()
+    for name in COPY_DATA:
+        shutil.copy2(ROOT / "data" / name, base / "data" / name)
+    sys.path.insert(0, str(base))
+    sys.path.insert(0, str(base / "scripts"))
+    try:
+        import server  # noqa: WPS433 — 사본의 기본 런타임 모양을 그대로 씁니다
+        rt = server.runtime_default()
+    finally:
+        sys.path.remove(str(base))
+        sys.path.remove(str(base / "scripts"))
+        sys.modules.pop("server", None)
+    rt.setdefault("scheduler", {})
+    rt["scheduler"]["enabled"] = False
+    (base / "data" / "runtime-state.json").write_text(json.dumps(rt, ensure_ascii=False), encoding="utf-8")
+    # 진짜 원천(sources/)은 일부러 만들지 않습니다 — 동기화는 이 테스트에서 돌리지 않습니다.
+    return base
+
+
+class ServerProcess:
+    def __init__(self, base, worker):
+        self.base = base
+        self.port = free_port()
+        home = base / "_home"
+        home.mkdir(exist_ok=True)
+        env = dict(os.environ)
+        env.update({"HOME": str(home), "USERPROFILE": str(home), "PYTHONUTF8": "1",
+                    "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"})
+        env.pop("T3CODE_HOME", None)
+        args = [sys.executable, str(base / "server.py"), "--port", str(self.port), "--quiet"]
+        if not worker:
+            args.append("--no-worker")
+        self.proc = subprocess.Popen(args, cwd=str(base), env=env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError("server.py 가 바로 끝났습니다: " +
+                                   self.proc.stderr.read().decode("utf-8", "replace")[-800:])
+            try:
+                status, _ = self.get("/api/health")
+                if status == 200:
+                    return
+            except OSError:
+                pass
+            time.sleep(0.2)
+        self.stop()
+        raise RuntimeError("server.py 가 20초 안에 뜨지 않았습니다")
+
+    def url(self, path):
+        return "http://127.0.0.1:%d%s" % (self.port, path)
+
+    def request(self, path, method="GET", body=None, headers=None):
+        data = None
+        hdrs = {"Accept": "application/json"}
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+        hdrs.update(headers or {})
+        req = urllib.request.Request(self.url(path), data=data, method=method, headers=hdrs)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as res:
+                return res.status, res.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def get(self, path, headers=None):
+        return self.request(path, headers=headers)
+
+    def json(self, path, method="GET", body=None, headers=None):
+        status, raw = self.request(path, method, body, headers)
+        try:
+            return status, json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return status, {"_raw": raw.decode("utf-8", "replace")[:300]}
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=10)
+        if self.proc.stderr:
+            self.proc.stderr.close()
+
+
+class LocalLiveFileTest(unittest.TestCase):
+    """이 PC 에서 동기화한 data/live-state.local.json 이 있으면 화면은 그 파일을 받습니다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.base = make_copy(Path(cls._tmp.name))
+        doc = json.loads((cls.base / "data" / "live-state.json").read_text(encoding="utf-8"))
+        doc["live"]["generatedLabel"] = "로컬 동기화 표시"
+        (cls.base / "data" / "live-state.local.json").write_text(json.dumps(doc, ensure_ascii=False),
+                                                                encoding="utf-8")
+        cls.srv = ServerProcess(cls.base, worker=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+        cls._tmp.cleanup()
+
+    def test_served_instead_of_repo_file(self):
+        status, raw = self.srv.get("/data/live-state.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw.decode("utf-8"))["live"]["generatedLabel"], "로컬 동기화 표시")
+
+    def test_repo_file_untouched(self):
+        doc = json.loads((self.base / "data" / "live-state.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(doc["live"]["generatedLabel"], "로컬 동기화 표시")
+
+    def test_health_reads_local(self):
+        status, doc = self.srv.json("/api/health")
+        self.assertEqual(status, 200)
+        self.assertIn("로컬 동기화 표시", json.dumps(doc, ensure_ascii=False))
+
+
+class ApiWithoutWorkerTest(unittest.TestCase):
+    """--no-worker 로 HTTP 만 띄워 API 모양 · 저장 · 정적 가드를 확인합니다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.base = make_copy(Path(cls._tmp.name))
+        cls.srv = ServerProcess(cls.base, worker=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+        cls._tmp.cleanup()
+
+    def test_health(self):
+        status, doc = self.srv.json("/api/health")
+        self.assertEqual(status, 200)
+        self.assertTrue(doc.get("ok"))
+        self.assertEqual(doc.get("mode"), "local-backend")
+
+    def test_index_has_backend_marker(self):
+        status, raw = self.srv.get("/")
+        self.assertEqual(status, 200)
+        self.assertIn('name="jin-backend"', raw.decode("utf-8"))
+
+    def test_static_files(self):
+        for path in ("/app.js", "/styles.css", "/data/boot.js", "/data/live-state.json"):
+            status, _ = self.srv.get(path)
+            self.assertEqual(status, 200, path)
+
+    def test_static_guards(self):
+        blocked = ["/sources/calendar.json", "/data/runtime-state.json", "/data/command-queue.json",
+                   "/data/server-logs.json", "/data/t3.json", "/data/ai-runs/x.json",
+                   "/data/generated/x.md", "/.gitignore", "/data/../server.py"]
+        for path in blocked:
+            status, _ = self.srv.get(path)
+            self.assertIn(status, (403, 404), path)
+
+    def test_runtime_loop_rules_clamped(self):
+        status, doc = self.srv.json("/api/runtime", "POST",
+                                    {"loop_rules": {"maxRounds": 9, "require_tests_pass": False}})
+        self.assertEqual(status, 200, doc)
+        status, doc = self.srv.json("/api/runtime")
+        self.assertEqual(status, 200)
+        rules = doc.get("loop_rules") or (doc.get("runtime") or {}).get("loop_rules") or {}
+        self.assertEqual(rules.get("maxRounds"), 5)
+        self.assertIs(rules.get("require_tests_pass"), False)
+        self.srv.json("/api/runtime", "POST", {"loop_rules": {"maxRounds": 3, "require_tests_pass": True}})
+
+    def test_command_lifecycle_without_worker(self):
+        status, doc = self.srv.json("/api/actions/command", "POST",
+                                    {"text": "API 테스트 지시", "team": "lead", "kind": "doctor"})
+        self.assertEqual(status, 200, doc)
+        iid = doc["item"]["id"]
+        self.assertEqual(doc["item"]["status"], "queued")
+
+        status, doc = self.srv.json("/api/actions/command/%s" % iid)
+        self.assertEqual(status, 200)
+        self.assertEqual(doc["item"]["status"], "queued")
+
+        status, doc = self.srv.json("/api/actions/command/%s/pause" % iid, "POST", {})
+        self.assertEqual(status, 409, doc)
+
+        status, doc = self.srv.json("/api/actions/command/%s/cancel" % iid, "POST", {})
+        self.assertEqual(status, 200, doc)
+        status, doc = self.srv.json("/api/actions/command/%s" % iid)
+        self.assertEqual(doc["item"]["status"], "canceled")
+
+    def test_command_rejects_bad_input(self):
+        self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": ""})[0], 400)
+        self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": "x", "kind": "nope"})[0], 400)
+        # 홍보 초안(content)은 Jin 에서 뺐습니다 — 만물 현장 앱 · 카톡봇이 맡습니다.
+        self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": "x", "kind": "content"})[0], 400)
+        self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": "x", "repo": "other"})[0], 400)
+        self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": "x", "loop": "many"})[0], 400)
+        # 숫자가 아닌 maxRounds 는 거절하지 않고 기본 3라운드로 받습니다 (server.normalize_loop_request).
+        status, doc = self.srv.json("/api/actions/command", "POST",
+                                    {"text": "x", "kind": "doctor", "loop": {"maxRounds": "many"}})
+        self.assertEqual(status, 200, doc)
+        self.assertEqual((doc["item"].get("loop") or {}).get("maxRounds"), 3, doc["item"])
+        self.srv.json("/api/actions/command/%s/cancel" % doc["item"]["id"], "POST", {})
+
+    def test_queue_runs_scheduler_logs(self):
+        status, doc = self.srv.json("/api/queue")
+        self.assertEqual(status, 200)
+        self.assertIn("stats", doc)
+        status, doc = self.srv.json("/api/runs")
+        self.assertEqual(status, 200)
+        status, doc = self.srv.json("/api/scheduler")
+        self.assertEqual(status, 200)
+        status, doc = self.srv.json("/api/logs")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.srv.json("/api/runs/does-not-exist")[0], 404)
+        # 예전 초안 API 는 없습니다.
+        self.assertEqual(self.srv.json("/api/outputs")[0], 404)
+        self.assertIn(self.srv.json("/api/outputs/..%2Fserver")[0], (403, 404))
+
+    def test_unknown_api(self):
+        self.assertEqual(self.srv.json("/api/nothing-here")[0], 404)
+
+    def test_account_usage_local_only(self):
+        status, doc = self.srv.json("/api/account-usage")
+        self.assertEqual(status, 200, doc)
+        status, _ = self.srv.json("/api/account-usage", headers={"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        status, _ = self.srv.json("/api/account-usage", headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(status, 403)
+
+
+class ApiWorkerTest(unittest.TestCase):
+    """워커를 켜고, 외부 호출이 없는 일반 지시(dry-run)가 실제로 끝까지 도는지 봅니다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.base = make_copy(Path(cls._tmp.name))
+        cls.srv = ServerProcess(cls.base, worker=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+        cls._tmp.cleanup()
+
+    def wait_done(self, iid, seconds=60):
+        deadline = time.time() + seconds
+        item = {}
+        while time.time() < deadline:
+            _, doc = self.srv.json("/api/actions/command/%s" % iid)
+            item = doc.get("item") or {}
+            if item.get("status") in ("done", "failed", "canceled"):
+                return item
+            time.sleep(0.5)
+        self.fail("작업이 %d초 안에 끝나지 않았습니다: %s" % (seconds, item.get("status")))
+
+    def test_plain_order_runs_to_done(self):
+        status, doc = self.srv.json("/api/actions/command", "POST",
+                                    {"text": "오늘 루프 상태 정리해 줘", "team": "lead", "kind": "auto"})
+        self.assertEqual(status, 200, doc)
+        item = self.wait_done(doc["item"]["id"])
+        self.assertEqual(item.get("status"), "done", item)
+
+        status, runs = self.srv.json("/api/runs?limit=5")
+        self.assertEqual(status, 200)
+        listed = runs.get("runs") or runs.get("items") or []
+        self.assertTrue(listed, runs)
+        run_id = listed[0].get("id")
+        status, detail = self.srv.json("/api/runs/%s" % run_id)
+        self.assertEqual(status, 200, detail)
+        self.assertEqual((detail.get("run") or {}).get("mode"), "dry-run", detail)
+
+        # 실행 상세는 정적 경로로는 읽히지 않습니다.
+        status, _ = self.srv.get("/data/ai-runs/%s.json" % run_id)
+        self.assertIn(status, (403, 404))
+
+
+if __name__ == "__main__":
+    unittest.main()

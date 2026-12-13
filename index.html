@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#0c1424" />
 <title>만물인테리어 24시 AI 운영 허브 — 일별 루프 × 팀 체계 v5</title>
-<meta name="description" content="만물인테리어 일별 루프 · AI 팀 24시 교대 · 시공 전후 비교 · 팀 결과 승인함을 한 화면에서 보는 UI 프로토타입 v5" />
+<meta name="description" content="만물인테리어 AI 팀 운영 허브 · 일별 루프 · 24시 교대 · 작업 지시와 승인 · 깃허브 PR과 검사 상태를 한 화면에서 봅니다" />
 <link rel="stylesheet" href="styles.css" />
 <script>
 /* v5.6 — 저장된 테마를 화면이 그려지기 전에 먼저 정합니다 (깜박임 방지).
@@ -204,16 +204,15 @@
   <div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="빠른 검색">
     <div class="cmdk-head">
       <svg><use href="#i-search"/></svg>
-      <input class="cmdk-input" id="cmdk-input" type="text" autocomplete="off" spellcheck="false" placeholder="현장 · 태스크 · 팀원 · PR 번호를 치세요" aria-label="빠른 검색" />
+      <input class="cmdk-input" id="cmdk-input" type="text" autocomplete="off" spellcheck="false" placeholder="태스크 · 팀원 · PR 번호를 치세요" aria-label="빠른 검색" />
       <button class="cmdk-close" data-act="palette-close" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
     </div>
     <div class="cmdk-list" id="cmdk-list" role="listbox" aria-label="검색 결과"></div>
-    <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span><span class="cmdk-hint">현장명 · PR 번호 · 팀원 이름</span></div>
+    <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 이동</span><span><kbd>Enter</kbd> 열기</span><span><kbd>Esc</kbd> 닫기</span><span class="cmdk-hint">태스크 · PR 번호 · 팀원 이름</span></div>
   </div>
 </div>
 
 <script src="data/mock-state.js"></script>
-<script src="data/site-art.js"></script>
 <script src="data/boot.js"></script>
 </body>
 </html>

@@ -1,20 +1,30 @@
 @echo off
-rem 만물인테리어 24시 AI 운영 허브 — 로컬 백엔드 (Windows)
-rem 두 번 누르면 server.py 가 뜨고 브라우저가 열립니다. 창을 닫거나 Ctrl+C 로 끕니다.
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
-
-set "PY=python"
-where py >nul 2>nul && set "PY=py -3"
-
-echo.
-echo  Jin 로컬 백엔드를 시작합니다...
-echo  (Python 이 없으면 https://www.python.org/downloads/ 에서 설치해 주세요)
-echo.
-
-%PY% server.py --port 8765 --open
-if errorlevel 1 (
-  echo.
-  echo  서버가 정상적으로 끝나지 않았습니다. 위 메시지를 확인해 주세요.
+set "PY="
+if defined JIN_PYTHON call :find_python "%JIN_PYTHON%"
+if not defined PY call :find_python "%~dp0.venv\Scripts\python.exe"
+if not defined PY call :find_python py -3
+if not defined PY call :find_python python
+if not defined PY for /d %%D in ("%LOCALAPPDATA%\Python\pythoncore-*") do if not defined PY call :find_python "%%~fD\python.exe"
+if not defined PY for /d %%D in ("%USERPROFILE%\AppData\Local\Python\pythoncore-*") do if not defined PY call :find_python "%%~fD\python.exe"
+if not defined PY (
+  echo Python 3.8+ was not found. Set JIN_PYTHON to the path of python.exe.
   pause
+  exit /b 1
 )
+
+"%PY%" %PY_ARGS% -B server.py --port 8765 --open
+if errorlevel 1 (
+  echo Jin could not start. See the message above.
+  pause
+  exit /b 1
+)
+exit /b 0
+
+:find_python
+"%~1" %2 -c "import sys; assert sys.version_info >= (3, 8)" >nul 2>nul
+if errorlevel 1 exit /b
+set "PY=%~1"
+set "PY_ARGS=%2"
+exit /b
