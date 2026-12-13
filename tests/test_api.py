@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY_TOP = ["index.html", "app.js", "styles.css", "server.py", "scripts", "tests"]
-COPY_DATA = ["boot.js", "live-state.json", "mock-state.js", "site-art.js"]
+COPY_DATA = ["boot.js", "live-state.json", "mock-state.js"]
 
 
 def free_port():
@@ -57,7 +57,7 @@ def make_copy(base):
     rt.setdefault("scheduler", {})
     rt["scheduler"]["enabled"] = False
     (base / "data" / "runtime-state.json").write_text(json.dumps(rt, ensure_ascii=False), encoding="utf-8")
-    # 홍보 초안 가드가 쓰는 금지 문구 목록은 그대로 두고, 진짜 원천(sources/)은 일부러 만들지 않습니다.
+    # 진짜 원천(sources/)은 일부러 만들지 않습니다 — 동기화는 이 테스트에서 돌리지 않습니다.
     return base
 
 
@@ -201,6 +201,8 @@ class ApiWithoutWorkerTest(unittest.TestCase):
     def test_command_rejects_bad_input(self):
         self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": ""})[0], 400)
         self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": "x", "kind": "nope"})[0], 400)
+        # 홍보 초안(content)은 Jin 에서 뺐습니다 — 만물 현장 앱 · 카톡봇이 맡습니다.
+        self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": "x", "kind": "content"})[0], 400)
         self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": "x", "repo": "other"})[0], 400)
         self.assertEqual(self.srv.json("/api/actions/command", "POST", {"text": "x", "loop": "many"})[0], 400)
         # 숫자가 아닌 maxRounds 는 거절하지 않고 기본 3라운드로 받습니다 (server.normalize_loop_request).
@@ -221,6 +223,8 @@ class ApiWithoutWorkerTest(unittest.TestCase):
         status, doc = self.srv.json("/api/logs")
         self.assertEqual(status, 200)
         self.assertEqual(self.srv.json("/api/runs/does-not-exist")[0], 404)
+        # 예전 초안 API 는 없습니다.
+        self.assertEqual(self.srv.json("/api/outputs")[0], 404)
         self.assertIn(self.srv.json("/api/outputs/..%2Fserver")[0], (403, 404))
 
     def test_unknown_api(self):
@@ -236,7 +240,7 @@ class ApiWithoutWorkerTest(unittest.TestCase):
 
 
 class ApiWorkerTest(unittest.TestCase):
-    """워커를 켜고, 외부 호출이 없는 초안 생성 지시가 실제로 끝까지 도는지 봅니다."""
+    """워커를 켜고, 외부 호출이 없는 일반 지시(dry-run)가 실제로 끝까지 도는지 봅니다."""
 
     @classmethod
     def setUpClass(cls):
@@ -260,9 +264,9 @@ class ApiWorkerTest(unittest.TestCase):
             time.sleep(0.5)
         self.fail("작업이 %d초 안에 끝나지 않았습니다: %s" % (seconds, item.get("status")))
 
-    def test_content_draft_runs_to_done(self):
+    def test_plain_order_runs_to_done(self):
         status, doc = self.srv.json("/api/actions/command", "POST",
-                                    {"text": "오늘 사례 초안 만들어 줘", "team": "promo", "kind": "content"})
+                                    {"text": "오늘 루프 상태 정리해 줘", "team": "lead", "kind": "auto"})
         self.assertEqual(status, 200, doc)
         item = self.wait_done(doc["item"]["id"])
         self.assertEqual(item.get("status"), "done", item)
@@ -274,8 +278,9 @@ class ApiWorkerTest(unittest.TestCase):
         run_id = listed[0].get("id")
         status, detail = self.srv.json("/api/runs/%s" % run_id)
         self.assertEqual(status, 200, detail)
+        self.assertEqual((detail.get("run") or {}).get("mode"), "dry-run", detail)
 
-        # 실행 상세와 초안 폴더는 정적 경로로는 읽히지 않습니다.
+        # 실행 상세는 정적 경로로는 읽히지 않습니다.
         status, _ = self.srv.get("/data/ai-runs/%s.json" % run_id)
         self.assertIn(status, (403, 404))
 

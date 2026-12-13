@@ -9,27 +9,21 @@
   python scripts/collect_live_sources.py --out sources --days 14
 
 수집하는 것
-  calendar.json        구글 캘린더(3dncjf@gmail.com) 향후 N일 일정
-  weather.json         대전 현재·시간별·일별 예보 (Apple Weather)
-  github.json          manmool / hyeonjang PR · Jin 커밋
-  drive/state.json     카톡봇·허브 상태 (health, photoJobs, lastBrief ...)
-  drive/ledger.json    작업 장부(현장·공정·완료일)
-  drive/docs.json      견적·내역서·계약 문서 색인
-  drive/hub_usage.json 이번 달 플러그인 호출 수
-  postings.md          홍보_게시기록.md 원문
-  drive/worklog.csv    작업이력.csv 원문
-  shorts.json          오늘 공개한 쇼츠 목록(있으면). 없으면 이전 것을 그대로 둡니다.
+  github.json          Jin / manmool / hyeonjang PR · Jin 커밋
+  meta.json            수집 시각 · 기간
+
+Jin 은 AI 팀 운영만 봅니다. 일정 · 날씨 · 장부 · 게시기록은 만물 현장 앱과 카톡봇이
+맡으므로 여기서 모으지 않습니다.
 
 원칙
-  · 읽기만 합니다(gog --readonly, gh pr list/view, weather).
-  · 원천에는 동·호수·고객 이름이 들어 있을 수 있으므로 sources/ 는 절대 커밋하지 않습니다.
+  · 읽기만 합니다(gh pr list, gh api).
+  · 원천에는 사람 이름이 들어 있을 수 있으므로 sources/ 는 절대 커밋하지 않습니다.
     커밋되는 data/live-state.json 은 build_live_state.py 가 가린 뒤에만 만듭니다.
 """
 
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -37,18 +31,8 @@ from datetime import datetime, timedelta, timezone
 
 KST = timezone(timedelta(hours=9))
 
-# 이름으로 찾을 드라이브 파일 (허브 폴더)
-DRIVE_FILES = [
-    ("state.json", "drive/state.json"),
-    ("ledger.json", "drive/ledger.json"),
-    ("docs.json", "drive/docs.json"),
-    ("hub_usage.json", "drive/hub_usage.json"),
-    ("홍보_게시기록.md", "postings.md"),
-    ("작업이력.csv", "drive/worklog.csv"),
-]
-
-REPOS = ["01023978629/manmool", "01023978629/hyeonjang"]
 JIN_REPO = "01023978629/Jin"
+REPOS = [JIN_REPO, "01023978629/manmool", "01023978629/hyeonjang"]
 
 
 def run(cmd, timeout=120):
@@ -63,13 +47,6 @@ def run(cmd, timeout=120):
     return True, out
 
 
-def unwrap_gog(raw):
-    """gog JSON 봉투에서 data.result 또는 data 를 꺼냅니다."""
-    doc = json.loads(raw)
-    data = doc.get("data") or {}
-    return data.get("result", data)
-
-
 def save(path, obj):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
@@ -80,55 +57,12 @@ def save(path, obj):
     print("  saved", path)
 
 
-def collect_calendar(out, days):
-    ok, raw = run(["gog", "--readonly", "calendar", "events", "primary",
-                   "--days", str(days), "--all-pages", "--results-only"])
-    if not ok:
-        print("  ! calendar:", raw)
-        return
-    try:
-        save(os.path.join(out, "calendar.json"), unwrap_gog(raw))
-    except Exception as e:                                  # noqa: BLE001
-        print("  ! calendar parse:", e)
-
-
-def collect_weather(out):
-    ok, raw = run(["weather", "대전, South Korea"])
-    if not ok:
-        print("  ! weather:", raw)
-        return
-    try:
-        live = unwrap_gog(raw)
-    except Exception as e:                                  # noqa: BLE001
-        print("  ! weather parse:", e)
-        return
-    # 오늘 하루 24시간 예보(지난 시간 포함)를 따로 받아 morning 칸까지 채웁니다.
-    today = datetime.now(KST).strftime("%Y-%m-%d")
-    ok2, raw2 = run(["weather", "대전, South Korea", "--date", today])
-    hours = live.get("hours") or []
-    if ok2:
-        try:
-            dated = unwrap_gog(raw2)
-            hours = dated.get("hours") or hours
-        except Exception:                                   # noqa: BLE001
-            pass
-    doc = {
-        "collectedAt": datetime.now(KST).isoformat(timespec="minutes"),
-        "now": live.get("now") or {},
-        "hours": hours,
-        "days": live.get("days") or [],
-        "air_quality": live.get("air_quality") or {},
-        "attribution": live.get("attribution", ""),
-    }
-    save(os.path.join(out, "weather.json"), doc)
-
-
 def collect_github(out):
     doc = {"collectedAt": datetime.now(KST).isoformat(timespec="minutes"), "repos": {}}
     for repo in REPOS:
         ok, raw = run(["gh", "pr", "list", "-R", repo, "--state", "all", "--limit", "40",
                        "--json", "number,title,state,isDraft,mergedAt,createdAt,url,"
-                                 "additions,deletions,changedFiles,headRefName"])
+                                 "additions,deletions,changedFiles,headRefName,baseRefName"])
         if not ok:
             print("  ! pr", repo, raw)
             continue
@@ -146,72 +80,19 @@ def collect_github(out):
     save(os.path.join(out, "github.json"), doc)
 
 
-def drive_id(name):
-    ok, raw = run(["gog", "--readonly", "drive", "search",
-                   "name contains '%s' and trashed = false" % name, "--raw-query",
-                   "--max", "5", "--select", "id,name,modifiedTime", "--results-only"])
-    if not ok:
-        return None, raw
-    try:
-        rows = unwrap_gog(raw)
-    except Exception as e:                                  # noqa: BLE001
-        return None, str(e)
-    if not rows:
-        return None, "not found"
-    # 가장 최근 수정본
-    rows = sorted(rows, key=lambda r: r.get("modifiedTime") or "", reverse=True)
-    return rows[0]["id"], rows[0].get("modifiedTime")
-
-
-def collect_drive(out):
-    for name, rel in DRIVE_FILES:
-        fid, when = drive_id(name)
-        if not fid:
-            print("  ! drive", name, when)
-            continue
-        target = os.path.join(out, rel)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        if os.path.exists(target):
-            os.remove(target)                      # gog 는 같은 경로에 덮어쓰지 않습니다
-        # gog 파일 경로는 워크스페이스 루트 기준입니다.
-        gog_out = os.path.abspath(target)
-        if not gog_out.startswith("/workspace/"):
-            gog_out = target
-        ok, raw = run(["gog", "--readonly", "drive", "download", fid, "--out", gog_out], timeout=180)
-        if not ok:
-            print("  ! drive download", name, raw)
-            continue
-        print("  saved", target, "(", when, ")")
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="sources")
     ap.add_argument("--days", type=int, default=14)
-    ap.add_argument("--shorts", help="오늘 공개한 쇼츠 목록 JSON (있으면 복사)")
-    ap.add_argument("--skip", action="append", default=[], help="건너뛸 수집기: calendar weather github drive")
+    ap.add_argument("--skip", action="append", default=[], help="건너뛸 수집기: github")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
     t0 = time.time()
 
-    if "calendar" not in args.skip:
-        print("· 구글 캘린더")
-        collect_calendar(args.out, args.days)
-    if "weather" not in args.skip:
-        print("· 대전 날씨")
-        collect_weather(args.out)
     if "github" not in args.skip:
         print("· 깃허브")
         collect_github(args.out)
-    if "drive" not in args.skip:
-        print("· 구글 드라이브")
-        collect_drive(args.out)
-
-    if args.shorts:
-        os.makedirs(args.out, exist_ok=True)
-        shutil.copyfile(args.shorts, os.path.join(args.out, "shorts.json"))
-        print("  saved", os.path.join(args.out, "shorts.json"))
 
     meta = {
         "collectedAt": datetime.now(KST).isoformat(timespec="seconds"),

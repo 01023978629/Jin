@@ -40,7 +40,7 @@ jobs:
 
       - name: 자바스크립트 문법 검사
         run: |
-          for f in app.js data/boot.js data/mock-state.js data/site-art.js; do
+          for f in app.js data/boot.js data/mock-state.js; do
             node --check "$f"
           done
 

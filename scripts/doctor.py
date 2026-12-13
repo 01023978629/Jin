@@ -10,7 +10,7 @@
     python3 scripts/doctor.py --port 8765 --json
 
 점검 항목
-  python · git · gh · gog · weather · claude · codex  — 명령이 있는지, 버전
+  python · git · gh · claude · codex  — 명령이 있는지, 버전
   data/live-state.json — 있는지 · 얼마나 오래됐는지 · 형식이 맞는지
   sources/            — 원천 자료가 있는지 (개수만)
   data/ 쓰기 권한      — 런타임 파일을 만들 수 있는지
@@ -43,13 +43,8 @@ SOURCES = ROOT / "sources"
 LIVE_FILE = DATA / "live-state.json"
 
 SOURCE_MARKERS = [
-    "calendar.json",
-    "weather.json",
     "github.json",
-    "drive/ledger.json",
-    "drive/state.json",
-    "postings.md",
-    "drive/worklog.csv",
+    "meta.json",
 ]
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
@@ -115,22 +110,6 @@ def check_gh():
                 _first_line(out or err) or "버전 확인 실패", "" if rc == 0 else "gh 실행을 확인해 주세요")
 
 
-def check_gog():
-    exe = shutil.which("gog")
-    if not exe:
-        return _row("gog", "Google(gog)", WARN, "명령 없음",
-                    "gog 를 연결하면 캘린더 · 드라이브 · 메일을 원천으로 모읍니다")
-    return _row("gog", "Google(gog)", OK, "명령 있음", "")
-
-
-def check_weather():
-    exe = shutil.which("weather")
-    if not exe:
-        return _row("weather", "날씨(weather)", WARN, "명령 없음",
-                    "weather 가 없으면 날씨 원천을 건너뜁니다")
-    return _row("weather", "날씨(weather)", OK, "명령 있음", "")
-
-
 def check_cli(name, label, hint):
     exe = shutil.which(name)
     if not exe:
@@ -173,7 +152,7 @@ def check_sources():
     found = [rel for rel in SOURCE_MARKERS if (SOURCES / rel).exists()]
     if not found:
         return _row("sources", "원천 자료", WARN, "sources/ 비어 있음",
-                    "수집을 한 번 돌리면 캘린더 · 날씨 · 드라이브가 들어옵니다")
+                    "동기화를 한 번 돌리면 깃허브 PR · 검사 기록이 들어옵니다")
     return _row("sources", "원천 자료", OK, "원천 %d / %d종" % (len(found), len(SOURCE_MARKERS)), "")
 
 
@@ -241,8 +220,6 @@ def run_checks(port=8765):
         check_python(),
         check_git(),
         check_gh(),
-        check_gog(),
-        check_weather(),
         check_cli("claude", "Claude CLI", "없어도 내장 로컬 점검(dry-run)으로 계속 돕니다"),
         check_cli("codex", "Codex CLI", "없어도 내장 로컬 점검(dry-run)으로 계속 돕니다"),
         check_live(),

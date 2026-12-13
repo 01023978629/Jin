@@ -2988,3 +2988,10 @@ html:not([data-theme="dark"]){--ink-3:#647186}
 .account-usage-card ul{list-style:none;padding:0;margin:10px 0}
 .account-usage-card li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 7px;padding:6px 0;border-bottom:1px solid var(--line-2)}
 .account-usage-card li small{flex-basis:100%;color:var(--ink-3)}
+
+/* AI 운영 집중 — PR 검사 상태 (실패 · 도는 중) */
+.pr-metrics .ci-bad{background:var(--red-soft);border-color:var(--red-soft);color:var(--red);font-weight:750}
+.pr-metrics .ci-wait{background:var(--amber-soft);border-color:var(--amber-soft);color:var(--amber);font-weight:750}
+.pr-metrics .ci-bad svg,.pr-metrics .ci-wait svg{width:12px;height:12px;stroke-width:2.6}
+.ci-list li.bad svg{color:var(--red)}
+.ci-list li.wait svg{color:var(--amber)}
