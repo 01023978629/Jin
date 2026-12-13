@@ -99,21 +99,35 @@ class LiveAiGateTest(unittest.TestCase):
     """실제 AI 실행이 꺼져 있으면 CLI 를 찾지도 부르지도 않습니다."""
 
     def test_make_pass_skips_cli_when_off(self):
+        def git_only(args, cwd, timeout=30, env=None, input_text=None):
+            self.assertEqual(args[0], "git")
+            return 0, "", "", 1
+
         with tempfile.TemporaryDirectory() as d, \
-                patch.object(ai_runner, "pick_cli", side_effect=AssertionError("CLI 를 부르면 안 됩니다")):
-            make = ai_runner._make_pass(Path(d), "Jin", "점검", 1, None, None)
+                patch.dict(os.environ, {"JIN_AGENT_HOME_ROOT": d}), \
+                patch.object(ai_runner.shutil, "which") as which, \
+                patch.object(ai_runner, "resolve_agent") as resolve, \
+                patch.object(ai_runner, "run_cmd", side_effect=git_only):
+            make = ai_runner._make_pass(Path(d), "Jin", "점검", allow_live=False, account="codex2")
+        resolve.assert_not_called()
+        which.assert_not_called()
         self.assertEqual(make["mode"], "local-check")
-        self.assertIn("실제 AI 실행이 꺼져", make["stdout"])
+        self.assertEqual(make["cli"], "")
+        self.assertIn("실제 AI 실행이 꺼져 있어 CLI 를 부르지 않았습니다", make["stdout"])
 
     def test_make_pass_uses_cli_only_when_allowed(self):
-        calls = []
         with tempfile.TemporaryDirectory() as d, \
-                patch.object(ai_runner, "pick_cli", return_value=("claude", "claude-test")), \
-                patch.object(ai_runner, "run_cmd", side_effect=lambda args, cwd, timeout=30, env=None:
-                             calls.append(args) or (0, "", "", 1)):
-            make = ai_runner._make_pass(Path(d), "Jin", "점검", 1, None, None, allow_live=True)
+                patch.dict(os.environ, {"JIN_AGENT_HOME_ROOT": d}), \
+                patch.object(ai_runner.shutil, "which", return_value="claude-test.exe") as which, \
+                patch.object(ai_runner, "run_cmd", return_value=(0, "", "", 1)) as run_cmd:
+            make = ai_runner._make_pass(Path(d), "Jin", "점검", allow_live=True, account="claude")
+        which.assert_called_once_with("claude")
         self.assertEqual(make["mode"], "live-cli")
-        self.assertTrue(any(a and a[0] == "claude-test" for a in calls))
+        self.assertEqual(make["cli"], "claude")
+        cli_calls = [call for call in run_cmd.call_args_list if call.args[0][0] != "git"]
+        self.assertEqual(len(cli_calls), 1)
+        self.assertEqual(cli_calls[0].args[0], ["claude-test.exe", "-p"])
+        self.assertIn("점검", cli_calls[0].kwargs["input_text"])
 
 
 class SyncProtectionTest(unittest.TestCase):

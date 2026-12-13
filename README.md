@@ -50,9 +50,11 @@ Jin 은 대표님 윈도우 PC 에서 `server.py` 하나로 돕니다(24시 워�
   - 폴더는 `문서\mm-kakaobot` 을 찾고, 다른 곳에 있으면 환경변수 `JIN_KAKAOBOT_DIR` 에 그 폴더를 적습니다. 실행 폴더가 다르면 `JIN_KAKAOBOT_RUN_DIR`.
 - PC 진단은 11항목입니다(카톡봇 추가). `gh` 는 설치만이 아니라 GitHub 로그인까지 확인합니다.
 - **실제 AI 실행은 기본 꺼짐** — `설정 → T3 라운드 루프` 의 `실제 AI 실행 허용` 을 켜야 코딩 지시의 만들기 단계가
-  `claude` · `codex` CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검(git · 문법 · 테스트)만 해서 구독 사용량을 쓰지 않습니다.
+  팀에 배정된 AI 계정의 CLI 를 부릅니다. 꺼져 있으면 로컬 점검(git · 문법 · 테스트)만 해서 구독 사용량을 쓰지 않습니다.
   값은 `data/runtime-state.json` 의 `settings.allowLiveCli` 에 두고 `POST /api/live-agents` 로만 바꿉니다.
   명령줄에서는 `python scripts/ai_runner.py --kind coding --live` 처럼 `--live` 를 붙여야 CLI 를 부릅니다.
+- **팀별 AI 계정 · CLI 제한 시간** — 실행 허용 줄 아래에서 클로드 · 코덱스1·2·3 · 부르지 않음을 팀마다 고르고, 제한 시간을 정합니다(기본 10분).
+  계정 준비 상태를 같은 화면에서 확인할 수 있으며, 변경은 이 PC 에서 `/api/agent-settings` 로 즉시 저장됩니다.
 - **이 PC 화면에서 온 요청만 받기** — `127.0.0.1` 에 묶인 서버는 `Host` 가 `127.0.0.1:포트` · `localhost:포트` 이고,
   `Origin` 이 같은 주소이며, `/api/*` 의 `Sec-Fetch-Site` 가 `same-origin` · `none` 일 때만 받습니다(아니면 403).
   본문이 있는 `POST` 는 `application/json` 만 받습니다(아니면 415). 다른 웹사이트가 브라우저를 시켜 지시를 넣거나

@@ -8,7 +8,7 @@
   · 지시 유형(auto · coding · sync · doctor · cli)과 대상 저장소
     (Jin · manmool · hyeonjang)를 받아 **실제로** 실행합니다.
   · coding : T3 라운드 검증 루프(만들기 → 검토하기 → 판정)를 돌립니다.
-             1) 만들기 — claude CLI 가 있으면 비대화형으로 실행(60초 제한), 없으면
+             1) 만들기 — 허용되면 배정된 AI 계정을 비대화형으로 실행(기본 600초 제한), 아니면
                 점검 대상(변경점 · 파일 수 · git 상태)을 실제로 준비합니다(local-check).
              2) 검토하기 — py_compile · unittest · git diff --stat · JSON 문법 · JS 문법을
                 실제로 실행해 고칠 점(issues_found)과 테스트 통과 수(tests_passed/tests_total)를 셉니다.
@@ -54,7 +54,19 @@ REPO_PATHS_FILE = DATA / "repo-paths.json"
 
 KINDS = ("auto", "coding", "sync", "doctor", "cli")
 REPOS = ("Jin", "manmool", "hyeonjang")
-CLI_TIMEOUT = 60                 # claude -p / codex exec 안전 제한
+AGENT_ACCOUNTS = {
+    "claude": {"label": "클로드", "cli": "claude", "home": ""},
+    "codex":  {"label": "코덱스1", "cli": "codex", "home": ".codex"},
+    "codex2": {"label": "코덱스2", "cli": "codex", "home": ".codex-2"},
+    "codex3": {"label": "코덱스3", "cli": "codex", "home": ".codex-3"},
+    "none":   {"label": "부르지 않음", "cli": "", "home": ""},
+}
+WHO_ACCOUNT = {"클로드": "claude", "코덱스1": "codex", "코덱스2": "codex2", "코덱스3": "codex3"}
+CLI_TIMEOUT_DEFAULT = 600
+CLI_TIMEOUT_MIN = 60
+CLI_TIMEOUT_MAX = 3600
+CLI_TIMEOUT = CLI_TIMEOUT_DEFAULT   # 기존 이름과 호환
+CLI_DISABLED_MESSAGE = "실제 AI 실행이 꺼져 있어 CLI 를 부르지 않았습니다"
 CHECK_TIMEOUT = 60               # unittest discover
 GIT_TIMEOUT = 20
 RUN_KEEP = 200                   # 실행 기록 보존 개수
@@ -250,12 +262,12 @@ def mask_repo_paths(text, path):
 NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
 
-def run_cmd(args, cwd, timeout=30, env=None):
+def run_cmd(args, cwd, timeout=30, env=None, input_text=None):
     t0 = time.time()
     e = dict(os.environ)
     e.update(env or {})
     try:
-        p = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True,
+        p = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, input=input_text,
                            timeout=timeout, encoding="utf-8", errors="replace", env=e, **NO_WINDOW)
         return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip(), round((time.time() - t0) * 1000)
     except FileNotFoundError as ex:
@@ -266,12 +278,80 @@ def run_cmd(args, cwd, timeout=30, env=None):
         return 1, "", str(ex), round((time.time() - t0) * 1000)
 
 
-def pick_cli():
-    for name in ("claude", "codex"):
-        exe = shutil.which(name)
-        if exe:
-            return name, exe
-    return None, None
+def normalize_cli_timeout(value) -> int:
+    if isinstance(value, bool):
+        return CLI_TIMEOUT_DEFAULT
+    if not isinstance(value, (int, float)) and not (isinstance(value, str) and value.isdecimal()):
+        return CLI_TIMEOUT_DEFAULT
+    try:
+        seconds = int(value)
+    except (ValueError, OverflowError):
+        return CLI_TIMEOUT_DEFAULT
+    return max(CLI_TIMEOUT_MIN, min(CLI_TIMEOUT_MAX, seconds))
+
+
+def _account_id(account):
+    return account if isinstance(account, str) and account in AGENT_ACCOUNTS else "none"
+
+
+def normalize_agent_accounts(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    return {team: account for team, account in value.items()
+            if isinstance(team, str) and 1 <= len(team) <= 32
+            and isinstance(account, str) and account in AGENT_ACCOUNTS}
+
+
+def account_for(executor="", executor_who="", accounts=None) -> str:
+    accounts = normalize_agent_accounts(accounts)
+    if isinstance(executor, str) and executor in accounts:
+        return accounts[executor]
+    return WHO_ACCOUNT.get((executor_who or "").strip(), "none")
+
+
+def agent_home_root() -> Path:
+    root = os.environ.get("JIN_AGENT_HOME_ROOT")
+    return Path(root) if root else Path.home()
+
+
+def resolve_agent(account) -> dict:
+    account = _account_id(account)
+    config = AGENT_ACCOUNTS[account]
+    label, cli = config["label"], config["cli"]
+    agent = {"account": account, "label": label, "cli": cli, "exe": "", "env": {},
+             "ready": False, "reason": ""}
+    if not cli:
+        agent["reason"] = "이 팀에는 부를 AI 계정이 정해져 있지 않습니다"
+        return agent
+    agent["exe"] = shutil.which(cli) or ""
+    if not agent["exe"]:
+        agent["reason"] = "%s CLI 를 찾지 못했습니다" % cli
+        return agent
+    if config["home"]:
+        home = agent_home_root() / config["home"]
+        agent["env"] = {"CODEX_HOME": str(home)}
+        # 로그인 파일은 존재만 확인하고 내용을 읽지 않습니다.
+        try:
+            has_auth = (home / "auth.json").is_file()
+        except OSError:
+            has_auth = False
+        if not has_auth:
+            agent["reason"] = "%s 로그인 정보가 없습니다 (codex login 필요)" % label
+            return agent
+    agent["ready"] = True
+    return agent
+
+
+def cli_args(agent, workdir) -> list:
+    exe = agent["exe"]
+    if agent["cli"] == "claude":
+        args = [exe, "-p"]
+    else:
+        args = [exe, "exec", "--cd", str(workdir), "--sandbox", "workspace-write", "--color", "never", "-"]
+    # 프롬프트는 cmd /c 를 지나지 않도록 표준 입력으로 넘깁니다.
+    if os.name == "nt" and str(exe).lower().endswith((".cmd", ".bat")):
+        args = ["cmd", "/c"] + args
+    return args
 
 
 def infer_kind(text):
@@ -467,39 +547,52 @@ def _git_snapshot(path):
 
 
 # ── 라운드 루프 : 1 · 만들기 ────────────────────────────────────────────────
-def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None, allow_live=False):
-    """1 · 만들기 — 실제 AI 실행이 허용되고 claude CLI 가 있으면 실제로 고치고, 아니면 점검 대상을 준비합니다.
+def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None, allow_live=False,
+               account="none", cli_timeout=CLI_TIMEOUT_DEFAULT):
+    """1 · 만들기 — 허용되고 배정된 계정이 준비되면 CLI 를 부르고, 아니면 점검 대상을 준비합니다.
 
     allow_live 는 설정 화면의 '실제 AI 실행 허용'(기본 꺼짐)입니다. 꺼져 있으면 CLI 를 부르지 않아
     구독 사용량을 쓰지 않습니다 (테스트 · 자동 루프에서 모르게 실행되는 일을 막습니다)."""
     t0 = time.time()
     _call_pause(pause_check, "만들기")
     stdout_parts, stderr_parts = [], []
-    cli_name, cli_exe = pick_cli() if allow_live else (None, None)
+    account = _account_id(account)
+    label = AGENT_ACCOUNTS[account]["label"]
+    timeout = normalize_cli_timeout(cli_timeout)
+    cli_name = ""
     mode = "local-check"
-    rc, ms = 0, 0
-    if cli_exe:
+    rc = 0
+    agent = resolve_agent(account) if allow_live else None
+    if agent and agent["ready"]:
         mode = "live-cli"
+        cli_name = agent["cli"]
         prompt = _loop_prompt(text, repo, round_no, prev_issues)
-        args = [cli_exe, "-p", prompt] if cli_name == "claude" else [cli_exe, "exec", prompt]
-        # Windows 에서는 claude.cmd / codex.cmd 를 cmd /c 로 감싸야 실행됩니다.
-        if os.name == "nt" and str(cli_exe).lower().endswith((".cmd", ".bat")):
-            args = ["cmd", "/c"] + args
-        rc, out, err, ms = run_cmd(args, path, timeout=CLI_TIMEOUT,
-                                   env={"CI": "1", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+        rc, out, err, ms = run_cmd(cli_args(agent, path), path, timeout=timeout,
+                                   env={"CI": "1", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", **agent["env"]},
+                                   input_text=prompt)
+        # CLI 출력에 로그인 경로가 있어도 실행 기록에는 남기지 않습니다.
+        home = agent["env"].get("CODEX_HOME")
+        if home:
+            pattern = re.compile(r"[\\/]".join(map(re.escape, re.split(r"[\\/]", home))),
+                                 re.IGNORECASE if os.name == "nt" else 0)
+            out = pattern.sub("<home>", out)
+            err = pattern.sub("<home>", err)
         stdout_parts.append("[%s 비대화형 실행 · 라운드 %d] %s\n%s" % (
             cli_name, round_no, "성공" if rc == 0 else "종료코드 %d" % rc, out))
         if err:
             stderr_parts.append(err)
+    else:
+        stdout_parts.append("[%s] %s" % (label, agent["reason"]) if agent else CLI_DISABLED_MESSAGE)
     snap = _git_snapshot(path)
     py_files = _python_files(path)
-    if not cli_exe:
-        stdout_parts.append("[local-check · 만들기] 점검 대상 준비\n대상 저장소 %s · Python 파일 %d개%s" % (
-            repo, len(py_files), "" if allow_live else "\n실제 AI 실행이 꺼져 있어 CLI 를 부르지 않았습니다"))
+    if mode == "local-check":
+        stdout_parts.insert(0, "[local-check · 만들기] 점검 대상 준비\n대상 저장소 %s · Python 파일 %d개" % (
+            repo, len(py_files)))
     if snap.get("log"):
         stdout_parts.append("[최근 커밋]\n" + snap["log"])
     if mode == "live-cli":
-        summary = "만들기 · %s (%s) · %s" % (cli_name, "성공" if rc == 0 else "종료코드 %d" % rc, "%.1f초" % (ms / 1000))
+        summary = "만들기 · %s(%s) · %s · %.1f초" % (
+            label, cli_name, "성공" if rc == 0 else "종료코드 %d" % rc, ms / 1000)
     else:
         summary = "만들기 · local-check · 점검 대상 %d개 파일 · %s" % (
             len(py_files), ("변경 %d개" % len(snap["changed"])) if snap["changed"] else "변경 없음(clean)")
@@ -508,7 +601,10 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
         "label": "1 · 만들기",
         "round": round_no,
         "mode": mode,
-        "cli": cli_name or "",
+        "account": account,
+        "accountLabel": label,
+        "cli": cli_name,
+        "timeoutSec": timeout,
         "exitCode": rc,
         "durationMs": round((time.time() - t0) * 1000),
         "stdout": mask_text(mask_repo_paths("\n\n".join([p for p in stdout_parts if p]), path)),
@@ -794,7 +890,8 @@ def _loop_summary_head(review, rounds, max_rounds):
         int(last.get("tests_passed") or 0), int(last.get("tests_total") or 0))
 
 
-def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None, hooks=None, allow_live=False):
+def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None, hooks=None, allow_live=False,
+                 account="none", cli_timeout=CLI_TIMEOUT_DEFAULT):
     """T3 라운드 검증 루프 — 만들기 → 검토하기 → 판정을 통과할 때까지 되풀이합니다."""
     rules = loop_cfg["rules"]
     max_rounds = loop_cfg["maxRounds"]
@@ -813,7 +910,8 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
         prev_items = None
         if rounds:
             prev_items = ((rounds[-1].get("review") or {}).get("issues") or [])
-        make = _make_pass(path, repo, text, n, prev_items, pause_check, allow_live)
+        make = _make_pass(path, repo, text, n, prev_items, pause_check, allow_live,
+                          account=account, cli_timeout=cli_timeout)
         if _call_stop(should_stop):
             rounds.append({"n": n, "make": make, "review": None, "verdict": "stopped",
                            "verdictLabel": VERDICT_LABEL["stopped"], "reason": "cancel",
@@ -925,9 +1023,11 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
     }
 
 
-def _single_coding(path, repo, text, loop_cfg, pause_check=None, allow_live=False):
+def _single_coding(path, repo, text, loop_cfg, pause_check=None, allow_live=False,
+                   account="none", cli_timeout=CLI_TIMEOUT_DEFAULT):
     """loop_enabled=false — 예전처럼 한 번 만들고 한 번 검토합니다."""
-    make = _make_pass(path, repo, text, 1, None, pause_check, allow_live)
+    make = _make_pass(path, repo, text, 1, None, pause_check, allow_live,
+                      account=account, cli_timeout=cli_timeout)
     review = _review_pass(path, repo)
     checks = review["checks"]
     ok = bool(review["ok"])
@@ -986,7 +1086,8 @@ def _single_coding(path, repo, text, loop_cfg, pause_check=None, allow_live=Fals
     }
 
 
-def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks=None, allow_live=False):
+def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks=None, allow_live=False,
+            account="none", cli_timeout=CLI_TIMEOUT_DEFAULT):
     path = repo_path(repo)
     loop_cfg = normalize_loop(loop_cfg)
     if path is None:
@@ -1004,8 +1105,10 @@ def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks
             "git_status": "", "diff_stat": "", "stdout": "", "stderr": "",
         }
     if loop_cfg["enabled"]:
-        return _coding_loop(path, repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live)
-    return _single_coding(path, repo, text, loop_cfg, pause_check, allow_live)
+        return _coding_loop(path, repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live,
+                            account=account, cli_timeout=cli_timeout)
+    return _single_coding(path, repo, text, loop_cfg, pause_check, allow_live,
+                          account=account, cli_timeout=cli_timeout)
 
 
 # ── 동기화 · 진단 · CLI 점검 ────────────────────────────────────────────────
@@ -1051,25 +1154,26 @@ def _doctor(adapters):
     }
 
 
-def _cli_check():
+def _cli_check(allow_live=True):
+    """AI 계정 준비 상태 — 실행 파일과 로그인 파일이 있는지만 봅니다. CLI 에 일을 시키지 않습니다."""
+    off = "" if allow_live else " · 실제 AI 실행은 꺼져 있음"
     found = []
     checks = []
-    for name, label in (("claude", "Claude CLI"), ("codex", "Codex CLI")):
-        exe = shutil.which(name)
-        if not exe:
-            checks.append({"name": label, "ok": False, "detail": "없음"})
+    for account in AGENT_ACCOUNTS:
+        if account == "none":
             continue
-        rc, out, err, _ms = run_cmd([exe, "--version"], ROOT, timeout=20)
-        first = ((out or err or "").splitlines() or [""])[0][:60]
-        if rc == 0:
-            found.append((label + " " + first).strip())
-        checks.append({"name": label, "ok": rc == 0, "detail": first or ("종료코드 %d" % rc)})
+        agent = resolve_agent(account)
+        label, ready, reason = agent["label"], agent["ready"], agent["reason"]
+        if ready:
+            found.append(label)
+        checks.append({"label": label, "ready": ready, "reason": reason,
+                       "name": label, "ok": ready, "detail": reason or "준비됨"})
     if found:
         return {"ok": True, "mode": "cli-check", "exit_code": 0,
-                "summary": "CLI 상태 점검 · " + " · ".join(found),
+                "summary": "CLI 상태 점검 · " + " · ".join(found) + off,
                 "detail": {"cli": found}, "checks": checks}
     return {"ok": False, "mode": "cli-check", "exit_code": 1,
-            "summary": "CLI 없음 — 로컬 점검(local-check)으로 대체합니다",
+            "summary": "준비된 AI 계정 없음 — 로컬 점검(local-check)으로 대체합니다" + off,
             "detail": {"cli": []}, "checks": checks}
 
 
@@ -1088,7 +1192,8 @@ def _dry_run(text):
 
 # ── 실행 ────────────────────────────────────────────────────────────────────
 def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who="",
-        adapters=None, loop=None, pause_check=None, should_stop=None, hooks=None, allow_live=False):
+        adapters=None, loop=None, pause_check=None, should_stop=None, hooks=None, allow_live=False,
+        account=None, cli_timeout=None):
     """지시 하나를 실제로 실행하고 실행 기록을 남깁니다.
 
     loop = {"enabled": bool, "maxRounds": 1~5, "rules": {...}} — 생략하면 기본 켜짐(3라운드)이고
@@ -1096,11 +1201,14 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
     pause_check(where) · should_stop() 은 서버(일시정지/취소)가 넘기는 게이트입니다.
     hooks 는 테스트 전용 — 운영 경로에서는 넘기지 않습니다.
     allow_live=True 일 때만 claude/codex CLI 를 실제로 부릅니다 (서버는 설정의 allowLiveCli 를 넘깁니다).
+    account 를 생략하면 담당자 이름으로 계정을 정하고, cli_timeout 을 생략하면 기본 제한 시간을 씁니다.
     """
     kind = (kind or "auto").strip().lower()
     if kind not in KINDS:
         kind = "auto"
     repo = repo if repo in REPOS else "Jin"
+    account = account_for(executor, executor_who) if account is None else _account_id(account)
+    cli_timeout = normalize_cli_timeout(cli_timeout)
     loop_cfg = normalize_loop(loop)
     run_id = new_run_id()
     started = now_iso()
@@ -1116,6 +1224,9 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
         "queueId": str(queue_id or ""),
         "executor": str(executor or ""),
         "executorWho": str(executor_who or ""),
+        "account": account,
+        "accountLabel": AGENT_ACCOUNTS[account]["label"],
+        "cliTimeoutSec": cli_timeout,
         "prompt": mask_text(text),
         "startedAt": started,
         "finishedAt": "",
@@ -1135,13 +1246,14 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
     }
     try:
         if resolved == "coding":
-            res = _coding(repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live)
+            res = _coding(repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live,
+                          account=account, cli_timeout=cli_timeout)
         elif resolved == "sync":
             res = _sync(adapters)
         elif resolved == "doctor":
             res = _doctor(adapters)
         elif resolved == "cli":
-            res = _cli_check()
+            res = _cli_check(allow_live=allow_live)
         else:
             res = _dry_run(text)
     except Exception as ex:                              # noqa: BLE001
@@ -1190,10 +1302,12 @@ def main():
     ap.add_argument("--max-rounds", type=int, default=LOOP_DEFAULT_ROUNDS, help="최대 라운드 (1~5)")
     ap.add_argument("--json", action="store_true", help="실행 기록 전체를 JSON 으로 출력")
     ap.add_argument("--live", action="store_true", help="claude/codex CLI 를 실제로 부릅니다 (기본은 로컬 점검만)")
+    ap.add_argument("--account", choices=AGENT_ACCOUNTS, help="실행할 AI 계정")
+    ap.add_argument("--timeout", type=int, help="AI CLI 제한 시간(초, 기본 600)")
     args = ap.parse_args()
     loop_cfg = {"enabled": not args.no_loop, "maxRounds": args.max_rounds}
     doc = run(kind=args.kind, repo=args.repo, text=args.text, queue_id=args.queue_id, loop=loop_cfg,
-              allow_live=args.live)
+              allow_live=args.live, account=args.account, cli_timeout=args.timeout)
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, indent=1))
     else:

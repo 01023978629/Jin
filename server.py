@@ -17,6 +17,7 @@ Python 3 하나로 바로 뜹니다.
                               빌드가 실패하면 기존 파일을 지우지 않고 안전하게 폴백합니다.
   · GET  /api/runtime         브라우저에서 내린 지시 큐 · 승인 결정 · 설정
   · POST /api/runtime         위 상태를 data/runtime-state.json 에 영속 저장 (병합)
+  · GET/POST /api/agent-settings  팀별 AI 계정 · CLI 제한 시간 조회/저장
   · POST /api/actions/command 대표님 작업 지시를 data/command-queue.json 에 기록
   · GET  /api/queue           큐 워커 상태 · 작업 목록 · 통계 (2~3초 폴링용)
   · POST /api/actions/command/{id}/cancel · /retry · /pause · /resume   대기 취소 · 다시 실행 · 루프 일시정지/재개
@@ -251,7 +252,7 @@ def runtime_default():
         "savedAt": "",
         "orders": [],
         "decisions": [],
-        "settings": {"allowLiveCli": False},   # 실제 AI(CLI) 실행 허용 — 기본 꺼짐, 설정 화면에서만 켭니다
+        "settings": {"allowLiveCli": False, "cliTimeoutSec": 600, "agentAccounts": {}},
         "ui": {},
         "scheduler": scheduler_default(),
         "teams": {},
@@ -289,16 +290,20 @@ def load_runtime():
         if not isinstance(doc, dict):
             doc = runtime_default()
         base = runtime_default()
-        base.update({k: v for k, v in doc.items() if k in base})
+        base.update({k: v for k, v in doc.items() if k in base and k != "settings"})
         if not isinstance(base["orders"], list):
             base["orders"] = []
         if not isinstance(base["decisions"], list):
             base["decisions"] = []
-        if not isinstance(base["settings"], dict):
-            base["settings"] = {}
+        settings = base["settings"]
+        if isinstance(doc.get("settings"), dict):
+            settings.update(doc["settings"])
         # 예전 화면(현장 체크리스트 · 금지 문구 · 연락처 · 새 사진 자동 초안) 설정은 더 쓰지 않습니다
         for old in ("phrases", "contact", "newPhotoAuto", "rules"):
-            base["settings"].pop(old, None)
+            settings.pop(old, None)
+        if ai_runner is not None:
+            settings["cliTimeoutSec"] = ai_runner.normalize_cli_timeout(settings["cliTimeoutSec"])
+            settings["agentAccounts"] = ai_runner.normalize_agent_accounts(settings["agentAccounts"])
         if not isinstance(base["ui"], dict):
             base["ui"] = {}
         if not isinstance(base["teams"], dict):
@@ -400,6 +405,22 @@ def team_roster():
         if tid not in TEAM_CHAIN:
             out.append({"id": tid, "who": t.get("who") or tid, "name": t.get("name") or ""})
     return out
+
+
+def agent_settings_view(settings):
+    """팀별 실제 배정과 계정 준비 상태를 경로 없이 내보냅니다."""
+    if ai_runner is None:
+        return {"cliTimeoutSec": 600, "agentAccounts": {t["id"]: "none" for t in team_roster()},
+                "accounts": []}
+    assignments = {t["id"]: ai_runner.account_for(t["id"], t["who"], settings["agentAccounts"])
+                   for t in team_roster()}
+    # 설정 화면의 준비 상태는 실행 파일과 로그인 파일의 존재만 확인합니다.
+    accounts = []
+    for account in ai_runner.AGENT_ACCOUNTS:
+        agent = ai_runner.resolve_agent(account)
+        accounts.append({"id": account, "label": agent["label"], "cli": agent["cli"],
+                         "ready": agent["ready"], "reason": agent["reason"]})
+    return {"cliTimeoutSec": settings["cliTimeoutSec"], "agentAccounts": assignments, "accounts": accounts}
 
 
 def team_usage(rt=None):
@@ -768,6 +789,9 @@ def run_command_action(item):
 
     if ai_runner is not None:
         rt = load_runtime()
+        settings = rt["settings"]
+        executor = item.get("executor") or ""
+        executor_who = item.get("executor_who") or ""
         loop_cfg = dict(item.get("loop") or {})
         loop_cfg["rules"] = rt.get("loop_rules") or loop_rules_default()
         iid = item.get("id") or ""
@@ -784,10 +808,12 @@ def run_command_action(item):
                             repo=item.get("repo") or "Jin",
                             text=text,
                             queue_id=iid,
-                            executor=item.get("executor") or "",
-                            executor_who=item.get("executor_who") or "",
+                            executor=executor,
+                            executor_who=executor_who,
                             adapters={"sync": do_sync, "doctor": run_doctor},
-                            allow_live=(rt.get("settings") or {}).get("allowLiveCli") is True,
+                            allow_live=settings.get("allowLiveCli") is True,
+                            account=ai_runner.account_for(executor, executor_who, settings.get("agentAccounts")),
+                            cli_timeout=ai_runner.normalize_cli_timeout(settings.get("cliTimeoutSec")),
                             loop=loop_cfg,
                             pause_check=(lambda where: pause_gate(iid, where)),
                             should_stop=should_stop)
@@ -1462,6 +1488,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_runtime(method)
         if path == "/api/live-agents" and method == "POST":
             return self._api_live_agents()
+        if path == "/api/agent-settings":
+            return self._api_agent_settings(method)
         if path == "/api/actions/command" and method == "POST":
             return self._api_command()
         if path.startswith("/api/actions/command/") and method == "POST":
@@ -1518,8 +1546,9 @@ class Handler(BaseHTTPRequestHandler):
             "loop": {"rules": rt.get("loop_rules") or loop_rules_default(),
                      "paused": len([1 for ev in list(PAUSE_EVENTS.values()) if ev.is_set()])},
             "ai": {"engine": AI_ENGINE,
-                    "allowLiveCli": (rt.get("settings") or {}).get("allowLiveCli") is True,
-                    "runs": len(list(AI_RUNS_DIR.glob("*.json"))) if AI_RUNS_DIR.is_dir() else 0},
+                    "allowLiveCli": rt["settings"].get("allowLiveCli") is True,
+                    "runs": len(list(AI_RUNS_DIR.glob("*.json"))) if AI_RUNS_DIR.is_dir() else 0,
+                    **agent_settings_view(rt["settings"])},
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
                        "current": WORKER.current, "pollSec": WORKER_POLL},
             "scheduler": {"enabled": bool((rt.get("scheduler") or {}).get("enabled")),
@@ -1578,6 +1607,45 @@ class Handler(BaseHTTPRequestHandler):
         add_log("settings", "대표 설정 · 실제 AI 실행 " + ("켜짐" if enabled else "꺼짐"))
         return self._json({"ok": True, "allowLiveCli": enabled})
 
+    def _api_agent_settings(self, method):
+        if method == "GET":
+            return self._json({"ok": True, **agent_settings_view(load_runtime()["settings"])})
+        if self.server.server_address[0] != "127.0.0.1":
+            return self._err(403, "local_only", "AI 계정 설정은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
+        if ai_runner is None:
+            return self._err(503, "engine_off", "AI 실행 엔진을 불러오지 못했습니다")
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "bad_setting", "AI 계정 설정은 JSON 객체로 보내 주세요")
+
+        has_timeout = "cliTimeoutSec" in body
+        has_accounts = "agentAccounts" in body
+        timeout = body.get("cliTimeoutSec")
+        assignments = body.get("agentAccounts")
+        if not (has_timeout or has_accounts):
+            return self._err(400, "bad_setting", "CLI 제한 시간이나 팀별 AI 계정을 보내 주세요")
+        if has_timeout and (type(timeout) is not int
+                            or not ai_runner.CLI_TIMEOUT_MIN <= timeout <= ai_runner.CLI_TIMEOUT_MAX):
+            return self._err(400, "bad_setting", "CLI 제한 시간은 60~3600초 사이의 정수여야 합니다")
+        if has_accounts:
+            teams = {t["id"] for t in team_roster()}.union(TEAM_CHAIN)
+            if (not isinstance(assignments, dict)
+                    or assignments != ai_runner.normalize_agent_accounts(assignments)
+                    or not teams.issuperset(assignments)):
+                return self._err(400, "bad_setting", "팀 id 와 AI 계정 id 를 확인해 주세요")
+
+        with STATE_LOCK:
+            rt = load_runtime()
+            settings = rt["settings"]
+            if has_timeout:
+                settings["cliTimeoutSec"] = timeout
+            if has_accounts:
+                settings["agentAccounts"].update(assignments)
+            write_json(RUNTIME_FILE, rt)
+        add_log("settings", "대표 설정 · AI 계정 설정 저장")
+        return self._json({"ok": True, **agent_settings_view(settings)})
+
     def _api_runtime(self, method):
         if method == "GET":
             rt = load_runtime()
@@ -1598,8 +1666,9 @@ class Handler(BaseHTTPRequestHandler):
                 rt["decisions"] = (merged + rt["decisions"])[:RUNTIME_KEEP]
             if isinstance(body.get("settings"), dict):
                 for k, v in body["settings"].items():
-                    if k in ("phrases", "contact", "newPhotoAuto", "rules", "allowLiveCli"):
-                        continue                    # allowLiveCli 는 /api/live-agents 로만 바꿉니다
+                    if k in ("phrases", "contact", "newPhotoAuto", "rules",
+                             "allowLiveCli", "cliTimeoutSec", "agentAccounts"):
+                        continue                    # AI 설정은 전용 API 로만 바꿉니다
                     if k == "limit" and isinstance(v, dict) and isinstance(rt["settings"].get("limit"), dict):
                         rt["settings"]["limit"].update(v)
                     else:
