@@ -13,9 +13,9 @@ Python 3 하나로 바로 뜹니다.
   · 정적 파일(index.html · app.js · styles.css · data/...)을 그대로 서빙합니다.
   · GET  /api/health          서버 상태 · 모드 · 마지막 동기화 · 큐/로그 건수
   · POST /api/sync            collect_live_sources.py → build_live_state.py 를 실제로 돌려
-                              data/live-state.json 을 새로 만듭니다. 원천(sources/)이 없거나
+                              data/live-state.local.json(이 PC 전용, Git 제외)을 새로 만듭니다. 원천(sources/)이 없거나
                               빌드가 실패하면 기존 파일을 지우지 않고 안전하게 폴백합니다.
-  · GET  /api/runtime         브라우저에서 내린 지시 큐 · 승인 결정 · 설정 · 체크리스트
+  · GET  /api/runtime         브라우저에서 내린 지시 큐 · 승인 결정 · 설정
   · POST /api/runtime         위 상태를 data/runtime-state.json 에 영속 저장 (병합)
   · POST /api/actions/command 대표님 작업 지시를 data/command-queue.json 에 기록
   · GET  /api/queue           큐 워커 상태 · 작업 목록 · 통계 (2~3초 폴링용)
@@ -87,8 +87,18 @@ DATA = ROOT / "data"
 SCRIPTS = ROOT / "scripts"
 SOURCES = ROOT / "sources"
 
-LIVE_FILE = DATA / "live-state.json"
+LIVE_REPO = DATA / "live-state.json"           # 저장소에 커밋된 파일 (공개)
+LIVE_LOCAL = DATA / "live-state.local.json"    # 이 PC 의 동기화 결과 (Git 제외 · 카톡봇 상태 포함)
+LIVE_FILE = LIVE_LOCAL                         # 동기화가 쓰는 곳
 LIVE_NEXT = DATA / ".live-state.next.json"
+
+
+def live_file():
+    """화면에 내보낼 LIVE 파일 — 이 PC 에서 동기화한 파일이 있으면 그것, 없으면 저장소 파일.
+
+    동기화 결과를 커밋된 data/live-state.json 에 덮어쓰지 않아서, git pull 이 막히지 않고
+    카톡봇 상태 같은 이 PC 만의 값이 공개 저장소로 올라가지 않습니다."""
+    return LIVE_LOCAL if LIVE_LOCAL.is_file() else LIVE_REPO
 RUNTIME_FILE = DATA / "runtime-state.json"
 QUEUE_FILE = DATA / "command-queue.json"
 LOGS_FILE = DATA / "server-logs.json"
@@ -303,13 +313,14 @@ def queue_doc():
 
 
 def live_meta():
-    """data/live-state.json 의 live 블록과 파일 시각."""
-    doc = read_json(LIVE_FILE, None)
+    """지금 화면이 읽는 LIVE 파일의 live 블록과 파일 시각."""
+    path = live_file()
+    doc = read_json(path, None)
     if not isinstance(doc, dict):
         return {"generatedAt": "", "generatedLabel": "", "exists": False}
     live = doc.get("live") or {}
     try:
-        mtime = datetime.fromtimestamp(LIVE_FILE.stat().st_mtime, KST).isoformat(timespec="seconds")
+        mtime = datetime.fromtimestamp(path.stat().st_mtime, KST).isoformat(timespec="seconds")
     except OSError:
         mtime = ""
     return {
@@ -336,11 +347,23 @@ def sources_summary():
     return found
 
 
+# 윈도우: 하위 파이썬이 한글을 UTF-8 로 내보내게 하고, 작업 스케줄러로 돌 때 콘솔 창이 깜빡이지 않게 합니다.
+NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
+
+def child_env():
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
 def run_cmd(args, timeout=240):
     t0 = time.time()
     try:
         p = subprocess.run(args, cwd=str(ROOT), capture_output=True, text=True,
-                           timeout=timeout, encoding="utf-8", errors="replace")
+                           timeout=timeout, encoding="utf-8", errors="replace",
+                           env=child_env(), **NO_WINDOW)
     except FileNotFoundError as e:
         return False, "", "실행 파일을 찾지 못했습니다: %s" % e, round((time.time() - t0) * 1000)
     except subprocess.TimeoutExpired:
@@ -360,7 +383,7 @@ def tail(text, n=600):
 # ── 24시 엔진 : 팀 · 한도 · 지시 해석 ────────────────────────────────────
 def team_roster():
     """LIVE 데이터의 팀 이름을 쓰되, 체인 순서(클로드 → 코덱스1 → 코덱스2 → 피클)는 지킵니다."""
-    live = read_json(LIVE_FILE, {}) or {}
+    live = read_json(live_file(), {}) or {}
     by_id = {}
     for t in (live.get("teams") or []):
         if isinstance(t, dict) and t.get("id"):
@@ -381,7 +404,7 @@ def team_usage(rt=None):
     실제 모델 콘솔의 잔여량을 읽는 것이 아니라, 이 허브가 아는 작업량으로 만든 추정치입니다.
     그래도 '누가 한도에 가까운지' 를 화면에서 바로 보고 교대를 판단하기에 충분합니다.
     """
-    live = read_json(LIVE_FILE, {}) or {}
+    live = read_json(live_file(), {}) or {}
     base_usage = {}
     for t in (live.get("teams") or []):
         if isinstance(t, dict) and t.get("id"):
@@ -410,7 +433,7 @@ def limit_threshold():
     rt = load_runtime()
     v = ((rt.get("settings") or {}).get("limit") or {}).get("threshold")
     if not isinstance(v, (int, float)):
-        live = read_json(LIVE_FILE, {}) or {}
+        live = read_json(live_file(), {}) or {}
         v = ((live.get("settings") or {}).get("limit") or {}).get("threshold")
     try:
         n = int(v)
@@ -491,7 +514,7 @@ def privacy_scan(text):
 def compute_stage(now=None):
     """LIVE 의 5단계 시간표로 지금 몇 단계인지, 다음 단계는 언제인지 계산합니다."""
     now = now or datetime.now(KST)
-    live = read_json(LIVE_FILE, {}) or {}
+    live = read_json(live_file(), {}) or {}
     titles = {}
     for s in (live.get("loopSteps") or []):
         if isinstance(s, dict) and s.get("n"):
@@ -1135,7 +1158,7 @@ def do_sync(days=14, quick=False):
     found = sources_summary()
     if not found:
         # 원천이 하나도 없으면 다시 만들지 않습니다 — 화면 데이터를 나쁘게 덮어쓰지 않으려는 안전장치.
-        msg = "원천 자료(sources/)가 없어 기존 data/live-state.json 을 그대로 둡니다"
+        msg = "원천 자료(sources/)가 없어 기존 LIVE 데이터를 그대로 둡니다"
         add_log("sync", "동기화 건너뜀 · 안전 폴백", msg, ok=True, ms=round((time.time() - started) * 1000))
         return {
             "ok": True,
@@ -1148,7 +1171,7 @@ def do_sync(days=14, quick=False):
             "elapsedMs": round((time.time() - started) * 1000),
         }
 
-    add_log("sync", "LIVE 상태 생성 시작", "build_live_state.py → data/live-state.json")
+    add_log("sync", "LIVE 상태 생성 시작", "build_live_state.py → data/live-state.local.json")
     try:
         if LIVE_NEXT.exists():
             LIVE_NEXT.unlink()
@@ -1202,7 +1225,7 @@ def do_sync(days=14, quick=False):
     # 원천이 일부만 모였을 때(예: 깃허브 조회만 실패) 결과물이 크게 줄어든 새 파일로
     # 대표님이 보던 화면을 덮어쓰지 않습니다. 24시 자동 루프가 이 길로 자주 지나갑니다.
     # PR 카드만 셉니다. 예전 파일에 있던 홍보 · 안내문 카드는 이제 만들지 않으므로 비교에서 뺍니다.
-    prev = read_json(LIVE_FILE, {}) or {}
+    prev = read_json(live_file(), {}) or {}
 
     def pr_cards(doc):
         return sum(1 for o in (doc.get("outputs") or []) if isinstance(o, dict) and o.get("type") == "pr")
@@ -1778,6 +1801,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, "not_found", "없는 파일입니다")
 
         target = (ROOT / rel).resolve()
+        if rel == "data/live-state.json" and LIVE_LOCAL.is_file():
+            target = LIVE_LOCAL.resolve()              # 이 PC 에서 동기화한 최신 상태
         try:
             target.relative_to(ROOT)
         except ValueError:

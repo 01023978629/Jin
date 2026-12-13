@@ -29,7 +29,33 @@ PC 진단, 실행 로그, 깃허브 PR 과 검사 상태입니다.
 - 브라우저 저장값 형식을 `v: 6` 으로 올렸습니다. 예전(`v: 5`) 저장값은 읽지 않고 버립니다(지운 기능의 값이 남지 않게).
   서버의 `data/runtime-state.json` 에 남아 있던 금지 문구 · 연락처 · 체크리스트 값은 읽을 때 빠집니다.
 - `data/live-state.json` 은 Jin 저장소 PR 만으로 다시 만들었습니다. 만물웹 · 현장 앱 PR 은 PC 에서 동기화하면 채워집니다.
-- PC 진단은 10항목입니다(`gog` · `weather` 점검을 뺌). 동기화 안전 폴백은 PR 카드 수만 비교합니다.
+- PC 진단에서 `gog` · `weather` 점검을 뺐습니다. 동기화 안전 폴백은 PR 카드 수만 비교합니다.
+
+## 윈도우 PC 에서 직접 돌리기 (2026-12-13)
+
+Jin 은 대표님 윈도우 PC 에서 `server.py` 하나로 돕니다(24시 워커 · 스케줄러 · 동기화).
+
+- **동기화 결과는 이 PC 전용 파일에 씁니다** — `data/live-state.local.json`(Git 제외).
+  서버는 이 파일이 있으면 `/data/live-state.json` 주소로 이 파일을 내보내고, 없으면 저장소 파일을 내보냅니다.
+  그래서 동기화를 몇 번 돌려도 커밋된 `data/live-state.json` 은 그대로라 `git pull` 이 막히지 않고,
+  카톡봇 상태 같은 이 PC 만의 값이 공개 저장소로 올라가지 않습니다.
+- **한글 깨짐 막기** — `gh` 출력과 하위 파이썬 출력을 UTF-8 로 읽습니다(윈도우 기본 cp949 로 읽으면 한글 PR 제목에서 수집이 실패했습니다).
+  작업 스케줄러로 돌 때 `gh` · `git` · CLI 창이 깜빡이지 않게 합니다.
+- **PR 검사 상태** — 수집기가 PR 마다 자동 검사 결과(`statusCheckRollup`)를 같이 가져와 PR 카드에 통과 · 실패 · 대기로 보여 줍니다.
+- **깃허브를 하나도 못 읽으면**(인터넷 끊김 · `gh` 로그인 풀림) 지난 `sources/github.json` 을 그대로 둡니다.
+- **카톡봇이 켜져 있는지** — `scripts/kakaobot_status.py` 가 카톡봇의 `data\status.json`(5초마다 씀)과 `pause.json` 을 **읽기만** 해서
+  켜짐 · 멈춤 중 · 꺼짐, 읽기 오류 난 방 개수, 사진 작업 대기 · 실패 건수만 만듭니다. **방 이름 · 보낸 사람 · 오류 글은 내보내지 않습니다.**
+  - `설정 → 연결 → PC` 의 `카톡봇` 줄(동기화할 때 갱신)과 `PC 환경 진단`(누를 때 바로 읽음)에 나옵니다.
+  - 상태 파일이 2분 넘게 안 바뀌면 꺼진 것으로 봅니다.
+  - 폴더는 `문서\mm-kakaobot` 을 찾고, 다른 곳에 있으면 환경변수 `JIN_KAKAOBOT_DIR` 에 그 폴더를 적습니다.
+- PC 진단은 11항목입니다(카톡봇 추가).
+
+PC 에서 처음 한 번:
+```powershell
+gh auth login                      # 깃허브 PR · 검사 읽기 (읽기만 합니다)
+start_jin.bat                      # 또는 scripts\register_task.ps1 로 로그인할 때 자동 시작
+# 화면에서 ↻ 지금 동기화 → 설정 → 연결 에 깃허브 · 카톡봇 줄이 보이면 끝
+```
 
 ## 1. 일별 루프 `#loop`
 - **히어로** — `지금 도는 루프 · N단계`, 남은 시간과 다음 단계 시각, `대표님 승인 대기 N건`(눌러서 승인함),
@@ -96,13 +122,15 @@ app.js                 렌더 · 상호작용 · 단계 상태 계산 · 승인 
 server.py              로컬 백엔드 — 정적 서빙 + 24시 큐 워커 · 자동 스케줄러 + /api (표준 라이브러리만)
 start_jin.bat          Windows용 실행 파일 (server.py 를 띄우고 브라우저를 엽니다)
 data/boot.js           시작할 데이터 고르기 (LIVE fetch → 실패하면 DEMO)
-data/live-state.json   실제 연결 데이터로 만든 상태 (LIVE)
+data/live-state.json   깃허브에서 만든 상태 (LIVE · 커밋됨)
+data/live-state.local.json  (서버가 만듦 · Git 제외) 이 PC 에서 동기화한 상태 — 있으면 이쪽을 내보냄
 data/mock-state.js     데모 데이터 (DEMO)
 scripts/collect_live_sources.py   원천 수집 (깃허브 PR · 검사 · Jin 커밋 → sources/)
 scripts/build_live_state.py       LIVE 상태 생성 + 개인정보 검사 (sources/ → data/live-state.json)
 scripts/ai_runner.py              AI 실행 엔진 (코딩 · 동기화 · PC 진단 · CLI 점검 · T3 라운드 루프)
 scripts/account_usage.py          계정 사용량 읽기 (로컬 전용)
 scripts/doctor.py                 PC 환경 자가 진단 (python · git · gh · CLI · LIVE 데이터 · 원천 · 쓰기 · 포트 · HTTP 가드)
+scripts/kakaobot_status.py        카톡봇 켜짐 · 멈춤 · 방 오류 개수 요약 (읽기만 · 이름 없음)
 scripts/register_task.ps1         Windows 작업 스케줄러에 JinServer 상주 등록 / 해제 / 상태
 docs/LIVE-DATA.md      연동 구조 · 갱신 방법 · 무엇이 실제 값인지
 data/runtime-state.json  (서버가 만듦 · Git 제외) 지시 큐 · 승인 결정 · 설정
@@ -113,7 +141,8 @@ data/server-logs.json    (서버가 만듦 · Git 제외) 실행 로그 (화면�
 ### 데모 / LIVE 전환
 - 상단 배지: LIVE면 `LIVE · 12/12 14:22`, 데모면 `DEMO`.
 - **설정 → 데이터 모드**에서 `LIVE 데이터 / 데모 데이터` 를 고르고, `지금 새로고침` 으로 `data/live-state.json` 만 다시 읽습니다.
-- LIVE 갱신: `python scripts/collect_live_sources.py --out sources && python scripts/build_live_state.py --sources sources`
+- LIVE 갱신: 화면의 `↻ 지금 동기화`(서버가 `data/live-state.local.json` 에 씀). 저장소 파일을 손으로 다시 만들 때는
+  `python scripts/collect_live_sources.py --out sources --skip kakaobot && python scripts/build_live_state.py --sources sources`
 
 ### 상태 모양
 | 키 | 뜻 |
@@ -235,7 +264,7 @@ v5.4 는 그 큐를 실제로 집어 가는 **워커**, 시간이 되면 스스�
 - `POST /api/scheduler` 로 켜기/끄기 · 주기 변경 · `run_now`(지금 1회) 를 할 수 있고, 모든 사이클은 실행 로그에 남습니다.
 
 **③ PC 환경 자가 진단 (`scripts/doctor.py` + `GET /api/doctor`)**
-- 10항목: `python` · `git`(저장소 여부) · `gh` · `claude` · `codex` · `data/live-state.json`(신선도·형식) ·
+- 11항목: `python` · `git`(저장소 여부) · `gh` · `claude` · `codex` · LIVE 데이터(신선도·형식) · 카톡봇 ·
   `sources/`(원천 개수) · `data/` 쓰기 권한 · 포트 바인딩(이 서버가 쓰는지 / 비었는지) · HTTP 가드(`sources/` · 런타임 JSON 이 403/404 인지).
 - 응답은 **절대 경로 · 사용자 이름 · 계정 · 토큰을 내보내지 않습니다.** 경로는 `data/live-state.json` 같은 저장소 기준 이름만 씁니다.
 - 없는 CLI 는 실패가 아니라 `확인`으로 두고, 계속 돕는 방법(내장 로컬 점검)을 힌트로 답니다.
@@ -251,7 +280,7 @@ v5.4 는 그 큐를 실제로 집어 가는 **워커**, 시간이 되면 스스�
 | `GET /api/queue` | 큐 항목 + 통계(대기/실행/완료/실패/취소) + 워커 상태 + 스케줄러 상태 (화면이 2.5초마다 폴링) |
 | `GET /api/scheduler` | 스케줄러 설정 · 지금 단계 · 다음 실행 · 팀별 사용률 · 교대 기준 |
 | `POST /api/scheduler` | `enabled` · `sync_interval_min` · `auto_stage_check` · `run_now` |
-| `GET /api/doctor` | PC 진단 10항목 JSON (짧게 캐시) |
+| `GET /api/doctor` | PC 진단 11항목 JSON (짧게 캐시) |
 
 **화면 (v5.4)**
 - **헤더 아래 24시 바** — `24시 자동 루프 ON/OFF` 스위치, `다음 18:21 · 15분마다 동기화 · 4단계 저녁 정산`, 팀별 사용률 칩과
@@ -259,7 +288,7 @@ v5.4 는 그 큐를 실제로 집어 가는 **워커**, 시간이 되면 스스�
 - **실시간 작업 큐 카드** — `AI 팀 체계`(전체 8건)와 `팀 결과·승인함`(최근 3건) 화면. 방금 보낸 지시가
   **대기 중 → 실행 중 → 완료/실패/취소**로 2.5초 폴링으로 바뀌고, 각 줄에 **취소 · 재실행** 버튼이 있습니다.
 - **실행 로그 드로어** — 로그 위에 큐 패널(작업 · 팀 · mode · 소요 · 재실행 횟수)이 함께 뜨고, 로그 종류에 `루프 · 교대`가 추가됐습니다.
-- **설정 → PC 환경 진단** — `내 PC 연결 점검 (Doctor)` 를 누르면 10항목 체크리스트(정상/확인/실패 · 설치 힌트)가 뜹니다.
+- **설정 → PC 환경 진단** — `내 PC 연결 점검 (Doctor)` 를 누르면 11항목 체크리스트(정상/확인/실패 · 설치 힌트)가 뜹니다.
 - **설정 → 24시 자동 루프** — 켜기/끄기 · 주기 · 지금 단계 · 다음 실행 · 사이클 횟수 · 팀 사용률 표 · 단계 점검 스위치 · 지금 1회.
 
 **Windows 에 24시간 상주시키기**
@@ -426,7 +455,8 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
 | --- | --- |
 | `tests/test_loop_engine.py` · `tests/test_server_loop.py` | v5.6 루프 규칙 · 판정 · 일시정지 (함수 단위) |
 | `tests/test_account_usage.py` | 계정 사용량 읽기 (PR #2) |
-| `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일 차단 · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 |
+| `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일 차단 · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 · 이 PC 의 `live-state.local.json` 을 대신 내보내고 저장소 파일은 그대로 |
+| `tests/test_kakaobot_status.py` | 카톡봇 상태 요약(켜짐 · 꺼짐 · 멈춤 · 방 오류 · 사진 작업 · 깨진 파일) · LIVE 연결 줄 · **방 이름 · 오류 글이 밖으로 안 나가는지** |
 
 - 진짜 `data/` 파일, 홈 폴더의 계정 기록, 네트워크는 건드리지 않습니다. `/api/sync` 는 외부 명령을 부르므로 돌리지 않습니다.
 - GitHub Actions(`.github/workflows/tests.yml`)가 push · PR 마다 Linux · Windows × Python 3.10 · 3.12 에서 위 검사와 `node --check` 를 돌립니다.

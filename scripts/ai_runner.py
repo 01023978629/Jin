@@ -48,6 +48,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 RUNS_DIR = DATA / "ai-runs"
 LIVE_FILE = DATA / "live-state.json"
+LIVE_LOCAL = DATA / "live-state.local.json"     # 이 PC 에서 동기화한 결과가 있으면 그쪽을 먼저 읽습니다
 RUNTIME_FILE = DATA / "runtime-state.json"
 REPO_PATHS_FILE = DATA / "repo-paths.json"
 
@@ -176,7 +177,7 @@ def digits(value):
 
 
 def allowed_contact():
-    live = read_json(LIVE_FILE, {}) or {}
+    live = read_json(LIVE_LOCAL if LIVE_LOCAL.is_file() else LIVE_FILE, {}) or {}
     contact = str(((live.get("settings") or {}).get("contact")) or "")
     if not contact:
         contact = str(((live.get("profile") or {}).get("contact")) or "")
@@ -245,13 +246,17 @@ def mask_repo_paths(text, path):
 
 
 # ── 실행 도우미 ─────────────────────────────────────────────────────────────
+# 윈도우 작업 스케줄러로 돌 때 git · node · CLI 창이 깜빡이지 않게 합니다.
+NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
+
 def run_cmd(args, cwd, timeout=30, env=None):
     t0 = time.time()
     e = dict(os.environ)
     e.update(env or {})
     try:
         p = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True,
-                           timeout=timeout, encoding="utf-8", errors="replace", env=e)
+                           timeout=timeout, encoding="utf-8", errors="replace", env=e, **NO_WINDOW)
         return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip(), round((time.time() - t0) * 1000)
     except FileNotFoundError as ex:
         return 127, "", "실행 파일을 찾지 못했습니다: %s" % ex, round((time.time() - t0) * 1000)

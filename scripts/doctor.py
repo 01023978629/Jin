@@ -11,7 +11,9 @@
 
 점검 항목
   python · git · gh · claude · codex  — 명령이 있는지, 버전
-  data/live-state.json — 있는지 · 얼마나 오래됐는지 · 형식이 맞는지
+  LIVE 데이터          — data/live-state.local.json(이 PC 동기화) 또는 data/live-state.json 이
+                         있는지 · 얼마나 오래됐는지 · 형식이 맞는지
+  카톡봇               — 켜져 있는지 · 멈춤 · 읽기 오류 난 방 개수 (이름은 내보내지 않음)
   sources/            — 원천 자료가 있는지 (개수만)
   data/ 쓰기 권한      — 런타임 파일을 만들 수 있는지
   포트 바인딩          — 8765 를 이 서버가 쓰는지, 아니면 쓸 수 있는지
@@ -40,7 +42,13 @@ KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 SOURCES = ROOT / "sources"
-LIVE_FILE = DATA / "live-state.json"
+LIVE_REPO = DATA / "live-state.json"
+LIVE_LOCAL = DATA / "live-state.local.json"
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kakaobot_status                                    # noqa: E402
+
+NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
 SOURCE_MARKERS = [
     "github.json",
@@ -62,7 +70,7 @@ def _run(args, timeout=12):
     """짧은 명령을 안전하게 실행하고 (코드, 표준출력, 표준에러)를 돌려줍니다."""
     try:
         p = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
-                           encoding="utf-8", errors="replace")
+                           encoding="utf-8", errors="replace", **NO_WINDOW)
         return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
     except FileNotFoundError:
         return 127, "", "not found"
@@ -121,6 +129,7 @@ def check_cli(name, label, hint):
 
 
 def check_live():
+    LIVE_FILE = LIVE_LOCAL if LIVE_LOCAL.is_file() else LIVE_REPO
     if not LIVE_FILE.exists():
         return _row("live", "LIVE 데이터", FAIL, "data/live-state.json 없음",
                     "지금 동기화를 한 번 누르면 만들어집니다")
@@ -154,6 +163,20 @@ def check_sources():
         return _row("sources", "원천 자료", WARN, "sources/ 비어 있음",
                     "동기화를 한 번 돌리면 깃허브 PR · 검사 기록이 들어옵니다")
     return _row("sources", "원천 자료", OK, "원천 %d / %d종" % (len(found), len(SOURCE_MARKERS)), "")
+
+
+def check_kakaobot():
+    s = kakaobot_status.summarize()
+    if not s.get("found"):
+        return _row("kakaobot", "카톡봇", WARN, "이 PC 에서 카톡봇 폴더를 찾지 못함",
+                    "카톡봇이 다른 폴더에 있으면 환경변수 JIN_KAKAOBOT_DIR 에 그 폴더를 적어 주세요")
+    status = {"on": OK, "check": WARN}.get(s.get("state"), WARN)
+    hint = ""
+    if s.get("state") == "off":
+        hint = "바탕화면 '카톡봇 켜기·끄기' 아이콘이나 '카톡봇 관리' 창에서 켤 수 있습니다"
+    elif s.get("roomsErr"):
+        hint = "읽기 오류 난 방은 PC 카톡에서 그 방 창을 열어 두면 다시 읽습니다"
+    return _row("kakaobot", "카톡봇", status, kakaobot_status.detail_text(s), hint)
 
 
 def check_write():
@@ -224,6 +247,7 @@ def run_checks(port=8765):
         check_cli("codex", "Codex CLI", "없어도 내장 로컬 점검(dry-run)으로 계속 돕니다"),
         check_live(),
         check_sources(),
+        check_kakaobot(),
         check_write(),
     ]
     port_row, server_up = check_port(port)

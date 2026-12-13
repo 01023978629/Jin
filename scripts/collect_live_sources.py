@@ -9,8 +9,11 @@
   python scripts/collect_live_sources.py --out sources --days 14
 
 수집하는 것
-  github.json          Jin / manmool / hyeonjang PR · Jin 커밋
+  github.json          Jin / manmool / hyeonjang PR(검사 상태 포함) · Jin 커밋
+  kakaobot.json        이 PC 의 카톡봇이 켜져 있는지 (개수만 · 방 이름 없음)
   meta.json            수집 시각 · 기간
+
+윈도우 PC 에서 바로 돕니다. gh 출력은 UTF-8 로 읽고, 창을 띄우지 않고 실행합니다.
 
 Jin 은 AI 팀 운영만 봅니다. 일정 · 날씨 · 장부 · 게시기록은 만물 현장 앱과 카톡봇이
 맡으므로 여기서 모으지 않습니다.
@@ -24,10 +27,14 @@ Jin 은 AI 팀 운영만 봅니다. 일정 · 날씨 · 장부 · 게시기록�
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kakaobot_status                                      # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 
@@ -37,8 +44,15 @@ REPOS = [JIN_REPO, "01023978629/manmool", "01023978629/hyeonjang"]
 
 def run(cmd, timeout=120):
     """명령 실행 → (ok, stdout). 실패해도 예외를 올리지 않고 기록만 합니다."""
+    if not shutil.which(cmd[0]):
+        return False, "%s 명령이 없습니다 (설치 후 gh auth login)" % cmd[0]
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        # 윈도우 기본 인코딩(cp949)으로 읽으면 한글 PR 제목에서 깨지므로 UTF-8 로 읽습니다.
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           encoding="utf-8", errors="replace", **kw)
     except Exception as e:                                  # noqa: BLE001
         return False, str(e)
     out = (p.stdout or "").strip()
@@ -62,7 +76,7 @@ def collect_github(out):
     for repo in REPOS:
         ok, raw = run(["gh", "pr", "list", "-R", repo, "--state", "all", "--limit", "40",
                        "--json", "number,title,state,isDraft,mergedAt,createdAt,url,"
-                                 "additions,deletions,changedFiles,headRefName,baseRefName"])
+                                 "additions,deletions,changedFiles,headRefName,baseRefName,statusCheckRollup"])
         if not ok:
             print("  ! pr", repo, raw)
             continue
@@ -77,14 +91,24 @@ def collect_github(out):
             doc["jinCommits"] = json.loads(raw)
         except Exception as e:                              # noqa: BLE001
             print("  ! jin commits parse", e)
+    if not doc["repos"]:
+        # 하나도 못 읽었으면(인터넷 끊김 · gh 로그인 풀림) 지난 원천을 그대로 둡니다.
+        print("  ! github 전부 실패 · 지난 github.json 을 그대로 둡니다")
+        return
     save(os.path.join(out, "github.json"), doc)
+
+
+def collect_kakaobot(out):
+    s = kakaobot_status.summarize()
+    s["detail"] = kakaobot_status.detail_text(s)
+    save(os.path.join(out, "kakaobot.json"), s)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="sources")
     ap.add_argument("--days", type=int, default=14)
-    ap.add_argument("--skip", action="append", default=[], help="건너뛸 수집기: github")
+    ap.add_argument("--skip", action="append", default=[], help="건너뛸 수집기: github · kakaobot")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -93,12 +117,15 @@ def main():
     if "github" not in args.skip:
         print("· 깃허브")
         collect_github(args.out)
+    if "kakaobot" not in args.skip:
+        print("· 카톡봇")
+        collect_kakaobot(args.out)
 
     meta = {
         "collectedAt": datetime.now(KST).isoformat(timespec="seconds"),
         "elapsedSec": round(time.time() - t0, 1),
         "days": args.days,
-        "host": os.uname().nodename if hasattr(os, "uname") else "windows",
+        "platform": "windows" if os.name == "nt" else sys.platform,
     }
     save(os.path.join(args.out, "meta.json"), meta)
     print("완료:", args.out)

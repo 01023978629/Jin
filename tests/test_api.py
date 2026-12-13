@@ -130,6 +130,39 @@ class ServerProcess:
             self.proc.stderr.close()
 
 
+class LocalLiveFileTest(unittest.TestCase):
+    """이 PC 에서 동기화한 data/live-state.local.json 이 있으면 화면은 그 파일을 받습니다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.base = make_copy(Path(cls._tmp.name))
+        doc = json.loads((cls.base / "data" / "live-state.json").read_text(encoding="utf-8"))
+        doc["live"]["generatedLabel"] = "로컬 동기화 표시"
+        (cls.base / "data" / "live-state.local.json").write_text(json.dumps(doc, ensure_ascii=False),
+                                                                encoding="utf-8")
+        cls.srv = ServerProcess(cls.base, worker=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+        cls._tmp.cleanup()
+
+    def test_served_instead_of_repo_file(self):
+        status, raw = self.srv.get("/data/live-state.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw.decode("utf-8"))["live"]["generatedLabel"], "로컬 동기화 표시")
+
+    def test_repo_file_untouched(self):
+        doc = json.loads((self.base / "data" / "live-state.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(doc["live"]["generatedLabel"], "로컬 동기화 표시")
+
+    def test_health_reads_local(self):
+        status, doc = self.srv.json("/api/health")
+        self.assertEqual(status, 200)
+        self.assertIn("로컬 동기화 표시", json.dumps(doc, ensure_ascii=False))
+
+
 class ApiWithoutWorkerTest(unittest.TestCase):
     """--no-worker 로 HTTP 만 띄워 API 모양 · 저장 · 정적 가드를 확인합니다."""
 

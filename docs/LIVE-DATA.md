@@ -4,9 +4,19 @@ Jin 화면은 `data/live-state.json` 한 파일만 읽고, 그 파일은 `script
 Jin 은 AI 팀 운영만 봅니다. 일정 · 날씨 · 장부 · 게시기록 · 홍보는 만물 현장 앱과 카톡봇이 맡으므로 모으지 않습니다(2026-12-13).
 
 ```
-깃허브 ──collect_live_sources.py──▶ sources/ ──build_live_state.py──▶ data/live-state.json ──▶ app.js
-(PR · 검사 · 커밋)                  (원천, 커밋 금지)      (가리기·검사·요약)        (커밋됨, 공개)
+깃허브 · 카톡봇 상태 ──collect_live_sources.py──▶ sources/ ──build_live_state.py──▶ LIVE 상태 ──▶ app.js
+(PR · 검사 · 커밋 · 켜짐/꺼짐)                  (원천, 커밋 금지)  (가리기·검사·요약)
 ```
+
+LIVE 상태 파일은 두 개입니다.
+
+| 파일 | 누가 만드나 | Git |
+|---|---|---|
+| `data/live-state.json` | 저장소에 커밋하는 공개본 (깃허브만, 카톡봇 상태 없음) | 커밋 |
+| `data/live-state.local.json` | PC 의 `server.py` 동기화 (깃허브 + 카톡봇 상태) | 제외 |
+
+`server.py` 는 `data/live-state.local.json` 이 있으면 `/data/live-state.json` 주소로 그 파일을 내보냅니다. 화면 코드는 그대로입니다.
+GitHub Pages 처럼 서버가 없는 곳은 커밋된 공개본을 읽습니다.
 
 ## 1. 화면이 데이터를 고르는 순서 (`data/boot.js`)
 
@@ -39,11 +49,16 @@ python scripts/build_live_state.py --sources sources          # 2) data/live-sta
 python scripts/build_live_state.py --check                    # 3) 개인정보 검사만
 ```
 
-화면의 **`↻ 지금 동기화`** 버튼은 `server.py` 가 위 1·2번을 그대로 실행합니다(`POST /api/sync`).
+화면의 **`↻ 지금 동기화`** 버튼은 `server.py` 가 위 1·2번을 실행해 `data/live-state.local.json` 에 씁니다(`POST /api/sync`).
+커밋된 `data/live-state.json` 은 건드리지 않으므로 PC 에서 `git pull` 이 막히지 않습니다.
 수집이 길어도 화면은 멈추지 않고 `/api/health` 의 `syncing` 을 지켜보다가 결과를 받습니다.
 원천이 하나도 없거나 빌드가 실패하면 **기존 파일을 지우지 않고** 그대로 두고 이유만 로그에 남깁니다.
 
-* `collect_live_sources.py` 는 `gh pr list` · `gh api` 만 부릅니다. Jin · manmool · hyeonjang 저장소의 PR(검사 상태 포함)과 Jin 커밋을 `sources/github.json` 에, 수집 시각을 `sources/meta.json` 에 둡니다.
+* `collect_live_sources.py` 는 `gh pr list` · `gh api` 만 부릅니다. Jin · manmool · hyeonjang 저장소의 PR(검사 상태 `statusCheckRollup` 포함)과 Jin 커밋을 `sources/github.json` 에, 수집 시각을 `sources/meta.json` 에 둡니다.
+  윈도우에서는 `gh` 출력을 UTF-8 로 읽고 창을 띄우지 않습니다. 깃허브를 하나도 못 읽으면 지난 `github.json` 을 그대로 둡니다.
+* 카톡봇 상태는 `scripts/kakaobot_status.py` 가 `문서\mm-kakaobot\data\status.json` · `pause.json` 을 읽어 `sources/kakaobot.json` 에 둡니다.
+  켜짐 · 멈춤 중 · 꺼짐, 방 개수와 읽기 오류 난 방 개수, 사진 작업 대기 · 실패 건수만 씁니다. **방 이름 · 보낸 사람 · 오류 글은 쓰지 않습니다.**
+  폴더가 다른 곳에 있으면 환경변수 `JIN_KAKAOBOT_DIR` 을 씁니다. 저장소 공개본을 손으로 만들 때는 `--skip kakaobot` 을 줍니다.
 * 한 저장소를 읽지 못해도 나머지는 계속 모읍니다. 그 결과 PR 카드가 크게 줄면 서버가 기존 파일을 지킵니다(`source_gap`).
 * `git push` 는 `data/live-state.json` 만 하면 됩니다. `sources/` 는 `.gitignore` 에 있습니다.
 
@@ -59,6 +74,7 @@ python scripts/build_live_state.py --check                    # 3) 개인정보 
 |---|---|
 | PR 카드 · 검사 상태 · 변경 줄 수 | 깃허브 PR(열린 PR 은 진행 중, 7일 안에 병합된 PR 은 완료) |
 | 루프 태스크 · 팀별 '오늘 처리 N건' · 7일 이력 | 그날 병합된 PR 과 Jin 커밋 수 |
+| 카톡봇 켜짐 · 방 오류 개수 | 이 PC 카톡봇의 `status.json` (설정 → 연결 → PC, PC 진단) · 공개본에는 없음 |
 | 계정 사용량 | 이 PC 의 코덱스 세션 기록과 T3 Code 캐시 (아래 '계정 사용량', 로컬 서버에서만) |
 | 시간표 · 70% 교대 기준 · 자율 권한 | Jin 설정값(사람이 정한 규칙) |
 | 승인함 | 대표님이 화면에서 올리고 결정한 건 (LIVE 파일은 비어 있게 만듭니다) |
@@ -114,7 +130,8 @@ start_jin.bat                            # Windows
 
 | 파일 | 누가 쓰나 | Git |
 | --- | --- | --- |
-| `data/live-state.json` | `build_live_state.py` (동기화 버튼 · 스케줄) | 커밋 |
+| `data/live-state.json` | `build_live_state.py` 를 손으로 돌린 공개본 | 커밋 |
+| `data/live-state.local.json` | `server.py` 동기화 (버튼 · 24시 스케줄) — 있으면 이 파일을 내보냄 | 제외 |
 | `data/runtime-state.json` | `server.py` — 지시 큐 · 승인 결정 · 설정 | 제외 |
 | `data/command-queue.json` | `server.py` — 대표님 작업 지시 원장 | 제외 |
 | `data/server-logs.json` | `server.py` — 실행 로그 (화면 드로어) | 제외 |

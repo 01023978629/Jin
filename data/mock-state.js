@@ -375,7 +375,8 @@ window.MOCK_STATE = {
     limit: { threshold: 70, autoSwitch: true, reset: '매일 00:00' },
     connections: [
       { id: 'github', name: '깃허브', detail: '@01023978629 · 저장소 3개', state: 'on', group: '자료' },
-      { id: 'pc', name: '이 PC', detail: 'server.py · 24시 루프 · PC 진단', state: 'on', group: '실행' }
+      { id: 'pc', name: '이 PC', detail: 'server.py · 24시 루프 · PC 진단', state: 'on', group: 'PC' },
+      { id: 'kakaobot', name: '카톡봇', detail: '켜짐 · 읽기 오류 1곳 · 방 5곳 중 정상 4곳 · 마지막 기록 14:20', state: 'check', group: 'PC' }
     ],
     /* 자율 권한 매트릭스 — auto(자동 실행) / ask(대표 승인) */
     autonomy: [

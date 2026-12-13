@@ -22,6 +22,7 @@ Jin 은 AI 팀 운영만 봅니다. 현장 · 홍보 · 정산 · 일정 · 날�
 
 sources/ 구성 (없는 파일은 건너뜁니다)
   github.json   {collectedAt, repos:{"owner/repo":{prs:[...]}}, jinCommits:[...]}
+  kakaobot.json 카톡봇 켜짐/꺼짐 · 방 개수 (있을 때만, 이름 없음)
   meta.json     수집 시각 · 기간
 """
 
@@ -31,6 +32,9 @@ import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kakaobot_status                                      # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 ALLOWED_PHONE = "010-2397-8629"
@@ -240,6 +244,8 @@ def build(sources, anchor, now):
     deny = load_deny(sources)
     github = load(os.path.join(sources, "github.json"), {}) or {}
     meta = load(os.path.join(sources, "meta.json"), {}) or {}
+    bot = load(os.path.join(sources, "kakaobot.json"), None)
+    bot = bot if isinstance(bot, dict) and bot.get("found") else None
 
     prs = all_prs(github)
     merges = merges_by_day(prs)
@@ -431,6 +437,12 @@ def build(sources, anchor, now):
         "weekStrip": True,
         "notify": {"start": True, "approve": True},
     }
+    if bot:
+        # 개수 · 켜짐/꺼짐만 씁니다. 방 이름 · 오류 글은 원천에도 없고 여기서도 만들지 않습니다.
+        settings["connections"].append({
+            "id": "kakaobot", "name": "카톡봇", "group": "PC",
+            "detail": short_text(mask(kakaobot_status.detail_text(bot), deny), 80),
+            "state": {"on": "on", "check": "check"}.get(bot.get("state"), "off")})
 
     live_meta = {
         "mode": "live",
@@ -447,6 +459,11 @@ def build(sources, anchor, now):
         ],
         "collector": {"collectedAt": meta.get("collectedAt", ""), "days": meta.get("days", 14)},
     }
+    if bot:
+        live_meta["sources"].append({
+            "id": "kakaobot", "label": "카톡봇",
+            "detail": short_text(mask(kakaobot_status.detail_text(bot), deny), 80),
+            "at": (bot.get("updatedAt") or "")[11:16]})
 
     return {
         "schema": 2,
