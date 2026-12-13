@@ -108,6 +108,39 @@ class SummarizeTest(unittest.TestCase):
         (self.base / "data" / "status.json").write_text("{not json", encoding="utf-8")
         self.assertEqual(kakaobot_status.summarize(self.base)["state"], "check")
 
+    def test_run_dir_status_is_read(self):
+        """v1.9.15 — status.json 은 %LOCALAPPDATA%\\mm-kakaobot\\run 에 있고 data 에는 없을 수 있습니다."""
+        make_bot(self.base, None)
+        run = Path(self._tmp.name) / "run"
+        run.mkdir()
+        (run / "status.json").write_text(json.dumps({
+            "running": True, "paused": False,
+            "rooms": [{"name": ROOM_A, "okAt": "2026-12-13T20:40", "err": ""},
+                      {"name": ROOM_B, "okAt": "2026-12-13T20:41", "err": ""}],
+            "photoJobs": {"pending": 2, "failed": 0}}, ensure_ascii=False), encoding="utf-8")
+        s = kakaobot_status.summarize(self.base, run_dir=run)
+        self.assertEqual(s["state"], "on")
+        self.assertEqual(s["rooms"], 2)
+        self.assertEqual(s["photoJobs"], {"total": 2, "done": 0, "failed": 0, "waiting": 2})
+        self.assertEqual(leaks(s), [])
+        self.assertEqual(leaks(kakaobot_status.detail_text(s)), [])
+
+    def test_newer_status_wins(self):
+        make_bot(self.base, {"running": False, "rooms": []}, age_sec=600)
+        run = Path(self._tmp.name) / "run"
+        run.mkdir()
+        (run / "status.json").write_text(json.dumps({"running": True, "rooms": []}), encoding="utf-8")
+        self.assertEqual(kakaobot_status.summarize(self.base, run_dir=run)["state"], "on")
+
+    def test_pause_until_passed_is_not_paused(self):
+        make_bot(self.base, {"running": True, "rooms": []})
+        (self.base / "data" / "pause.json").write_text(json.dumps({"until": "2026-01-01T00:00:00"}), encoding="utf-8")
+        s = kakaobot_status.summarize(self.base)
+        self.assertFalse(s["paused"])
+        self.assertEqual(s["state"], "on")
+        (self.base / "data" / "pause.json").write_text(json.dumps({"until": "2999-01-01T00:00:00"}), encoding="utf-8")
+        self.assertTrue(kakaobot_status.summarize(self.base)["paused"])
+
     def test_env_dir_is_found(self):
         make_bot(self.base, {"running": True, "rooms": []})
         old = os.environ.get("JIN_KAKAOBOT_DIR")

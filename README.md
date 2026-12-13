@@ -43,11 +43,11 @@ Jin 은 대표님 윈도우 PC 에서 `server.py` 하나로 돕니다(24시 워�
   작업 스케줄러로 돌 때 `gh` · `git` · CLI 창이 깜빡이지 않게 합니다.
 - **PR 검사 상태** — 수집기가 PR 마다 자동 검사 결과(`statusCheckRollup`)를 같이 가져와 PR 카드에 통과 · 실패 · 대기로 보여 줍니다.
 - **깃허브를 하나도 못 읽으면**(인터넷 끊김 · `gh` 로그인 풀림) 지난 `sources/github.json` 을 그대로 둡니다.
-- **카톡봇이 켜져 있는지** — `scripts/kakaobot_status.py` 가 카톡봇의 `data\status.json`(5초마다 씀)과 `pause.json` 을 **읽기만** 해서
+- **카톡봇이 켜져 있는지** — `scripts/kakaobot_status.py` 가 카톡봇의 `status.json`(5초마다 씀 · v1.9.15 부터 `%LOCALAPPDATA%\mm-kakaobot\run`, 예전 판은 `data`)과 `data\pause.json`(`until` 이 안 지났을 때만 멈춤) 을 **읽기만** 해서
   켜짐 · 멈춤 중 · 꺼짐, 읽기 오류 난 방 개수, 사진 작업 대기 · 실패 건수만 만듭니다. **방 이름 · 보낸 사람 · 오류 글은 내보내지 않습니다.**
   - `설정 → 연결 → PC` 의 `카톡봇` 줄(동기화할 때 갱신)과 `PC 환경 진단`(누를 때 바로 읽음)에 나옵니다.
   - 상태 파일이 2분 넘게 안 바뀌면 꺼진 것으로 봅니다.
-  - 폴더는 `문서\mm-kakaobot` 을 찾고, 다른 곳에 있으면 환경변수 `JIN_KAKAOBOT_DIR` 에 그 폴더를 적습니다.
+  - 폴더는 `문서\mm-kakaobot` 을 찾고, 다른 곳에 있으면 환경변수 `JIN_KAKAOBOT_DIR` 에 그 폴더를 적습니다. 실행 폴더가 다르면 `JIN_KAKAOBOT_RUN_DIR`.
 - PC 진단은 11항목입니다(카톡봇 추가). `gh` 는 설치만이 아니라 GitHub 로그인까지 확인합니다.
 - **실제 AI 실행은 기본 꺼짐** — `설정 → T3 라운드 루프` 의 `실제 AI 실행 허용` 을 켜야 코딩 지시의 만들기 단계가
   `claude` · `codex` CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검(git · 문법 · 테스트)만 해서 구독 사용량을 쓰지 않습니다.
