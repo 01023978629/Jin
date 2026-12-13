@@ -3372,6 +3372,9 @@
         break;
       }
       case 'doctor-run': bkDoctorOpen(); break;
+      case 'account-usage-open': openAccountUsage(); break;
+      case 'account-usage-refresh': bkLoadAccountUsage(); break;
+
       case 'mode-set': setMode(t.getAttribute('data-mode')); break;
       case 'live-refresh': refreshLive(); break;
       case 'palette-open': paletteOpen(); break;
@@ -3832,6 +3835,9 @@
     runsAt: 0,
     sched: null,            /* GET /api/scheduler 결과 (설정 · 지금 단계 · 팀 사용률) */
     loopRules: null,        /* v5.6 GET/POST /api/runtime 의 loop_rules */
+    accountUsage: null,     /* GET /api/account-usage · 요약과 상세에 같은 기록 사용 */
+    accountUsageRequest: null,
+    accountUsageAt: 0,
     doctor: null,           /* GET /api/doctor 결과 */
     doctorAt: 0,
     pollTimer: 0,
@@ -3913,6 +3919,7 @@
       bkLoadRuntime();
       bkLoadQueue();
       bkLoadRuns();
+      bkLoadAccountUsage();
       bkPollStart();
       bkLoadDoctor();
       render();
@@ -4272,6 +4279,7 @@
     BK.pollTimer = window.setInterval(function () {
       if (BK.state !== 'server' || document.hidden) return;
       bkLoadQueue();
+      if (Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
     }, 2500);
   }
 
@@ -4279,11 +4287,47 @@
   function bkSchedDoc() { return (BK.sched && BK.sched.scheduler) || null; }
   function bkSchedStage() { return (BK.sched && BK.sched.stage) || {}; }
 
-  function bkTeamChips(teams, thr) {
-    return (teams || []).map(function (t) {
-      return '<span class="sb-team' + ((t.pct || 0) >= thr ? ' hot' : '') + '" title="' + esc(t.who + ' ' + (t.pct || 0) + '% · 오늘 작업 ' + (t.calls || 0) + '건') + '">' +
-        '<em>' + esc(t.who) + '</em><b>' + (t.pct || 0) + '%</b></span>';
+  function accountUsageLabel(account) {
+    if (account.usedPct != null) return (account.provider === 'claudeAgent' ? '사용 ' : '') + account.usedPct + '%';
+    if (account.windows.length) return '새 기록 대기';
+    return account.provider === 'claudeAgent' ? '구독 한도 확인 불가' : '최근 기록 없음';
+  }
+
+  function accountUsageAtLimit(account) {
+    return account.usedPct === 100;
+  }
+
+  function bkAccountUsageSummary() {
+    var doc = BK.accountUsage;
+    if (!doc) {
+      return '<div class="sb-usage-top"><span>AI 계정 사용률</span></div>' +
+        '<div class="sb-teams"><span class="sb-team">' +
+        (BK.accountUsageRequest || !BK.accountUsageAt ? '계정 기록 확인 중' : '계정 기록 확인 불가') +
+        '</span><span class="sb-team"><em>클로드</em><b>구독 한도 확인 불가</b></span></div>';
+    }
+    var top = doc.accounts.reduce(function (highest, account) {
+      return account.usedPct != null && (!highest || account.usedPct > highest.usedPct) ? account : highest;
+    }, null);
+    var summary = top ? '최고 ' + top.label + ' ' + accountUsageLabel(top) : '최근 한도 기록 없음';
+    var chips = doc.accounts.map(function (account) {
+      var isClaude = account.provider === 'claudeAgent';
+      var resets = account.windows.map(function (window) {
+        var usage = isClaude && !window.expired
+          ? ' <b>사용 ' + esc(window.usedPct + '%') + '</b> · 잔여 ' + esc(accountUsageRemaining(window)) : '';
+        return '<div class="sb-reset"><span>' + esc(accountUsageWindowLabel(window).replace(/ 한도$/, '')) +
+          usage + '</span><span>' + (window.resetsAt ? esc(accountUsageTime(window.resetsAt)) : '시각 미제공') +
+          (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
+      }).join('');
+      var label = account.label + (isClaude ? ' · Duet 공유' : '');
+      return '<div class="sb-team' + (accountUsageAtLimit(account) ? ' hot' : '') + '">' +
+        '<div class="sb-account"><em>' + esc(label) + '</em><b>' + esc(accountUsageLabel(account)) + '</b></div>' +
+        (resets || '<div class="sb-reset">초기화 기록 없음</div>') + '</div>';
     }).join('');
+    return '<div class="sb-usage-top"><span>AI 계정 사용률 · 초기화 시각</span><b>' + esc(summary) + '</b></div>' +
+      (top ? '<div class="meter sb-meter"><i class="' + (accountUsageAtLimit(top) ? 'hot' : '') +
+        '" style="width:' + Math.max(0, Math.min(100, top.usedPct)) + '%"></i>' +
+        '</div>' : '') +
+      '<div class="sb-teams">' + chips + '</div>';
   }
 
   function bkDoctorBadge() {
@@ -4312,9 +4356,6 @@
 
     var s = bkSchedDoc() || {};
     var stage = bkSchedStage();
-    var teams = (BK.sched && BK.sched.teams) || [];
-    var thr = (BK.sched && BK.sched.threshold) || 70;
-    var top = teams.slice().sort(function (a, b) { return (b.pct || 0) - (a.pct || 0); })[0] || { who: '—', pct: 0 };
     var nextTxt = s.nextAt ? String(s.nextAt).slice(11, 16) : '—';
     var stageTxt = stage && stage.n ? (stage.n + '단계 ' + (stage.title || '')) : '단계 확인 중';
     var iv = s.sync_interval_min || 30;
@@ -4329,20 +4370,16 @@
             ' · ' + esc(stageTxt) + (stage && stage.nextAt ? ' (다음 ' + esc(stage.nextAt) + ')' : '') +
           '</small></div>' +
       '</div>' +
-      '<div class="sb-usage">' +
-        '<div class="sb-usage-top"><span>AI 팀 사용률</span><b>최고 ' + esc(top.who) + ' ' + (top.pct || 0) + '%</b></div>' +
-        '<div class="meter sb-meter"><i class="' + ((top.pct || 0) >= thr ? 'hot' : '') + '" style="width:' + Math.max(2, top.pct || 0) + '%"></i>' +
-          '<em class="sb-mark" style="left:' + thr + '%" title="교대 기준 ' + thr + '%"></em></div>' +
-        '<div class="sb-teams">' + bkTeamChips(teams, thr) + '</div>' +
-      '</div>' +
       '<div class="sb-acts">' +
         '<label class="sb-int"><span class="sr-only">동기화 주기</span>' +
           '<select class="sb-select" data-act="sched-interval" aria-label="동기화 주기">' +
             [15, 30, 60, 120].map(function (m) { return '<option value="' + m + '"' + (iv === m ? ' selected' : '') + '>' + m + '분</option>'; }).join('') +
           '</select></label>' +
         '<button class="btn btn-sm btn-ghost" data-act="sched-run">' + icon('play') + '지금 1회</button>' +
+        '<button class="btn btn-sm btn-ghost" data-act="account-usage-open">' + icon('bolt') + '계정 사용량</button>' +
         '<button class="btn btn-sm btn-ghost" data-act="doctor-run">' + icon('shield') + 'PC 진단<em class="sb-doc">' + bkDoctorBadge() + '</em></button>' +
-      '</div>';
+      '</div>' +
+      '<div class="sb-usage">' + bkAccountUsageSummary() + '</div>';
     bkRenderSchedCard();
   }
 
@@ -4350,20 +4387,11 @@
     var host = el('sched-card-body');
     if (!host) return;
     if (BK.state !== 'server') {
-      host.innerHTML = '<p class="sq-static">' + icon('cloud') + '<span>server.py 를 켜면 이 카드에서 켜고 끄고, 주기와 다음 실행 · 팀 사용률을 함께 봅니다.</span></p>';
+      host.innerHTML = '<p class="sq-static">' + icon('cloud') + '<span>server.py 를 켜면 이 카드에서 켜고 끄고, 주기와 다음 실행 · 계정 사용률을 함께 봅니다.</span></p>';
       return;
     }
     var s = bkSchedDoc() || {};
     var stage = bkSchedStage() || {};
-    var teams = (BK.sched && BK.sched.teams) || [];
-    var thr = (BK.sched && BK.sched.threshold) || 70;
-    var rows = teams.map(function (t) {
-      var over = (t.pct || 0) >= thr;
-      return '<div class="sc-team' + (over ? ' hot' : '') + '">' +
-        '<span class="sc-who">' + esc(t.who) + '</span>' +
-        '<span class="meter sc-meter"><i class="' + (over ? 'hot' : '') + '" style="width:' + Math.max(2, t.pct || 0) + '%"></i></span>' +
-        '<b>' + (t.pct || 0) + '%</b><em>' + (t.calls || 0) + '건</em></div>';
-    }).join('');
     host.innerHTML =
       '<div class="rule-row">' +
         '<span class="rule-ico">' + icon('loop') + '</span>' +
@@ -4380,8 +4408,7 @@
         '<div class="sc-field"><span>다음 실행</span><b>' + esc(String(s.nextAt || '').slice(11, 16) || '—') + '</b></div>' +
         '<div class="sc-field"><span>사이클</span><b>' + (s.cycles || 0) + '회' + (s.lastCycleAt ? ' · 최근 ' + esc(String(s.lastCycleAt).slice(11, 16)) : '') + '</b></div>' +
       '</div>' +
-      '<p class="set-group-title" style="margin-top:12px">AI 팀 사용률 · 교대 기준 ' + thr + '%</p>' +
-      '<div class="sc-teams">' + (rows || '<p class="phrase-empty">팀 정보를 불러오지 못했습니다.</p>') + '</div>' +
+      '<div class="sc-teams">' + bkAccountUsageSummary() + '</div>' +
       '<div class="rule-row">' +
         '<span class="rule-ico">' + icon('clock') + '</span>' +
         '<span class="set-body"><strong>사이클마다 단계 점검</strong><small>지금 몇 단계인지 · 다음 단계 시각을 실행 로그에 남깁니다</small></span>' +
@@ -4391,6 +4418,105 @@
         '<button class="btn btn-sm" data-act="sched-run">' + icon('play') + '지금 1회 사이클</button>' +
         '<span class="sc-hint">' + icon('shield') + '읽기 · 생성만 합니다. 게시 · 전송 · 결제는 승인 뒤에만.</span>' +
       '</div>';
+  }
+
+  function accountUsageTime(value) {
+    return value ? String(value).slice(5, 16).replace('T', ' ') : '—';
+  }
+
+  function accountUsageWindowLabel(window) {
+    if (window.label) return window.label;
+    var minutes = window.minutes;
+    var label = window.kind === 'secondary' ? '추가 한도' : '기본 한도';
+    if (minutes > 0) {
+      if (minutes % 1440 === 0) label = (minutes / 1440) + '일 한도';
+      else if (minutes % 60 === 0) label = (minutes / 60) + '시간 한도';
+      else label = minutes + '분 한도';
+    }
+    return label;
+  }
+
+  function accountUsageRemaining(window) {
+    return (Math.round((100 - window.usedPct) * 100) / 100) + '%';
+  }
+
+  function accountUsageWindow(window, sharedWithDuet) {
+    var pct = window.usedPct + '%';
+    var remaining = '';
+    if (window.expired) {
+      pct = window.resetsAt ? '초기화 후 새 기록 없음' : '새 기록 대기';
+    } else if (sharedWithDuet) {
+      pct = '사용 ' + pct;
+      remaining = '잔여 ' + accountUsageRemaining(window) + ' · ';
+    }
+    return '<li><span>' + esc(accountUsageWindowLabel(window)) + '</span><b>' + esc(pct) + '</b><small>' +
+      esc(remaining) + (window.resetsAt ? '초기화 ' + esc(accountUsageTime(window.resetsAt)) : '초기화 시각 미제공') +
+      ' · 기록 ' + esc(accountUsageTime(window.observedAt)) + '</small></li>';
+  }
+
+  function openAccountUsage() {
+    var footer = '<button class="btn" data-act="account-usage-refresh">새로 확인</button>' +
+      '<button class="btn btn-primary" data-act="sheet-close">닫기</button>';
+    openSheet('AI 계정 사용량', '<div id="account-usage-results" aria-live="polite"></div>', footer, { wide: true });
+    bkRenderAccountUsage();
+    if (!BK.accountUsage || Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
+  }
+
+  function bkLoadAccountUsage() {
+    if (BK.state !== 'server' || BK.accountUsageRequest) return;
+    BK.accountUsageRequest = bkJson('/api/account-usage', { timeout: 15000 }).then(function (doc) {
+      BK.accountUsage = doc.ok && Array.isArray(doc.accounts) ? doc : null;
+    }).catch(function () {
+      BK.accountUsage = null;
+    }).finally(function () {
+      BK.accountUsageRequest = null;
+      BK.accountUsageAt = Date.now();
+      bkRenderSched();
+      bkRenderAccountUsage();
+    });
+    bkRenderAccountUsage();
+  }
+
+  function bkRenderAccountUsage() {
+    var host = el('account-usage-results');
+    if (!host) return;
+    var doc = BK.accountUsage;
+    if (!doc) {
+      host.innerHTML = '<p class="run-loading">' + (BK.accountUsageRequest || !BK.accountUsageAt
+        ? '계정 기록을 읽는 중입니다…'
+        : '계정 사용량을 읽지 못했습니다. 새로 확인을 눌러 주세요.') + '</p>';
+      return;
+    }
+    var cards = doc.accounts.map(function (account) {
+      var isClaude = account.provider === 'claudeAgent';
+      var value = account.usedPct;
+      var aboveLimit = accountUsageAtLimit(account);
+      var usage = account.lastUsage;
+      var detail = '';
+      if (isClaude) {
+        detail = '<p class="meter-note">확인 가능한 로컬 토큰 기록이 없습니다.</p>';
+        if (usage) {
+          var tokenLabels = { input_tokens: '입력', output_tokens: '출력',
+            cache_read_input_tokens: '캐시 읽기', cache_creation_input_tokens: '캐시 생성' };
+          detail = '<p class="meter-note">최근 응답 토큰 · ' + esc(accountUsageTime(usage.observedAt)) + '</p><ul>' +
+            Object.keys(tokenLabels).map(function (key) {
+              return '<li><span>' + tokenLabels[key] + '</span><b>' +
+                esc(Number(usage[key]).toLocaleString('ko-KR')) + '</b></li>';
+            }).join('') + '</ul>';
+        }
+      }
+      var label = account.label + (isClaude ? ' · Duet 공유' : '');
+      return '<article class="account-usage-card"><header><strong>' + esc(label) + '</strong>' +
+        '<b class="' + (aboveLimit ? 'hot' : '') + '">' + esc(accountUsageLabel(account)) + '</b></header>' +
+        (value == null ? '' : '<div class="meter"><i class="' + (aboveLimit ? 'hot' : '') + '" style="width:' +
+          Math.max(0, Math.min(100, value)) + '%"></i></div>') +
+        '<ul>' + (account.windows.length ? account.windows.map(function (window) {
+          return accountUsageWindow(window, isClaude);
+        }).join('') :
+          '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
+    }).join('');
+    host.innerHTML = '<p class="meter-note">최근 계정 기록 · 한국시간 ' + esc(accountUsageTime(doc.checkedAt)) +
+      ' 확인</p><div class="account-usage-grid">' + cards + '</div>';
   }
 
   function bkSchedPost(patch, okMsg) {
