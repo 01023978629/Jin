@@ -1475,7 +1475,8 @@
             '<div class="t3-foot"><span class="sc-hint">' + icon('shield') + '바꾸면 바로 <b>/api/runtime</b> 에 저장되고 실행부터 적용됩니다</span>' +
               '<button class="btn btn-sm btn-ghost" data-act="t3-open-order">' + icon('bolt') + 'T3 루프로 지시하기</button></div>' +
             '<div class="rule-row"><span class="rule-ico">' + icon('shield') + '</span>' +
-              '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 팀에 배정된 AI 계정(클로드 · 코덱스1·2·3)의 CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다.</small></span>' +
+              '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 팀에 배정된 AI 계정(클로드 · 코덱스1·2·3)의 CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다. ' +
+                'AI 는 돌고 있는 폴더가 아니라 따로 꺼낸 작업 폴더(jin-ai/… 브랜치)에서 고치고, 바뀐 게 있으면 그 폴더를 남겨 둡니다.</small></span>' +
               '<button class="switch" role="switch" aria-label="실제 AI 실행 허용" aria-checked="' + (!!(BK.health && BK.health.ai && BK.health.ai.allowLiveCli)) + '"' +
                 (BK.state !== 'server' ? ' disabled' : '') + ' data-act="live-ai-toggle"></button></div>' +
             agentSettingsRows() +
@@ -3891,6 +3892,20 @@
     '</div>';
   }
 
+  function runWorktreeRow(worktree) {
+    if (!worktree) return '';
+    if (worktree.used) {
+      return '<div style="grid-column:1 / -1"><span>작업 폴더</span><b>' + esc(worktree.branch) +
+        (worktree.kept ? ' · 변경 ' + esc(worktree.changed) + '개 · 남겨 둠' : ' · 변경 없음 · 지움') +
+        '</b>' + (worktree.kept ? '<span>' + esc(worktree.label) + '</span>' : '') + '</div>';
+    }
+    if (worktree.used === false && worktree.ok === false) {
+      return '<div style="grid-column:1 / -1"><span>작업 폴더</span><b style="color:var(--amber)">못 만듦 · ' +
+        esc(worktree.reason) + '</b></div>';
+    }
+    return '';
+  }
+
   function renderRunSheet(run, qid) {
     var checks = run.checks || [];
     var okN = checks.filter(function (c) { return c.ok; }).length;
@@ -3910,6 +3925,7 @@
         '<div><span>실행 유형</span><b>' + esc(KIND_LABEL[run.kind] || run.kind || '—') + '</b></div>' +
         '<div><span>큐 작업</span><b>' + esc(qid || run.queueId || '—') + '</b></div>' +
         '<div><span>실행 ID</span><b class="run-id">' + esc(run.id || '—') + '</b></div>' +
+        runWorktreeRow(run.worktree) +
       '</div>' +
       '<p class="run-label">' + icon('bolt') + '프롬프트</p>' +
       '<pre class="run-pre run-prompt">' + esc(run.prompt || '(없음)') + '</pre>' +
