@@ -1268,6 +1268,11 @@ def rooms_wake():
         RUNNER.wake()
 
 
+if TELEGRAM is not None:
+    # 휴대폰에서 새 작업방을 만들 때 [자동 실행으로 만들기] 를 보여 줄지 — 지금 쓸 수 있을 때만 보여 줍니다.
+    TELEGRAM.auto_state = rooms_auto_view
+
+
 # ── 동기화 ──────────────────────────────────────────────────────────────────
 def do_sync(days=14, quick=False):
     """원천 수집 → LIVE 상태 생성. 실패해도 기존 live-state.json 은 그대로 둡니다."""
@@ -1741,7 +1746,13 @@ class Handler(BaseHTTPRequestHandler):
             elif act == "pair":
                 doc = TELEGRAM.start_pairing()
             elif act == "chat":
-                doc = TELEGRAM.update_chat(body.get("key"), body.get("agents"), body.get("approvals"), body.get("name"))
+                doc = TELEGRAM.update_chat(body.get("key"), body.get("agents"), body.get("approvals"), body.get("name"),
+                                           body.get("create"), body.get("createAuto"))
+                if "create" in body or "createAuto" in body:
+                    add_log("telegram", "텔레그램 휴대폰 · 새 작업방 만들기 설정 바꿈",
+                            "만들기 %s · 자동 실행으로 만들기 %s" % tuple(
+                                "켜짐" if body.get(k) is True else "꺼짐" if body.get(k) is False else "그대로"
+                                for k in ("create", "createAuto")))
             elif act == "remove":
                 doc = TELEGRAM.remove_chat(body.get("key"))
                 add_log("telegram", "텔레그램 휴대폰 연결 끊음")
@@ -2233,7 +2244,11 @@ def main():
                 _tg_last["msg"] = msg
                 add_log("telegram", "텔레그램 중계 오류", msg, ok=False)
 
-        threading.Thread(target=rooms_telegram.run_forever, args=(TELEGRAM, STOP, _tg_log),
+        def _tg_info(title, detail):
+            add_log("rooms", title, detail)
+            rooms_wake()                                # 휴대폰에서 만든 작업방도 자동 실행이 바로 보게 합니다
+
+        threading.Thread(target=rooms_telegram.run_forever, args=(TELEGRAM, STOP, _tg_log, _tg_info),
                          name="jin-telegram", daemon=True).start()
 
     if ROOMS is not None and not args.no_worker:

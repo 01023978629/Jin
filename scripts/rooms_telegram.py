@@ -10,6 +10,8 @@
   요청은 담당 에이전트를 고른 휴대폰으로, 승인 대기는 승인 알림을 켠 휴대폰으로 갑니다.
 - 휴대폰에서: 요청 메시지에 '답장'으로 답을 보내고 [등록] → 작업방 답. 승인 메시지의 [승인] → 다음 단계.
   승인 메시지에 '답장'으로 글을 보내면 수정 요청. 명령 /목록 /요청 r1 /승인 r1 /수정 r1 내용 /도움.
+- 새 작업방도 휴대폰에서 만듭니다 — `/새방 제목`(둘째 줄부터 요청 글) → 미리보기의 [만들기].
+  PC 화면에서 그 휴대폰의 '새 작업방 만들기'를 켜 둔 때만 되고(기본 꺼짐), 자동 실행으로 만들기는 따로 켭니다.
 - 글은 텔레그램 서버를 거칩니다 — 요청에 고객 이름 · 동호수 · 전화번호를 넣지 않습니다.
 
 표준 라이브러리만 씁니다. 네트워크는 api.telegram.org 한 곳뿐입니다.
@@ -27,7 +29,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from rooms import AGENT_IDS, AGENT_NAME, KST, RoomError, now_iso
+from rooms import AGENT_IDS, AGENT_NAME, CLI_AGENTS, DEFAULT_STEPS, KST, MAX_SHORT, RoomError, now_iso
 
 API_BASE = "https://api.telegram.org"
 TOKEN_RE = re.compile(r"^\d{5,12}:[A-Za-z0-9_-]{30,50}$")
@@ -44,6 +46,86 @@ HOLD_FIRST = 30               # 처음 쉬는 초 — 실패할 때마다 두 �
 HOLD_MAX = 900
 HOLD_RETRY_MAX = 3600         # 텔레그램이 기다리라고 한 시간은 이만큼까지 따릅니다
 CMD_RE = re.compile(r"^/(\S+)(?:@\S+)?\s*(.*)$", re.S)
+
+# ── 휴대폰에서 새 작업방 만들기 ──
+NEW_CMDS = ("새방", "새작업방", "new", "newroom")
+NEW_KEEP_MIN = 30             # 미리보기가 살아 있는 분 — 지나면 [만들기]가 듣지 않습니다
+NEW_PER_HOUR = 12             # 한 휴대폰에서 한 시간에 만들 수 있는 작업방 수
+NEW_PREVIEW = 300             # 미리보기에 보여 주는 요청 글 길이
+NEW_BODY_MAX = 20_000         # 휴대폰에서 보내는 요청 글 상한(답장으로 이어 붙인 것까지)
+NEW_RE = re.compile(r"^new:([0-9a-f]{8}):(go|auto|no)$")
+OPT_RE = re.compile(r"^(단계|승인)\s*[:：]\s*(.*)$")
+STEP_SPLIT_RE = re.compile(r"\s*(?:->|→|>|,)\s*")
+APPROVAL_WORDS = {"단계마다": "each", "단계마다승인": "each", "매번": "each", "each": "each",
+                  "자동": "auto", "자동진행": "auto", "auto": "auto"}
+CREATE_OFF = ("이 휴대폰은 새 작업방 만들기가 꺼져 있어요. "
+              "Jin PC 화면 [텔레그램]에서 이 휴대폰의 '새 작업방 만들기'를 켜 주세요.")
+NEW_GONE = "지난 미리보기예요. /새방 제목 으로 다시 보내 주세요."
+
+
+def _key(text):
+    return re.sub(r"\s+", "", str(text or "")).lower()
+
+
+AGENT_ALIAS = {}
+for _a in AGENT_IDS:
+    AGENT_ALIAS[_key(_a)] = _a
+    AGENT_ALIAS[_key(AGENT_NAME[_a])] = _a
+AGENT_ALIAS.setdefault("코덱스", "codex")          # 숫자 없이 쓰면 코덱스1
+AGENT_ALIAS.setdefault("codex1", "codex")
+
+
+def parse_steps(text):
+    """'클로드 > 코덱스1' · '기획 클로드, 검토 코덱스2' → [{name, agent}]. 모르는 담당이면 RoomError."""
+    items = [x for x in STEP_SPLIT_RE.split((text or "").strip()) if x]
+    if not items:
+        raise RoomError("bad_steps", "'단계:' 뒤에 담당을 적어 주세요 (예: 단계: 클로드 > 코덱스1)")
+    out = []
+    for item in items:
+        words = item.replace("=", " ").split()
+        agent, name = None, ""
+        for n in (2, 1):                              # '코덱스 1' 처럼 띄어 쓴 이름도 받습니다
+            if len(words) >= n:
+                agent = AGENT_ALIAS.get(_key("".join(words[-n:])))
+                if agent:
+                    name = " ".join(words[:-n])
+                    break
+        if agent is None:
+            raise RoomError("bad_agent", "모르는 담당이에요: %s\n쓸 수 있는 담당: %s"
+                            % (item[:30], " · ".join(AGENT_NAME[a] for a in AGENT_IDS)))
+        out.append({"name": name, "agent": agent})
+    return out
+
+
+def parse_new_room(arg):
+    """`/새방` 뒤의 글을 나눕니다 — 첫 줄 제목, 바로 아랫줄들의 '단계:' · '승인:', 나머지는 요청 글."""
+    lines = (arg or "").replace("\r\n", "\n").split("\n")
+    title = " ".join(lines[0].split())
+    steps, approval = None, "each"
+    i = 1
+    while i < len(lines):
+        line = lines[i].strip()
+        m = OPT_RE.match(line)
+        if line and not m:
+            break
+        if m and m.group(1) == "단계":
+            steps = parse_steps(m.group(2))
+        elif m:
+            approval = APPROVAL_WORDS.get(_key(m.group(2)))
+            if approval is None:
+                raise RoomError("bad_approval", "'승인:' 뒤에는 '단계마다' 나 '자동' 을 적어 주세요")
+        i += 1
+    return {"title": title, "request": "\n".join(lines[i:]).strip(), "steps": steps, "approval": approval}
+
+
+def new_room_help():
+    return ("새 작업방 만드는 법\n/새방 제목\n요청 글 (둘째 줄부터, 여러 줄도 돼요)\n\n"
+            "제목 바로 아랫줄에 적으면 바꿀 수 있어요.\n"
+            "단계: 클로드 > 코덱스1  (안 적으면 %s)\n"
+            "승인: 자동  (안 적으면 단계마다 승인)\n\n"
+            "미리보기가 오면 [만들기]를 눌러야 만들어져요.\n"
+            "글은 텔레그램 서버를 거쳐요 — 고객 이름 · 동호수 · 전화번호는 넣지 마세요."
+            % " → ".join("%s %s" % (s["name"], AGENT_NAME[s["agent"]]) for s in DEFAULT_STEPS))
 
 
 class TelegramError(Exception):
@@ -135,6 +217,8 @@ class TelegramRelay:
         self.clock = time.monotonic
         self._hold = {}          # 보내기가 막힌 휴대폰 — {대화방 id: {until, fails, code}} (메모리에만 둡니다)
         self._notices = []       # 서버 로그에 한 번씩 남길 글
+        self._events = []        # 서버 로그에 남길 일 — (제목, 덧붙임). 휴대폰에서 작업방을 만들었을 때
+        self.auto_state = None   # 서버가 넣어 주는 함수 — {available, allowed} (자동 실행을 지금 쓸 수 있는지)
 
     # ── 설정 파일 ──
     def _load(self):
@@ -146,7 +230,7 @@ class TelegramRelay:
         if not isinstance(doc, dict):
             doc = {}
         for key, val in (("token", ""), ("bot", {}), ("chats", []), ("offset", 0), ("sent", {}),
-                         ("msgmap", {}), ("drafts", {}), ("pair", {})):
+                         ("msgmap", {}), ("drafts", {}), ("pair", {}), ("newrooms", {})):
             doc.setdefault(key, val)
         return doc
 
@@ -183,6 +267,8 @@ class TelegramRelay:
                 "chats": [{"key": _chat_key(c["id"]), "mask": _mask(c["id"]),
                            "name": c.get("name", ""), "agents": c.get("agents", []),
                            "approvals": bool(c.get("approvals", True)), "pairedAt": c.get("pairedAt", ""),
+                           "create": c.get("create") is True,
+                           "createAuto": c.get("create") is True and c.get("createAuto") is True,
                            "sendError": self._send_error(c["id"])}
                           for c in doc.get("chats", [])],
                 "pairing": pairing,
@@ -203,7 +289,7 @@ class TelegramRelay:
         with self.lock:
             doc = self._load()
             if doc.get("token") != token:
-                doc.update({"offset": 0, "sent": {}, "msgmap": {}, "drafts": {}})
+                doc.update({"offset": 0, "sent": {}, "msgmap": {}, "drafts": {}, "newrooms": {}})
                 self._hold.clear()
             doc["token"] = token
             doc["bot"] = {"username": (me or {}).get("username", ""), "id": (me or {}).get("id")}
@@ -215,7 +301,8 @@ class TelegramRelay:
     def clear_token(self):
         with self.lock:
             doc = self._load()
-            doc.update({"token": "", "bot": {}, "offset": 0, "sent": {}, "msgmap": {}, "drafts": {}, "pair": {}})
+            doc.update({"token": "", "bot": {}, "offset": 0, "sent": {}, "msgmap": {}, "drafts": {}, "pair": {},
+                        "newrooms": {}})
             self._save(doc)
             self._call = self._token_seen = None
             self._hold.clear()
@@ -240,10 +327,23 @@ class TelegramRelay:
                 return c
         raise RoomError("not_found", "연결된 휴대폰이 아닙니다", 404)
 
-    def update_chat(self, key, agents=None, approvals=None, name=None):
+    def update_chat(self, key, agents=None, approvals=None, name=None, create=None, create_auto=None):
+        """create 는 이 휴대폰에서 새 작업방 만들기, create_auto 는 자동 실행으로 만들기까지 허용 — 둘 다 기본 꺼짐."""
+        for flag in (create, create_auto):
+            if flag is not None and type(flag) is not bool:
+                raise RoomError("bad_create", "새 작업방 만들기 값은 true 또는 false 여야 합니다")
         with self.lock:
             doc = self._load()
             chat = self._chat_by_key(doc, key)
+            if create is not None:
+                chat["create"] = create
+                if not create:                        # 끄면 자동 실행 허용과 보던 미리보기도 같이 지웁니다
+                    chat["createAuto"] = False
+                    doc["newrooms"].pop(str(chat["id"]), None)
+            if create_auto is not None:
+                if create_auto and chat.get("create") is not True:
+                    raise RoomError("create_off", "먼저 이 휴대폰의 새 작업방 만들기를 켜 주세요", 409)
+                chat["createAuto"] = create_auto
             if agents is not None:
                 if not isinstance(agents, list) or any(a not in AGENT_IDS for a in agents):
                     raise RoomError("bad_agent", "에이전트 id 를 확인해 주세요")
@@ -260,6 +360,7 @@ class TelegramRelay:
             doc = self._load()
             chat = self._chat_by_key(doc, key)
             doc["chats"] = [c for c in doc["chats"] if c is not chat]
+            doc["newrooms"].pop(str(chat["id"]), None)
             self._save(doc)
             self._hold.pop(str(chat["id"]), None)
         return self.status()
@@ -268,7 +369,10 @@ class TelegramRelay:
     def _send(self, doc, chat_id, text, buttons=None, reply_to=None):
         params = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
         if buttons:
-            params["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons]]}
+            # (글, 값) 목록이면 한 줄, 그런 목록의 목록이면 여러 줄입니다.
+            rows = buttons if isinstance(buttons[0], list) else [buttons]
+            params["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row]
+                                                          for row in rows]}
         if reply_to:
             params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
         res = self._api(doc)("sendMessage", params, 20)
@@ -317,6 +421,11 @@ class TelegramRelay:
         with self.lock:
             notes, self._notices = self._notices, []
         return notes
+
+    def take_events(self):
+        with self.lock:
+            events, self._events = self._events, []
+        return events
 
     def _remember(self, doc, chat_id, msg_id, key):
         if msg_id is None:
@@ -471,7 +580,8 @@ class TelegramRelay:
                 who = msg.get("chat") or {}
                 name = " ".join(x for x in (who.get("first_name"), who.get("last_name")) if x) or who.get("username") or "휴대폰"
                 doc["chats"].append({"id": chat_id, "name": name[:30], "agents": list(DEFAULT_AGENTS),
-                                     "approvals": True, "pairedAt": now_iso()})
+                                     "approvals": True, "create": False, "createAuto": False,
+                                     "pairedAt": now_iso()})
                 doc["pair"] = {}
                 self._send(doc, chat_id, "연결됐어요. 이 휴대폰으로 %s 요청과 승인 알림이 와요. 받을 에이전트는 Jin PC 화면에서 바꿀 수 있어요.\n/도움 으로 쓰는 법을 볼 수 있어요."
                            % "·".join(AGENT_NAME[a] for a in DEFAULT_AGENTS))
@@ -484,6 +594,8 @@ class TelegramRelay:
                 return
             kind, room, step = key.split(":")
             step = int(step)
+            if kind == "n":                          # 새 작업방 미리보기에 답장 — 요청 글을 이어 붙입니다
+                return self._append_new(doc, chat, room, text, msg.get("message_id"))
             if kind == "w":
                 return self._add_draft(doc, chat_id, room, step, text, msg.get("message_id"))
             if kind == "r":
@@ -493,8 +605,11 @@ class TelegramRelay:
         if cmd in ("help", "도움", "start"):
             self._send(doc, chat_id, "쓰는 법\n· 요청 메시지에 '답장'으로 답 보내기 → [등록]\n· 승인 메시지 [승인] 또는 '답장'으로 수정 요청\n"
                                      "· /목록 — 답 기다리는 요청 · 승인 대기\n· /요청 r1 — 그 방 요청 다시 받기\n"
-                                     "· /승인 r1 · /수정 r1 고칠 점")
+                                     "· /승인 r1 · /수정 r1 고칠 점\n"
+                                     "· /새방 제목 — 새 작업방 만들기 (PC 화면에서 이 휴대폰에 켜 둔 때만)")
             return
+        if cmd in NEW_CMDS:
+            return self._new_room(doc, chat, arg, msg.get("message_id"))
         if cmd in ("목록", "list"):
             reqs = self.store.open_requests()
             revs = self.store.pending_reviews()
@@ -524,7 +639,133 @@ class TelegramRelay:
         if text.startswith("/"):
             self._send(doc, chat_id, "모르는 명령이에요. /도움")
             return
-        self._send(doc, chat_id, "어느 요청에 대한 답인지 모르겠어요. 작업방 요청 메시지에 '답장'으로 보내 주세요.")
+        self._send(doc, chat_id, "어느 요청에 대한 답인지 모르겠어요. 작업방 요청 메시지에 '답장'으로 보내 주세요."
+                   + (" 새 작업방은 /새방 제목 으로 만들어요." if chat.get("create") is True else ""))
+
+    # ── 새 작업방 만들기 ──
+    def _auto_ready(self):
+        """자동 실행을 지금 쓸 수 있는지 — (쓸 수 있음, 못 쓰는 까닭). 서버가 알려 주지 않으면 못 씁니다."""
+        try:
+            st = self.auto_state() if self.auto_state else None
+        except Exception:                             # noqa: BLE001
+            st = None
+        if not isinstance(st, dict) or st.get("available") is not True:
+            return False, "이 PC 의 Jin 에서 자동 실행이 돌고 있지 않아요"
+        if st.get("allowed") is not True:
+            return False, "PC 설정의 '실제 AI 실행 허용'이 꺼져 있어요"
+        return True, ""
+
+    def _new_draft(self, doc, chat_id, nonce):
+        """그 휴대폰의 살아 있는 미리보기 — 번호가 다르거나 시간이 지났으면 None."""
+        draft = doc["newrooms"].get(str(chat_id))
+        if not isinstance(draft, dict) or draft.get("nonce") != nonce:
+            return None
+        oldest = (datetime.now(KST) - timedelta(minutes=NEW_KEEP_MIN)).isoformat(timespec="seconds")
+        if draft.get("at", "") < oldest:
+            doc["newrooms"].pop(str(chat_id), None)
+            return None
+        return draft
+
+    def _new_room(self, doc, chat, arg, msg_id):
+        chat_id = chat["id"]
+        if chat.get("create") is not True:
+            self._send(doc, chat_id, CREATE_OFF)
+            return
+        if not arg.strip():
+            self._send(doc, chat_id, new_room_help())
+            return
+        spec = parse_new_room(arg)
+        title, request, steps = self.store.check_room(spec["title"], spec["request"], spec["steps"], spec["approval"])
+        if len(request) > NEW_BODY_MAX:
+            raise RoomError("too_long", "요청 글이 너무 길어요 (%d자까지)" % NEW_BODY_MAX)
+        doc["newrooms"][str(chat_id)] = {
+            "nonce": secrets.token_hex(4), "title": title, "request": request,
+            "steps": [{"name": s["name"], "agent": s["agent"]} for s in steps],
+            "approval": spec["approval"], "at": now_iso()}
+        self._send_new_preview(doc, chat, msg_id)
+
+    def _append_new(self, doc, chat, nonce, text, msg_id):
+        chat_id = chat["id"]
+        if chat.get("create") is not True:
+            self._send(doc, chat_id, CREATE_OFF)
+            return
+        draft = self._new_draft(doc, chat_id, nonce)
+        if draft is None:
+            self._send(doc, chat_id, NEW_GONE)
+            return
+        request = (draft["request"] + "\n\n" + text) if draft["request"] else text
+        if len(request) > NEW_BODY_MAX:
+            raise RoomError("too_long", "요청 글이 너무 길어요 (%d자까지)" % NEW_BODY_MAX)
+        draft["request"] = request
+        draft["at"] = now_iso()
+        self._send_new_preview(doc, chat, msg_id)
+
+    def _send_new_preview(self, doc, chat, reply_to=None):
+        chat_id = chat["id"]
+        draft = doc["newrooms"][str(chat_id)]
+        nonce, req = draft["nonce"], draft["request"]
+        lines = ["🆕 새 작업방을 만들까요?", "「%s」" % draft["title"]]
+        if req:
+            lines.append("요청: %s%s" % (req[:NEW_PREVIEW], "… (모두 %d자)" % len(req) if len(req) > NEW_PREVIEW else ""))
+        else:
+            lines.append("요청: (제목과 같아요)")
+        lines.append("단계: " + " → ".join("%s(%s)" % (s["name"], AGENT_NAME[s["agent"]]) for s in draft["steps"]))
+        lines.append("승인: " + ("단계마다 승인" if draft["approval"] == "each" else "자동 진행"))
+        rows = [[("만들기", "new:%s:go" % nonce)]]
+        if chat.get("createAuto") is True and any(s["agent"] in CLI_AGENTS for s in draft["steps"]):
+            ready, why = self._auto_ready()
+            if ready:
+                rows.append([("자동 실행으로 만들기", "new:%s:auto" % nonce)])
+                lines.append("자동 실행: [자동 실행으로 만들기]를 누르면 클로드 · 코덱스 단계를 Jin 이 직접 실행해요(구독 사용량을 써요).")
+            else:
+                lines.append("자동 실행: 지금은 쓸 수 없어요 — %s." % why)
+        rows.append([("취소", "new:%s:no" % nonce)])
+        lines.append("")
+        lines.append("요청 글을 더 붙이려면 이 메시지에 '답장'으로 보내요. %d분 안에 [만들기]를 눌러야 만들어져요." % NEW_KEEP_MIN)
+        msg = self._send(doc, chat_id, "\n".join(lines), rows, reply_to=reply_to)
+        self._remember(doc, chat_id, msg, "n:%s:0" % nonce)
+
+    def _on_new_button(self, doc, chat, nonce, act):
+        """새 작업방 미리보기의 버튼 — 버튼 위에 잠깐 뜨는 글을 돌려줍니다."""
+        chat_id = chat["id"]
+        draft = self._new_draft(doc, chat_id, nonce)
+        if draft is None:
+            return NEW_GONE
+        if act == "no":
+            doc["newrooms"].pop(str(chat_id), None)
+            self._send(doc, chat_id, "🗑 새 작업방 「%s」 만들기를 그만뒀어요." % draft["title"])
+            return "그만뒀어요"
+        if chat.get("create") is not True:
+            return CREATE_OFF
+        auto = act == "auto"
+        if auto:
+            if chat.get("createAuto") is not True:
+                return "이 휴대폰은 자동 실행으로 만들기가 꺼져 있어요. [만들기]로는 만들 수 있어요."
+            ready, why = self._auto_ready()
+            if not ready:
+                return "지금은 자동 실행을 쓸 수 없어요 — %s. [만들기]로는 만들 수 있어요." % why
+        hour_ago = (datetime.now(KST) - timedelta(hours=1)).isoformat(timespec="seconds")
+        made = [t for t in chat.get("made", []) if isinstance(t, str) and t > hour_ago]
+        if len(made) >= NEW_PER_HOUR:
+            return "한 휴대폰에서 한 시간에 %d개까지 만들 수 있어요. 조금 뒤에 다시 눌러 주세요." % NEW_PER_HOUR
+        origin = ("텔레그램 휴대폰 %s" % (chat.get("name") or _mask(chat_id)))[:MAX_SHORT]
+        view = self.store.create_room(draft["title"], draft["request"], draft["steps"], draft["approval"],
+                                      new_card=True, auto_run=auto, origin=origin)
+        doc["newrooms"].pop(str(chat_id), None)
+        chat["made"] = made + [now_iso()]
+        self._events.append(("작업방 만들기 · " + view["title"], "텔레그램 휴대폰 %s%s" % (
+            _mask(chat_id), " · 자동 실행" if auto else "")))
+        first = view["steps"][0]
+        if auto and first["agent"] in CLI_AGENTS:
+            then = "Jin 이 %s 을(를) 직접 불러요." % first["agentName"]
+        elif first["agent"] in chat.get("agents", []):
+            then = "곧 이 휴대폰으로 요청 글이 와요."
+        else:
+            then = "%s 의 답을 기다려요. /목록 으로 볼 수 있어요." % first["agentName"]
+        self._send(doc, chat_id, "🆕 %s 「%s」 작업방을 만들었어요 (%s%s).\n1단계 %s — 담당 %s\n%s" % (
+            view["id"], view["title"], "단계마다 승인" if view["approval"] == "each" else "자동 진행",
+            " · 자동 실행" if view["autoRun"] else "", first["name"], first["agentName"], then))
+        return "만들었어요"
 
     def _add_draft(self, doc, chat_id, room, step, text, msg_id):
         open_now = [r for r in self.store.open_requests() if r["room"] == room and r["step"] == step]
@@ -552,6 +793,10 @@ class TelegramRelay:
         data = cq.get("data") or ""
         note = ""
         try:
+            new = NEW_RE.match(data)
+            if new:
+                note = self._on_new_button(doc, self._paired(doc, chat_id), new.group(1), new.group(2))
+                return
             m = re.match(r"^(reg|clr|apv):([a-z][a-z0-9]{0,15}):([1-9])$", data)
             if not m:
                 note = "모르는 버튼이에요"
@@ -588,8 +833,10 @@ class TelegramRelay:
         return any(r["room"] == room and r["step"] == step for r in self.store.pending_reviews())
 
 
-def run_forever(relay, stop_event, log=None):
-    """서버 백그라운드 스레드 — 토큰이 없으면 쉬고, 오류가 나면 점점 길게 기다립니다."""
+def run_forever(relay, stop_event, log=None, info=None):
+    """서버 백그라운드 스레드 — 토큰이 없으면 쉬고, 오류가 나면 점점 길게 기다립니다.
+
+    info(제목, 덧붙임) 는 오류가 아닌 일(휴대폰에서 작업방을 만듦)을 서버 로그에 남길 때 부릅니다."""
     backoff = 2
     while not stop_event.is_set():
         if not relay.configured():
@@ -609,3 +856,6 @@ def run_forever(relay, stop_event, log=None):
         for note in relay.take_notices():            # 한 휴대폰만 막혔다는 글은 한 번씩만 남깁니다
             if log:
                 log(note)
+        for title, detail in relay.take_events():
+            if info:
+                info(title, detail)

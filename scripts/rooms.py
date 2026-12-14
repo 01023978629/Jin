@@ -287,15 +287,23 @@ class RoomStore:
             out.append({"no": i, "name": name, "agent": agent, "status": "todo", "feedback": []})
         return out
 
-    def create_room(self, title, request="", steps=None, approval="each", card_id=None, new_card=False,
-                    auto_run=False):
+    def check_room(self, title, request="", steps=None, approval="each"):
+        """작업방을 만들 때의 규칙으로 값을 확인하고 다듬어 돌려줍니다 — (제목, 요청, 단계 목록).
+
+        만들기 전에 미리 보여 줄 때(텔레그램의 새 작업방 미리보기)도 같은 규칙을 쓰게 따로 뺐습니다."""
         title = _short(title, MAX_TITLE, "제목")
         if not title:
             raise RoomError("bad_title", "작업방 제목을 적어 주세요")
         request = _clean(request, MAX_TEXT, "요청")
         if approval not in APPROVALS:
             raise RoomError("bad_approval", "승인 방식은 each(단계마다) 나 auto(자동) 입니다")
-        step_list = self._steps_from(steps)
+        return title, request, self._steps_from(steps)
+
+    def create_room(self, title, request="", steps=None, approval="each", card_id=None, new_card=False,
+                    auto_run=False, origin=""):
+        """origin 은 화면이 아닌 곳에서 만들었을 때 활동 기록에 남길 짧은 글입니다(예: 텔레그램 휴대폰)."""
+        title, request, step_list = self.check_room(title, request, steps, approval)
+        origin = _short(origin, MAX_SHORT, "만든 곳")
         with self.lock:
             doc = self._load()
             if len(doc["rooms"]) >= MAX_ROOMS:
@@ -312,9 +320,10 @@ class RoomStore:
                 "steps": step_list, "messages": [], "outputs": [], "activity": [],
             }
             self._message(room, "관리자", step_list[0]["agent"], room["request"], "request")
-            self._activity(room, "작업방을 만들었어요 (%s%s)" % (
+            self._activity(room, "작업방을 만들었어요 (%s%s)%s" % (
                 "단계마다 승인" if approval == "each" else "자동 진행",
-                " · 클로드 · 코덱스 단계 자동 실행" if room["autoRun"] else ""))
+                " · 클로드 · 코덱스 단계 자동 실행" if room["autoRun"] else "",
+                " — %s 에서" % origin if origin else ""))
             if new_card and card is None:
                 if len(doc["cards"]) >= MAX_CARDS:
                     raise RoomError("too_many", "카드가 너무 많습니다 (%d개까지)" % MAX_CARDS, 409)
