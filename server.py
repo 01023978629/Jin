@@ -1627,10 +1627,11 @@ class Handler(BaseHTTPRequestHandler):
         """작업방 텔레그램 중계 설정 — 토큰은 받기만 하고 돌려주지 않습니다."""
         if TELEGRAM is None:
             return self._err(503, "telegram_off", "텔레그램 중계 모듈을 불러오지 못했습니다")
+        # 보기도 이 PC 화면에서만 — 연결 코드와 휴대폰 이름은 와이파이에 열어 둘 값이 아닙니다.
+        if self.server.server_address[0] != "127.0.0.1":
+            return self._err(403, "local_only", "텔레그램 설정은 이 PC 의 로컬 화면에서만 볼 수 있습니다")
         if method in ("GET", "HEAD"):
             return self._json({"ok": True, **TELEGRAM.status()})
-        if self.server.server_address[0] != "127.0.0.1":
-            return self._err(403, "local_only", "텔레그램 연결은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
         try:
             body = self._body()
         except ValueError:

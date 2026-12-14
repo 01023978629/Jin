@@ -62,7 +62,7 @@ def make_copy(base):
 
 
 class ServerProcess:
-    def __init__(self, base, worker):
+    def __init__(self, base, worker, extra=()):
         self.base = base
         self.port = free_port()
         home = base / "_home"
@@ -74,6 +74,7 @@ class ServerProcess:
         args = [sys.executable, str(base / "server.py"), "--port", str(self.port), "--quiet"]
         if not worker:
             args.append("--no-worker")
+        args += list(extra)
         self.proc = subprocess.Popen(args, cwd=str(base), env=env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         deadline = time.time() + 20
