@@ -6,9 +6,13 @@
 2. 그사이 단계가 닫혀 요청 글을 만들 수 없을 때, 그 표시가 남아 요청이 영영 안 가는 일이 없습니다.
 3. 끝 세 자리가 같은 휴대폰이 둘 있어도 화면이 돌려보내는 열쇠가 서로 달라 다른 휴대폰을 건드리지 않습니다.
 4. 서버를 와이파이에 열어도(--host 0.0.0.0) 텔레그램 설정 · 연결 코드는 이 PC 화면에서만 읽힙니다.
+   이 PC 의 Jin 화면에서는 그대로 열리고, 같은 와이파이의 다른 기기는 Host 를 꾸며도 막힙니다.
 """
 
+import http.client
+import json
 import shutil
+import socket
 import sys
 import tempfile
 import unittest
@@ -160,8 +164,43 @@ class TelegramReviewTest(unittest.TestCase):
         self.assertEqual(left[0]["key"], keys[0])        # 남은 것은 첫째
 
 
+def lan_address():
+    """이 PC 의 와이파이 · 랜 주소(루프백이 아닌 IPv4). 없으면 None — 아무것도 보내지 않고 길만 묻습니다."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))
+        ip = s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+    return None if ip.startswith("127.") or ip == "0.0.0.0" else ip
+
+
+def direct(ip, port, path, method="GET", body=None, headers=None):
+    """원하는 주소로 직접 붙어 요청합니다 — 같은 와이파이의 다른 기기가 보내는 꼴을 만듭니다."""
+    hdrs = {"Accept": "application/json"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        hdrs["Content-Type"] = "application/json"
+    hdrs.update(headers or {})
+    conn = http.client.HTTPConnection(ip, port, timeout=10)
+    try:
+        conn.request(method, path, body=data, headers=hdrs)
+        res = conn.getresponse()
+        raw = res.read()
+    finally:
+        conn.close()
+    try:
+        return res.status, json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return res.status, {}
+
+
 class TelegramLanApiTest(unittest.TestCase):
-    """와이파이 공개 모드(--host 0.0.0.0)에서 연결 코드 · 휴대폰 이름이 밖에서 읽히지 않는지 실제 서버로 확인."""
+    """와이파이 공개 모드(--host 0.0.0.0) — '이 PC 화면에서만' 인 API 가 이 PC 화면에서는 열리고
+    같은 와이파이의 다른 기기 · 다른 웹사이트에는 닫혀 있는지 실제 서버로 확인."""
 
     @classmethod
     def setUpClass(cls):
@@ -175,10 +214,64 @@ class TelegramLanApiTest(unittest.TestCase):
         cls.srv.stop()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def test_telegram_settings_are_local_only_when_opened_to_lan(self):
-        s, doc = self.srv.json("/api/telegram")
-        self.assertEqual(s, 403, doc)
+    def assert_local_only(self, result):
+        status, doc = result
+        self.assertEqual(status, 403, doc)
         self.assertEqual(doc.get("error"), "local_only")
+
+    # 4-1) 이 PC 의 Jin 화면(주소창 127.0.0.1)에서는 와이파이에 열어도 그대로 됩니다
+    def test_this_pc_screen_still_works_when_opened_to_lan(self):
+        s, doc = self.srv.json("/api/telegram")
+        self.assertEqual(s, 200, doc)
+        self.assertFalse(doc.get("configured"))
+        s, doc = self.srv.json("/api/account-usage")
+        self.assertEqual(s, 200, doc)
+        s, doc = self.srv.json("/api/rooms", "POST", {"title": "와이파이 모드", "request": "본문"})
+        self.assertEqual(s, 200, doc)
+        self.assertEqual(doc["room"]["title"], "와이파이 모드")
+        s, doc = self.srv.json("/api/telegram", "POST", {"action": "pair"})
+        self.assertEqual((s, doc.get("error")), (409, "no_token"), doc)   # 문은 열렸고, 토큰이 없어 거절
+
+    # 4-2) 이 PC 브라우저의 다른 웹사이트 · 꾸민 도메인은 여전히 막힙니다
+    def test_other_website_in_this_pc_browser_is_blocked(self):
+        port = self.srv.port
+        for headers in ({"Origin": "http://evil.example"},
+                        {"Sec-Fetch-Site": "cross-site"},
+                        {"Host": "example.invalid:%d" % port}):
+            with self.subTest(headers=headers):
+                self.assert_local_only(self.srv.json("/api/telegram", headers=headers))
+                self.assert_local_only(self.srv.json("/api/rooms", "POST", {"title": "x", "request": "y"},
+                                                     headers=headers))
+        # 폼 · text/plain 처럼 사전 확인 없이 보낼 수 있는 요청도 막습니다
+        self.assert_local_only(self.srv.json("/api/rooms", "POST", {"title": "x", "request": "y"},
+                                             headers={"Content-Type": "text/plain"}))
+
+    # 4-3) 같은 와이파이의 다른 기기는 Host 를 127.0.0.1 로 꾸며도 막힙니다
+    def test_other_device_on_wifi_is_blocked_even_with_faked_host(self):
+        ip = lan_address()
+        if ip is None:
+            self.skipTest("루프백이 아닌 주소가 없는 PC 입니다")
+        port = self.srv.port
+        try:
+            s, doc = direct(ip, port, "/api/health")
+        except OSError as e:
+            self.skipTest("이 PC 의 랜 주소로 붙지 못했습니다 (%s)" % type(e).__name__)
+        self.assertEqual(s, 200, doc)                    # 와이파이로 화면 보기는 그대로 됩니다
+        s, doc = direct(ip, port, "/api/rooms")
+        self.assertEqual(s, 200, doc)
+        self.assertFalse(doc.get("pairing"))
+        for host in ("%s:%d" % (ip, port), "127.0.0.1:%d" % port, "localhost:%d" % port):
+            with self.subTest(host=host):
+                headers = {"Host": host}
+                self.assert_local_only(direct(ip, port, "/api/telegram", headers=headers))
+                self.assert_local_only(direct(ip, port, "/api/account-usage", headers=headers))
+                self.assert_local_only(direct(ip, port, "/api/telegram", "POST", {"action": "pair"}, headers))
+                self.assert_local_only(direct(ip, port, "/api/rooms", "POST", {"title": "x", "request": "y"},
+                                              headers))
+                self.assert_local_only(direct(ip, port, "/api/agent-settings", "POST",
+                                              {"cliTimeoutSec": 1200}, headers))
+                self.assert_local_only(direct(ip, port, "/api/live-agents", "POST",
+                                              {"allowLiveCli": True}, headers))
 
     def test_workroom_reads_still_work(self):
         s, doc = self.srv.json("/api/rooms")

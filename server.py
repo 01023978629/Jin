@@ -67,6 +67,7 @@ v5.4 — 24시 자율 실행 엔진
 """
 
 import argparse
+import ipaddress
 import json
 import mimetypes
 import os
@@ -106,6 +107,37 @@ LOGS_FILE = DATA / "server-logs.json"
 AI_RUNS_DIR = DATA / "ai-runs"
 DOCTOR_SCRIPT = SCRIPTS / "doctor.py"
 
+
+def say(text=""):
+    """콘솔에 한 줄 씁니다 — 콘솔이 못 찍는 글자가 있어도 멈추지 않습니다.
+
+    한글 윈도우에서 출력을 파일이나 다른 프로그램으로 돌리면 콘솔 글자표가 cp949 라서
+    긴 줄표(—) 같은 글자에서 UnicodeEncodeError 가 납니다. 그 한 줄 때문에 로그 기록이나
+    24시 루프 사이클이 중간에 끊기지 않게, 못 찍는 글자만 '?' 로 바꿔 찍습니다.
+    pythonw 처럼 콘솔이 없으면(sys.stdout 이 None) 아무것도 하지 않습니다."""
+    out = sys.stdout
+    if out is None:
+        return
+    line = str(text) + "\n"
+    try:
+        try:
+            out.write(line)
+        except UnicodeEncodeError:
+            enc = getattr(out, "encoding", None) or "ascii"
+            out.write(line.encode(enc, "replace").decode(enc, "replace"))
+        out.flush()
+    except (OSError, ValueError):
+        pass                                    # 닫힌 콘솔 — 실행 로그 파일에는 이미 남았습니다
+
+
+def is_loopback_peer(addr):
+    """요청을 보낸 곳이 이 PC 자신인가 — 127.0.0.0/8 · ::1 · ::ffff:127.0.0.1 만 True."""
+    try:
+        ip = ipaddress.ip_address(str(addr).split("%")[0])
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
 # v5.5 실행 엔진 — scripts/ai_runner.py (표준 라이브러리만)
 sys.path.insert(0, str(SCRIPTS))
 
@@ -116,7 +148,7 @@ try:
 except Exception as _ai_err:                                # noqa: BLE001
     ai_runner = None
     AI_ENGINE = False
-    print("[ai_runner] 불러오지 못했습니다: %s" % _ai_err, flush=True)
+    say("[ai_runner] 불러오지 못했습니다: %s" % _ai_err)
 
 try:
     import rooms                                            # noqa: E402 — 작업방(Agents Room) · 칸반
@@ -128,7 +160,9 @@ except Exception as _rooms_err:                             # noqa: BLE001
     ROOMS = None
     rooms_telegram = None
     TELEGRAM = None
-    print("[rooms] 불러오지 못했습니다: %s" % _rooms_err, flush=True)
+    say("[rooms] 불러오지 못했습니다: %s" % _rooms_err)
+
+ROOMS_INBOX_POLL = 6.0              # 작업방 수신함의 답 파일을 확인하는 주기(초) — 화면이 읽는 주기와 같습니다
 
 SERVER_NAME = "jin-local-backend"
 SERVER_VERSION = "1.6"
@@ -220,7 +254,7 @@ def add_log(kind, message, detail="", ok=True, ms=None):
         doc = {"schema": "jin-server-logs/1", "updatedAt": now_iso(), "logs": logs[:LOG_KEEP]}
         write_json(LOGS_FILE, doc)
     tail = (" · " + detail) if detail else ""
-    print("[%s] %-8s %s%s" % (entry["at"][11:], kind, message, tail), flush=True)
+    say("[%s] %-8s %s%s" % (entry["at"][11:], kind, message, tail))
     return entry
 
 
@@ -1126,7 +1160,7 @@ class CommandWorker(threading.Thread):
         self.current = ""
 
     def run(self):
-        print("[worker] 큐 워커 시작 · %.1f초마다 확인" % WORKER_POLL, flush=True)
+        say("[worker] 큐 워커 시작 · %.1f초마다 확인" % WORKER_POLL)
         while not STOP.is_set():
             did = False
             try:
@@ -1144,7 +1178,7 @@ class CommandWorker(threading.Thread):
             if not did:
                 WAKE.wait(WORKER_POLL)
                 WAKE.clear()
-        print("[worker] 큐 워커 종료", flush=True)
+        say("[worker] 큐 워커 종료")
 
 
 class LoopScheduler(threading.Thread):
@@ -1154,14 +1188,14 @@ class LoopScheduler(threading.Thread):
         super().__init__(name="jin-loop-scheduler", daemon=True)
 
     def run(self):
-        print("[scheduler] 24시 루프 스케줄러 시작", flush=True)
+        say("[scheduler] 24시 루프 스케줄러 시작")
         while not STOP.is_set():
             try:
                 self.tick()
             except Exception:                            # noqa: BLE001
                 traceback.print_exc()
             STOP.wait(SCHED_POLL)
-        print("[scheduler] 스케줄러 종료", flush=True)
+        say("[scheduler] 스케줄러 종료")
 
     def tick(self):
         with STATE_LOCK:
@@ -1417,12 +1451,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def _local_guard(self, method, path):
         """127.0.0.1 에 묶인 서버는 이 PC 의 Jin 화면에서 온 요청만 받습니다.
+        막히면 (상태 코드, 오류 코드, 메시지) 를, 괜찮으면 None 을 돌려줍니다."""
+        if self.server.server_address[0] != "127.0.0.1":
+            return None
+        return self._screen_check(method, path)
+
+    def _is_this_pc(self, method, path):
+        """'이 PC 화면에서만' 인 API 가 보는 값 — 서버를 와이파이에 열어도(--host 0.0.0.0) 기준이 같습니다.
+
+        보낸 곳이 이 PC 자신(루프백 주소)이고 _screen_check 를 통과해야 합니다.
+        같은 와이파이의 다른 기기는 루프백으로 들어올 수 없으므로, 텔레그램 연결 코드 · 계정 사용량 ·
+        작업방과 설정 바꾸기는 와이파이에 열어도 이 PC 화면에서만 됩니다."""
+        peer = getattr(self, "client_address", None) or ("",)
+        return is_loopback_peer(peer[0]) and self._screen_check(method, path) is None
+
+    def _screen_check(self, method, path):
+        """이 PC 의 Jin 화면(주소창이 127.0.0.1 · localhost)에서 온 요청인지 요청 머리글로 확인합니다.
 
         다른 웹사이트가 브라우저를 시켜 /api/* 를 부르거나(CSRF), 남의 도메인 이름을
         127.0.0.1 로 돌려 화면 데이터를 읽는 일(DNS 리바인딩)을 막습니다.
         막히면 (상태 코드, 오류 코드, 메시지) 를, 괜찮으면 None 을 돌려줍니다."""
-        if self.server.server_address[0] != "127.0.0.1":
-            return None
         port = self.server.server_address[1]
         hosts = self.headers.get_all("Host", [])
         origins = self.headers.get_all("Origin", [])
@@ -1479,16 +1527,10 @@ class Handler(BaseHTTPRequestHandler):
         if blocked:
             self.close_connection = True
             return self._err(*blocked)
+        self._this_pc = self._is_this_pc(method, path)
 
         if path == "/api/account-usage" and method == "GET":
-            host, port = self.server.server_address[:2]
-            local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-            request_host = self.headers.get("Host")
-            origin = self.headers.get("Origin")
-            fetch_site = self.headers.get("Sec-Fetch-Site")
-            if (host != "127.0.0.1" or self.client_address[0] != "127.0.0.1" or request_host not in local_hosts
-                    or (origin is not None and origin != f"http://{request_host}")
-                    or fetch_site not in (None, "same-origin", "none")):
+            if not self._this_pc:
                 return self._err(403, "local_only", "계정 사용량은 이 PC의 Jin 화면에서만 볼 수 있습니다")
             return self._json(account_usage(DATA / "t3.json"))
         if path == "/api/health":
@@ -1612,7 +1654,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_live_agents(self):
         """실제 AI(claude · codex CLI) 실행 허용 스위치 — 이 PC 의 로컬 화면에서만 바꿉니다."""
-        if self.server.server_address[0] != "127.0.0.1":
+        if not self._this_pc:
             return self._err(403, "local_only", "실제 AI 실행 설정은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
         enabled = self._body().get("allowLiveCli")
         if type(enabled) is not bool:
@@ -1629,7 +1671,8 @@ class Handler(BaseHTTPRequestHandler):
         if TELEGRAM is None:
             return self._err(503, "telegram_off", "텔레그램 중계 모듈을 불러오지 못했습니다")
         # 보기도 이 PC 화면에서만 — 연결 코드와 휴대폰 이름은 와이파이에 열어 둘 값이 아닙니다.
-        if self.server.server_address[0] != "127.0.0.1":
+        # (서버를 와이파이에 열어도 이 PC 의 화면에서는 그대로 열립니다)
+        if not self._this_pc:
             return self._err(403, "local_only", "텔레그램 설정은 이 PC 의 로컬 화면에서만 볼 수 있습니다")
         if method in ("GET", "HEAD"):
             return self._json({"ok": True, **TELEGRAM.status()})
@@ -1670,7 +1713,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) == 2 and parts[0] == "rooms":
                     return self._json({"ok": True, "room": ROOMS.detail(parts[1])})
                 return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
-            if self.server.server_address[0] != "127.0.0.1":
+            if not self._this_pc:
                 return self._err(403, "local_only", "작업방은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
             try:
                 body = self._body()
@@ -1722,7 +1765,7 @@ class Handler(BaseHTTPRequestHandler):
     def _api_agent_settings(self, method):
         if method == "GET":
             return self._json({"ok": True, **agent_settings_view(load_runtime()["settings"])})
-        if self.server.server_address[0] != "127.0.0.1":
+        if not self._this_pc:
             return self._err(403, "local_only", "AI 계정 설정은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
         if ai_runner is None:
             return self._err(503, "engine_off", "AI 실행 엔진을 불러오지 못했습니다")
@@ -2103,8 +2146,8 @@ def main():
     try:
         httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     except OSError as e:
-        print("\n포트 %d 를 열지 못했습니다: %s" % (args.port, e))
-        print("이미 서버가 떠 있거나 다른 프로그램이 쓰고 있습니다. --port 8766 처럼 다른 번호로 열어 보세요.\n")
+        say("\n포트 %d 를 열지 못했습니다: %s" % (args.port, e))
+        say("이미 서버가 떠 있거나 다른 프로그램이 쓰고 있습니다. --port 8766 처럼 다른 번호로 열어 보세요.\n")
         return 1
 
     httpd.daemon_threads = True
@@ -2134,7 +2177,13 @@ def main():
         threading.Thread(target=rooms_telegram.run_forever, args=(TELEGRAM, STOP, _tg_log),
                          name="jin-telegram", daemon=True).start()
 
-    print("""
+    if ROOMS is not None and not args.no_worker:
+        # 화면을 열어 두지 않아도 수신함의 답 파일을 반영합니다(휴대폰으로 승인 알림이 가려면 필요).
+        threading.Thread(target=rooms.watch_inbox, args=(ROOMS, STOP, ROOMS_INBOX_POLL,
+                                                         lambda msg: add_log("rooms", "수신함 확인 오류", msg, ok=False)),
+                         name="jin-rooms-inbox", daemon=True).start()
+
+    say("""
   만물인테리어 24시 AI 운영 허브 — 로컬 백엔드 v%s
   ────────────────────────────────────────────────
   주소      %s
@@ -2150,7 +2199,7 @@ def main():
 """ % (SERVER_VERSION, url, ROOT, MODE,
        (("켜짐" if sch["enabled"] else "꺼짐") if not args.no_worker else "--no-worker 로 꺼짐"),
        sch["sync_interval_min"], (sch.get("nextAt") or "")[11:16] or "—",
-       url, url, url, url), flush=True)
+       url, url, url, url))
 
     if args.open:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
@@ -2158,7 +2207,7 @@ def main():
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\n서버를 끕니다…", flush=True)
+        say("\n서버를 끕니다…")
     finally:
         STOP.set()
         WAKE.set()

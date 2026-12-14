@@ -1384,6 +1384,8 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
 
 
 def main():
+    from console import safe_console       # 스크립트로 띄울 때만 씁니다(같은 폴더)
+    safe_console()
     ap = argparse.ArgumentParser(description="Jin AI 코딩 · 점검 실행 엔진")
     ap.add_argument("--kind", default="auto", choices=list(KINDS) + ["dry-run"])
     ap.add_argument("--repo", default="Jin", choices=list(REPOS))
