@@ -1476,7 +1476,8 @@
               '<button class="btn btn-sm btn-ghost" data-act="t3-open-order">' + icon('bolt') + 'T3 루프로 지시하기</button></div>' +
             '<div class="rule-row"><span class="rule-ico">' + icon('shield') + '</span>' +
               '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 팀에 배정된 AI 계정(클로드 · 코덱스1·2·3)의 CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다. ' +
-                'AI 는 돌고 있는 폴더가 아니라 따로 꺼낸 작업 폴더(jin-ai/… 브랜치)에서 고치고, 바뀐 게 있으면 그 폴더를 남겨 둡니다.</small></span>' +
+                'AI 는 돌고 있는 폴더가 아니라 따로 꺼낸 작업 폴더(jin-ai/… 브랜치)에서 고치고, 바뀐 게 있으면 그 폴더를 남겨 둡니다. ' +
+                '자동 실행을 켠 작업방의 클로드 · 코덱스 단계도 이 스위치가 켜져 있을 때만 실행합니다.</small></span>' +
               '<button class="switch" role="switch" aria-label="실제 AI 실행 허용" aria-checked="' + (!!(BK.health && BK.health.ai && BK.health.ai.allowLiveCli)) + '"' +
                 (BK.state !== 'server' ? ' disabled' : '') + ' data-act="live-ai-toggle"></button></div>' +
             agentSettingsRows() +
@@ -2639,10 +2640,11 @@
       case 'live-ai-toggle': {
         if (BK.state !== 'server' || !BK.health || !BK.health.ai) break;
         var enable = !BK.health.ai.allowLiveCli;
-        if (enable && !window.confirm('실제 AI 실행을 허용할까요? 코딩 지시와 대상 저장소의 작업 맥락이 claude · codex CLI 로 전달되고 구독 사용량을 씁니다.')) break;
+        if (enable && !window.confirm('실제 AI 실행을 허용할까요? 코딩 지시와 대상 저장소의 작업 맥락, 그리고 자동 실행을 켠 작업방의 요청이 claude · codex CLI 로 전달되고 구독 사용량을 씁니다.')) break;
         bkJson('/api/live-agents', { method: 'POST', body: JSON.stringify({ allowLiveCli: enable }) }).then(function (doc) {
           if (!doc.ok) throw new Error(doc.message || 'save');
           BK.health.ai.allowLiveCli = doc.allowLiveCli === true;
+          if (RM.auto) RM.auto.allowed = doc.allowLiveCli === true;
           render();
           toast(doc.allowLiveCli ? '실제 AI 실행을 허용했어요' : '실제 AI 실행을 껐어요');
         }).catch(function () { toast('실제 AI 실행 설정을 저장하지 못했어요', 'alert'); });
@@ -4187,7 +4189,7 @@
      (scripts/rooms.py) 가 맡고, 이 화면은 보여 주고 누른 것을 보내기만 합니다. */
   var RM = { loaded: false, loading: false, err: '', agents: [], defaultSteps: [], rooms: [], cards: [],
     pending: 0, waiting: 0, sel: '', detail: null, mode: 'rooms', pane: 'chat', external: false, q: '',
-    timer: 0, armStop: 0 };
+    timer: 0, armStop: 0, auto: null };
   var RM_COLS = [
     { id: 'todo', label: '할 일', icon: 'list' },
     { id: 'doing', label: '진행 중', icon: 'play' },
@@ -4197,7 +4199,7 @@
   var RM_PRI = { low: '낮음', normal: '보통', high: '높음', urgent: '긴급' };
   var RM_TONE = { '응답 대기': 'live', '승인 대기': 'wait', '완료': 'done', '일시 정지': 'hold', '중단': 'off',
     '대기': 'idle', '진행 중': 'live' };
-  var RM_VIA = { file: '파일', mcp: 'MCP', manual: '화면 등록', api: 'API', telegram: '텔레그램' };
+  var RM_VIA = { file: '파일', mcp: 'MCP', manual: '화면 등록', api: 'API', telegram: '텔레그램', auto: '자동 실행' };
 
   function rmAgent(id) {
     for (var i = 0; i < RM.agents.length; i++) if (RM.agents[i].id === id) return RM.agents[i];
@@ -4229,6 +4231,7 @@
       RM.agents = doc.agents || []; RM.defaultSteps = doc.defaultSteps || [];
       RM.rooms = doc.rooms || []; RM.cards = doc.cards || [];
       RM.pending = doc.pendingApprovals || 0; RM.waiting = doc.waiting || 0;
+      RM.auto = doc.auto || null;
       if (!RM.sel && RM.rooms.length) RM.sel = RM.rooms[0].id;
       if (RM.sel && full !== false) {
         return bkJson('/api/rooms/' + encodeURIComponent(RM.sel), { timeout: 8000 }).then(function (d) {
@@ -4376,12 +4379,37 @@
       '</section>';
   }
 
+  /* 자동 실행 — 이 단계를 Jin 이 직접 부르는지, 아니면 왜 기다리는지 한 줄로 알려 줍니다.
+     실행은 서버(scripts/rooms_runner.py)가 하고, 화면은 상태를 보여 주고 [다시 실행] 만 보냅니다. */
+  function rmAutoLine(r, cur) {
+    if (!r.autoRun) return '';
+    var ag = rmAgent(cur.agent);
+    if (!ag.cli) return '<p class="rm-auto">' + esc(ag.name) + ' 단계는 자동 실행이 없어요. 답을 받아 등록해 주세요.</p>';
+    var a = RM.auto || {};
+    var st = cur.auto || {};
+    if (st.state === 'running') {
+      return '<p class="rm-auto rm-auto-live">' + icon('play') + 'Jin 이 ' + esc(ag.name) + ' 을(를) 직접 실행하고 있어요. 답이 오면 바로 반영해요.</p>';
+    }
+    if (st.state === 'failed') {
+      return '<p class="rm-warn"><b>자동 실행을 못 했어요.</b> ' + esc(st.note || '이유를 받지 못했어요') + '</p>' +
+        '<button class="btn btn-sm btn-primary rm-wide" data-ract="auto-run">' + icon('play') + '다시 실행</button>';
+    }
+    if (st.state === 'held') return '<p class="rm-auto">일시 정지 중에 받은 답을 두었어요. 다시 시작하면 반영해요.</p>';
+    if (r.status === 'paused') return '<p class="rm-auto">일시 정지 중이라 자동 실행도 쉬어요.</p>';
+    if (!a.available) return '<p class="rm-warn">자동 실행이 꺼진 채로 서버가 떠 있어요. Jin 을 평소대로 다시 켜 주세요.</p>';
+    if (!a.allowed) return '<p class="rm-warn">설정의 <b>실제 AI 실행 허용</b> 이 꺼져 있어서 기다리고 있어요. 켜면 바로 실행해요.</p>';
+    if (a.busy && a.busy.room !== r.id) return '<p class="rm-auto">다른 작업방 단계를 실행하고 있어요. 끝나면 이 단계를 실행해요.</p>';
+    return '<p class="rm-auto">곧 Jin 이 ' + esc(ag.name) + ' 을(를) 직접 실행해요.</p>';
+  }
+
   function rmRoomSide(r) {
     var cur = r.current ? r.steps[r.current - 1] : null;
     var box = '';
+    var live = r.status === 'running' || r.status === 'paused';
     if (r.waiting && cur) {
       var ag = rmAgent(cur.agent);
       box = '<div class="rm-box rm-box-wait"><div class="rm-box-h">' + icon('comment') + esc(ag.name) + ' 응답 대기</div>' +
+        rmAutoLine(r, cur) +
         '<p>수신함에 요청을 준비했어요. 담당 에이전트가 파일이나 MCP 로 답하면 자동으로 반영해요.' +
         (r.status === 'paused' ? ' (일시 정지 중이라 답은 다시 시작할 때 반영돼요)' : '') + '</p>' +
         '<button class="btn btn-sm btn-primary rm-wide" data-ract="answer-open">' + icon('edit') + '요청 확인 · 답변 등록</button>' +
@@ -4405,7 +4433,9 @@
     return '<aside class="rm-side card"><div class="rm-h">작업 관리</div>' + box +
       '<div class="rm-steps-h"><b>작업 단계</b><em>' + done + ' / ' + r.steps.length + '</em></div><ol class="rm-steps">' + steps + '</ol>' +
       '<dl class="rm-kv"><dt>승인 방식</dt><dd>' + (r.approval === 'auto' ? '자동 진행' : '단계마다 승인') + '</dd>' +
-      '<dt>전달 방식</dt><dd>파일 · MCP</dd></dl>' +
+      '<dt>전달 방식</dt><dd>파일 · MCP</dd>' +
+      '<dt>자동 실행</dt><dd>' + (r.autoRun ? '켜짐' : '꺼짐') +
+      (live ? ' <button class="rm-mini" data-ract="auto-toggle">' + (r.autoRun ? '끄기' : '켜기') + '</button>' : '') + '</dd></dl>' +
       '<button class="btn btn-sm btn-ghost rm-wide" data-ract="inbox">' + icon('inbox') + '수신함 열기</button>' + stop + '</aside>';
   }
 
@@ -4453,6 +4483,7 @@
   }
 
   function rmOpenNewRoom(card) {
+    var autoOk = !!(RM.auto && RM.auto.available && RM.auto.allowed);
     var steps = (RM.defaultSteps.length ? RM.defaultSteps : [{ name: '기획', agent: 'claude' }]).slice();
     while (steps.length < 4) steps.push({ name: '', agent: '' });
     var rows = steps.map(function (s, i) {
@@ -4467,6 +4498,11 @@
       '<p class="rm-help">피클은 한 앱에 피클 ID 하나만 로그인돼요. 피클2~4 는 휴대폰 등 다른 기기의 다른 ID 로 답을 받아 등록해요.</p>' +
       '<div class="rm-lab">승인 방식</div><label class="rm-radio"><input type="radio" name="rm-appr" value="each" checked> 단계마다 승인 (권장)</label>' +
       '<label class="rm-radio"><input type="radio" name="rm-appr" value="auto"> 자동 진행 — 답이 오면 바로 다음 단계</label>' +
+      '<div class="rm-lab">자동 실행</div><label class="rm-radio"><input type="checkbox" id="rm-new-auto"' + (autoOk ? ' checked' : '') + '> ' +
+      '클로드 · 코덱스 단계는 Jin 이 직접 실행 — 구독 사용량을 써요</label>' +
+      '<p class="rm-help">' + (autoOk
+        ? '이 PC 에 로그인된 claude · codex 를 Jin 이 한 번에 하나씩 불러서 답을 받아 와요. 피클 단계는 지금처럼 답을 받아 등록해요.'
+        : '지금은 설정의 「실제 AI 실행 허용」 이 꺼져 있어요. 여기서 켜 두어도 그 스위치를 켜기 전에는 실행하지 않고 기다려요.') + '</p>' +
       (card ? '' : '<label class="rm-radio"><input type="checkbox" id="rm-new-card" checked> 칸반 카드도 만들기</label>'),
       '<button class="btn btn-ghost" data-ract="sheet-close">닫기</button>' +
       '<button class="btn btn-primary" data-ract="room-create"' + (card ? ' data-card="' + esc(card.id) + '"' : '') + '>' + icon('play') + '만들고 시작</button>',
@@ -4560,7 +4596,8 @@
     if (act === 'room-create') {
       var cardId = t.getAttribute('data-card');
       var appr = document.querySelector('input[name="rm-appr"]:checked');
-      var body = { steps: rmCollectSteps(), approval: appr ? appr.value : 'each' };
+      var body = { steps: rmCollectSteps(), approval: appr ? appr.value : 'each',
+        autoRun: !!(el('rm-new-auto') && el('rm-new-auto').checked) };
       if (!body.steps.length) { toast('단계를 하나 이상 골라 주세요', 'alert'); return; }
       var path = '/api/rooms';
       if (cardId) path = '/api/cards/' + encodeURIComponent(cardId) + '/room';
@@ -4596,6 +4633,13 @@
     }
     if (act === 'approve') { rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/approve', {}, '승인했어요 — 다음 단계 요청을 넣었어요'); return; }
     if (act === 'room-state') { rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/' + t.getAttribute('data-v'), {}, t.getAttribute('data-v') === 'pause' ? '일시 정지했어요' : '다시 시작했어요'); return; }
+    if (act === 'auto-run') { rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/run', {}, '자동 실행을 다시 걸었어요'); return; }
+    if (act === 'auto-toggle') {
+      var autoOn = !r.autoRun;
+      rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/auto', { on: autoOn },
+        autoOn ? '이 작업방의 자동 실행을 켰어요' : '이 작업방의 자동 실행을 껐어요');
+      return;
+    }
     if (act === 'room-stop') {
       if (!(RM.armStop && RM.armStop > Date.now())) {
         RM.armStop = Date.now() + 4000; render();

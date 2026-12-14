@@ -162,7 +162,15 @@ except Exception as _rooms_err:                             # noqa: BLE001
     TELEGRAM = None
     say("[rooms] 불러오지 못했습니다: %s" % _rooms_err)
 
+try:
+    import rooms_runner                                     # noqa: E402 — 작업방 자동 실행(클로드 · 코덱스 CLI)
+except Exception as _runner_err:                            # noqa: BLE001
+    rooms_runner = None
+    say("[rooms_runner] 불러오지 못했습니다: %s" % _runner_err)
+
 ROOMS_INBOX_POLL = 6.0              # 작업방 수신함의 답 파일을 확인하는 주기(초) — 화면이 읽는 주기와 같습니다
+ROOMS_RUN_POLL = 3.0                # 자동 실행할 단계가 생겼는지 보는 주기(초)
+ROOMS_WORK = DATA / "rooms-work"    # 자동 실행이 CLI 를 부르는 빈 작업 폴더 (저장소 파일을 건드리지 않게)
 
 SERVER_NAME = "jin-local-backend"
 SERVER_VERSION = "1.6"
@@ -178,7 +186,8 @@ SOURCE_MARKERS = [
 
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
-DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox")}      # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
+DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
+             ("data", "rooms-work")}                                                    # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "repo-paths.json", "rooms.json", "telegram.json"}                                  # 이 PC 의 절대 경로가 들어 있음
 
@@ -1219,6 +1228,46 @@ WORKER = CommandWorker()
 SCHEDULER = LoopScheduler()
 
 
+# ── 작업방 자동 실행 ────────────────────────────────────────────────────────
+def _room_run_settings():
+    """'실제 AI 실행 허용' 이 꺼져 있으면 자동 실행도 CLI 를 부르지 않습니다."""
+    settings = load_runtime()["settings"]
+    return {"allow": settings.get("allowLiveCli") is True, "timeout": settings.get("cliTimeoutSec")}
+
+
+def _room_run_called(account):
+    """자동 실행으로 CLI 를 부를 때도 그 계정을 맡은 팀의 오늘 호출 수를 올립니다(사용률 추정)."""
+    accounts = load_runtime()["settings"].get("agentAccounts")
+    for t in team_roster():
+        if ai_runner.account_for(t["id"], t["who"], accounts) == account:
+            bump_team(t["id"])
+            return
+
+
+def _room_run_log(message, detail="", ok=True, ms=None):
+    add_log("rooms", message, detail, ok=ok, ms=ms)
+
+
+RUNNER = None
+if rooms_runner is not None and ROOMS is not None:
+    RUNNER = rooms_runner.RoomRunner(ROOMS, _room_run_settings, ROOMS_WORK,
+                                     log=_room_run_log, on_call=_room_run_called)
+
+
+def rooms_auto_view():
+    """작업방 화면에 보여 줄 자동 실행 상태 — 스위치 · 지금 실행 중인 단계 · 에이전트 준비(경로 없이)."""
+    allowed = load_runtime()["settings"].get("allowLiveCli") is True
+    if RUNNER is None or not RUNNER.started:
+        return {"available": False, "allowed": allowed, "busy": None, "agents": {}}
+    return {"available": True, "allowed": allowed, **RUNNER.view()}
+
+
+def rooms_wake():
+    """작업방이 바뀌었을 때 자동 실행이 기다리지 않고 바로 보게 합니다."""
+    if RUNNER is not None:
+        RUNNER.wake()
+
+
 # ── 동기화 ──────────────────────────────────────────────────────────────────
 def do_sync(days=14, quick=False):
     """원천 수집 → LIVE 상태 생성. 실패해도 기존 live-state.json 은 그대로 둡니다."""
@@ -1664,6 +1713,7 @@ class Handler(BaseHTTPRequestHandler):
             rt["settings"]["allowLiveCli"] = enabled
             write_json(RUNTIME_FILE, rt)
         add_log("settings", "대표 설정 · 실제 AI 실행 " + ("켜짐" if enabled else "꺼짐"))
+        rooms_wake()                                    # 켜기를 기다리던 작업방 자동 실행이 바로 시작합니다
         return self._json({"ok": True, "allowLiveCli": enabled})
 
     def _api_telegram(self, method):
@@ -1709,7 +1759,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if method in ("GET", "HEAD"):
                 if parts == ["rooms"]:
-                    return self._json({"ok": True, **ROOMS.overview()})
+                    return self._json({"ok": True, **ROOMS.overview(), "auto": rooms_auto_view()})
                 if len(parts) == 2 and parts[0] == "rooms":
                     return self._json({"ok": True, "room": ROOMS.detail(parts[1])})
                 return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
@@ -1721,8 +1771,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(400, "bad_body", "JSON 객체로 보내 주세요")
             if parts == ["rooms"]:
                 room = ROOMS.create_room(body.get("title"), body.get("request"), body.get("steps"),
-                                         body.get("approval") or "each", new_card=bool(body.get("newCard")))
+                                         body.get("approval") or "each", new_card=bool(body.get("newCard")),
+                                         auto_run=body.get("autoRun") is True)
                 add_log("rooms", "작업방 만들기 · " + room["title"])
+                rooms_wake()
                 return self._json({"ok": True, "room": room})
             if parts == ["rooms", "open-inbox"]:
                 ROOMS.inbox.mkdir(parents=True, exist_ok=True)
@@ -1744,9 +1796,14 @@ class Handler(BaseHTTPRequestHandler):
                     room = ROOMS.revise(rid, body.get("text"))
                 elif act in ("pause", "resume", "stop"):
                     room = ROOMS.set_state(rid, act)
+                elif act == "auto":                         # 이 작업방의 자동 실행 켜기/끄기
+                    room = ROOMS.set_auto(rid, body.get("on"))
+                elif act == "run":                          # 못 한 자동 실행 다시 하기
+                    room = ROOMS.auto_retry(rid)
                 else:
                     return self._err(404, "not_found", "없는 작업방 동작입니다: " + act)
                 add_log("rooms", "작업방 %s · %s" % (act, room["title"]))
+                rooms_wake()
                 return self._json({"ok": True, "room": room})
             if parts == ["cards"]:
                 card = ROOMS.create_card(body)
@@ -1755,8 +1812,10 @@ class Handler(BaseHTTPRequestHandler):
                 card = ROOMS.update_card(parts[1], body)
                 return self._json({"ok": True, "card": card})
             if len(parts) == 3 and parts[0] == "cards" and parts[2] == "room":
-                room = ROOMS.room_from_card(parts[1], body.get("steps"), body.get("approval") or "each")
+                room = ROOMS.room_from_card(parts[1], body.get("steps"), body.get("approval") or "each",
+                                            auto_run=body.get("autoRun") is True)
                 add_log("rooms", "카드로 작업방 만들기 · " + room["title"])
+                rooms_wake()
                 return self._json({"ok": True, "room": room})
             return self._err(404, "not_found", "없는 API 입니다: " + path)
         except rooms.RoomError as e:
@@ -2182,6 +2241,11 @@ def main():
         threading.Thread(target=rooms.watch_inbox, args=(ROOMS, STOP, ROOMS_INBOX_POLL,
                                                          lambda msg: add_log("rooms", "수신함 확인 오류", msg, ok=False)),
                          name="jin-rooms-inbox", daemon=True).start()
+
+    if RUNNER is not None and not args.no_worker:
+        # 작업방 자동 실행 — '실제 AI 실행 허용' 과 그 작업방의 자동 실행이 둘 다 켜져 있을 때만 CLI 를 부릅니다.
+        threading.Thread(target=RUNNER.run_forever, args=(STOP, ROOMS_RUN_POLL),
+                         name="jin-rooms-runner", daemon=True).start()
 
     say("""
   만물인테리어 24시 AI 운영 허브 — 로컬 백엔드 v%s
