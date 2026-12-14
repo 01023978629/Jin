@@ -12,6 +12,7 @@
 - 칸반 카드는 직접 옮기거나, 작업방에 연결하면 방 진행 상태를 따라갑니다.
 
 이 모듈은 AI CLI 를 부르지 않습니다 — 요청 파일을 쓰고 답을 받기만 합니다.
+(작업방의 '자동 실행'을 켜면 scripts/rooms_runner.py 가 CLI 를 부르고, 여기에는 순서와 기록만 있습니다.)
 파일은 지우지 않고 수신함 안의 _지난요청 · _받음 · _무시 폴더로 옮깁니다.
 """
 
@@ -35,13 +36,14 @@ ID_RE = re.compile(r"^[a-z][a-z0-9]{0,15}$")
 ANSWER_RE = re.compile(r"^(?P<room>[a-z][a-z0-9]{0,15})-(?P<step>[1-9])\.answer\.md$")
 VIA_RE = re.compile(r"^\s*<!--\s*jin-via:\s*(?P<via>[a-z]{2,10})\s*-->\s*\n?")
 
-# 작업방에 세울 수 있는 에이전트. CLI 가 있는 AI 도 여기서는 수신함으로만 주고받습니다.
+# 작업방에 세울 수 있는 에이전트. CLI 가 있는 AI 도 기본은 수신함으로만 주고받습니다.
+# "cli": True 인 에이전트는 작업방의 '자동 실행'을 켜면 Jin 이 CLI 로 직접 부를 수 있습니다(scripts/rooms_runner.py).
 # 피클은 한 앱에 피클 ID 하나만 로그인되므로, 피클2~4 는 휴대폰 등 다른 기기 · 다른 ID 를 뜻합니다.
 AGENTS = [
-    {"id": "claude", "name": "클로드", "short": "클", "where": "Claude Code · 이 PC"},
-    {"id": "codex", "name": "코덱스1", "short": "코1", "where": "코덱스 앱 · 첫째 GPT 계정"},
-    {"id": "codex2", "name": "코덱스2", "short": "코2", "where": "코덱스 앱 · 둘째 GPT 계정"},
-    {"id": "codex3", "name": "코덱스3", "short": "코3", "where": "코덱스 앱 · 셋째 GPT 계정"},
+    {"id": "claude", "name": "클로드", "short": "클", "where": "Claude Code · 이 PC", "cli": True},
+    {"id": "codex", "name": "코덱스1", "short": "코1", "where": "코덱스 앱 · 첫째 GPT 계정", "cli": True},
+    {"id": "codex2", "name": "코덱스2", "short": "코2", "where": "코덱스 앱 · 둘째 GPT 계정", "cli": True},
+    {"id": "codex3", "name": "코덱스3", "short": "코3", "where": "코덱스 앱 · 셋째 GPT 계정", "cli": True},
     {"id": "pickle1", "name": "피클1", "short": "피1", "where": "이 PC 피클 앱", "open": "pickle-desktop:"},
     {"id": "pickle2", "name": "피클2", "short": "피2", "where": "다른 기기 · 다른 피클 ID"},
     {"id": "pickle3", "name": "피클3", "short": "피3", "where": "다른 기기 · 다른 피클 ID"},
@@ -49,6 +51,8 @@ AGENTS = [
 ]
 AGENT_IDS = [a["id"] for a in AGENTS]
 AGENT_NAME = {a["id"]: a["name"] for a in AGENTS}
+CLI_AGENTS = tuple(a["id"] for a in AGENTS if a.get("cli"))
+AUTO_NOTE_MAX = 300         # 자동 실행 실패 이유를 남기는 길이
 
 # 기존 팀 사슬(클로드 → 코덱스1 → 코덱스2 → 피클)과 같은 순서
 DEFAULT_STEPS = [
@@ -68,7 +72,8 @@ PRIORITIES = ("low", "normal", "high", "urgent")
 COLUMNS = ("todo", "doing", "review", "done")
 STEP_LABEL = {"todo": "대기", "waiting": "응답 대기", "review": "승인 대기", "done": "완료"}
 ROOM_LABEL = {"running": "진행 중", "paused": "일시 정지", "stopped": "중단", "done": "완료"}
-VIA_LABEL = {"file": "파일", "mcp": "MCP", "manual": "화면 등록", "api": "API", "telegram": "텔레그램"}
+VIA_LABEL = {"file": "파일", "mcp": "MCP", "manual": "화면 등록", "api": "API", "telegram": "텔레그램",
+             "auto": "자동 실행"}
 
 
 class RoomError(ValueError):
@@ -239,6 +244,7 @@ class RoomStore:
     def _start_step(self, room, step):
         step["status"] = "waiting"
         step["startedAt"] = now_iso()
+        self._new_request(step)
         self._write_request(room, step)
         self._activity(room, "%d단계 %s — %s 에게 요청을 수신함에 넣었어요" % (
             step["no"], step["name"], AGENT_NAME.get(step["agent"], step["agent"])))
@@ -281,7 +287,8 @@ class RoomStore:
             out.append({"no": i, "name": name, "agent": agent, "status": "todo", "feedback": []})
         return out
 
-    def create_room(self, title, request="", steps=None, approval="each", card_id=None, new_card=False):
+    def create_room(self, title, request="", steps=None, approval="each", card_id=None, new_card=False,
+                    auto_run=False):
         title = _short(title, MAX_TITLE, "제목")
         if not title:
             raise RoomError("bad_title", "작업방 제목을 적어 주세요")
@@ -301,10 +308,13 @@ class RoomStore:
             room = {
                 "id": self._new_id(doc, "r"), "title": title, "request": request or title,
                 "createdAt": now_iso(), "status": "running", "approval": approval, "delivery": "file",
+                "autoRun": auto_run is True,
                 "steps": step_list, "messages": [], "outputs": [], "activity": [],
             }
             self._message(room, "관리자", step_list[0]["agent"], room["request"], "request")
-            self._activity(room, "작업방을 만들었어요 (%s)" % ("단계마다 승인" if approval == "each" else "자동 진행"))
+            self._activity(room, "작업방을 만들었어요 (%s%s)" % (
+                "단계마다 승인" if approval == "each" else "자동 진행",
+                " · 클로드 · 코덱스 단계 자동 실행" if room["autoRun"] else ""))
             if new_card and card is None:
                 if len(doc["cards"]) >= MAX_CARDS:
                     raise RoomError("too_many", "카드가 너무 많습니다 (%d개까지)" % MAX_CARDS, 409)
@@ -348,6 +358,7 @@ class RoomStore:
         })
         self._message(room, AGENT_NAME.get(agent, agent), "관리자", text, "answer")
         self._close_request(room, step)
+        step.pop("auto", None)
         self._activity(room, "%d단계 %s — %s 답 받음 (%s)" % (step["no"], step["name"], AGENT_NAME.get(agent, agent),
                                                      VIA_LABEL.get(via, via)))
         if room.get("approval") == "auto":
@@ -381,6 +392,7 @@ class RoomStore:
                 self._start_step(room, step)
             else:
                 step["status"] = "waiting"
+                self._new_request(step)
                 self._write_request(room, step)
             self._save(doc)
             return self.room_view(room)
@@ -414,6 +426,154 @@ class RoomStore:
                 raise RoomError("bad_action", "pause · resume · stop 만 됩니다")
             self._save(doc)
             return self.room_view(room)
+
+    # ── 자동 실행 (scripts/rooms_runner.py 가 부릅니다) ──
+    # 단계의 "auto" 칸: 없음 = 아직 안 함 · running = CLI 실행 중 · failed = 못 함(다시 실행을 눌러야 함)
+    # · held = 일시 정지 중에 받은 답을 파일로 둠. 새 요청(_start_step · 수정 요청)이면 지웁니다.
+    @staticmethod
+    def _new_request(step):
+        """요청 글을 새로 쓸 때마다(단계 시작 · 수정 요청) 번호를 올리고 자동 실행 표시를 지웁니다.
+
+        자동 실행은 CLI 가 도는 몇 분 사이에 수정 요청이 들어왔는지를 이 번호로 가립니다."""
+        step["rev"] = int(step.get("rev") or 0) + 1
+        step.pop("auto", None)
+
+    def _auto_step(self, room, step_no, rev):
+        """자동 실행이 맡았던 그 단계 · 그 요청이 아직 답을 기다리는지."""
+        step = self.current(room)
+        if (room.get("autoRun") is True and room.get("status") in ("running", "paused") and step is not None
+                and step.get("status") == "waiting" and step["no"] == step_no
+                and int(step.get("rev") or 0) == rev and step.get("agent") in CLI_AGENTS):
+            return step
+        return None
+
+    def auto_jobs(self):
+        """자동 실행할 차례인 단계 — 오래 기다린 순서."""
+        with self.lock:
+            doc = self._load()
+        out = []
+        for room in doc["rooms"]:
+            step = self.current(room)
+            if (room.get("autoRun") is not True or room.get("status") != "running" or step is None
+                    or step.get("status") != "waiting" or step.get("agent") not in CLI_AGENTS
+                    or (step.get("auto") or {}).get("state") in ("running", "failed", "held")):
+                continue
+            out.append({"room": room["id"], "step": step["no"], "stepName": step["name"], "agent": step["agent"],
+                        "agentName": AGENT_NAME.get(step["agent"], step["agent"]), "title": room["title"],
+                        "rev": int(step.get("rev") or 0), "startedAt": step.get("startedAt", "")})
+        out.sort(key=lambda j: j["startedAt"])
+        return out
+
+    def auto_claim(self, room_id, step_no, rev):
+        """실행 중으로 표시하고 보낼 요청 글을 돌려줍니다. 그 사이 바뀌었으면 None."""
+        with self.lock:
+            doc = self._load()
+            room = next((r for r in doc["rooms"] if r.get("id") == room_id), None)
+            step = self._auto_step(room, step_no, rev) if room is not None else None
+            if step is None or room.get("status") != "running" or (step.get("auto") or {}).get("state"):
+                return None
+            step["auto"] = {"state": "running", "at": now_iso()}
+            self._activity(room, "%d단계 %s — Jin 이 %s 을(를) 직접 실행해요 (자동 실행)" % (
+                step["no"], step["name"], AGENT_NAME.get(step["agent"], step["agent"])))
+            try:
+                text = self.request_path(room, step).read_text(encoding="utf-8")
+            except OSError:
+                text = self._request_text(room, step)
+            self._save(doc)
+            return text
+
+    def auto_finish(self, room_id, step_no, rev, text):
+        """CLI 가 쓴 답을 반영합니다. accepted · held(일시 정지 중 — 파일로 둠) · stale(쓰지 않음) 을 돌려줍니다."""
+        text = str(text or "").replace("\r\n", "\n").replace("\x00", "").strip()[:MAX_TEXT]
+        with self.lock:
+            doc = self._load()
+            room = next((r for r in doc["rooms"] if r.get("id") == room_id), None)
+            if room is None:
+                return "stale"
+            step = self._auto_step(room, step_no, rev)
+            if step is None or not text:
+                self._activity(room, "%d단계 — 자동 실행 답은 쓰지 않았어요 (그 사이 단계가 바뀌었어요)" % step_no)
+                self._save(doc)
+                return "stale"
+            if room.get("status") == "paused":
+                self.write_answer_file(room_id, step_no, text, "auto")
+                step["auto"] = {"state": "held", "at": now_iso()}
+                self._activity(room, "%d단계 %s — 자동 실행 답을 받아 두었어요 (일시 정지 중 — 다시 시작하면 반영)" % (
+                    step["no"], step["name"]))
+                self._save(doc)
+                return "held"
+            self._accept(room, text, None, "auto")
+            self._save(doc)
+            return "accepted"
+
+    def auto_fail(self, room_id, step_no, rev, reason):
+        """CLI 를 못 불렀거나 답이 없을 때 — 단계는 답을 기다리는 채로 두고 이유만 남깁니다(스스로 다시 하지 않음)."""
+        note = " ".join(str(reason or "").split())[:AUTO_NOTE_MAX] or "이유를 알 수 없습니다"
+        with self.lock:
+            doc = self._load()
+            room = next((r for r in doc["rooms"] if r.get("id") == room_id), None)
+            step = self._auto_step(room, step_no, rev) if room is not None else None
+            if step is None:
+                return False
+            step["auto"] = {"state": "failed", "at": now_iso(), "note": note}
+            self._activity(room, "%d단계 %s — 자동 실행을 못 했어요: %s" % (step["no"], step["name"], note))
+            self._save(doc)
+            return True
+
+    def auto_retry(self, room_id):
+        """못 한 자동 실행을 다시 하게 합니다(화면의 [다시 실행])."""
+        with self.lock:
+            doc = self._load()
+            room = self._room(doc, room_id)
+            step = self.current(room)
+            if (room.get("status") not in ("running", "paused") or step is None or step.get("status") != "waiting"
+                    or step.get("agent") not in CLI_AGENTS):
+                raise RoomError("not_waiting", "자동 실행할 단계가 없습니다", 409)
+            if room.get("autoRun") is not True:
+                raise RoomError("auto_off", "이 작업방은 자동 실행이 꺼져 있습니다", 409)
+            state = (step.get("auto") or {}).get("state")
+            if state == "running":
+                raise RoomError("auto_running", "지금 실행하고 있습니다", 409)
+            if state == "held":
+                raise RoomError("auto_held", "받아 둔 답이 있습니다 — 다시 시작하면 반영됩니다", 409)
+            if state != "failed":
+                raise RoomError("auto_queued", "이미 실행을 기다리고 있습니다", 409)
+            step.pop("auto", None)
+            self._activity(room, "%d단계 %s — 자동 실행을 다시 해요" % (step["no"], step["name"]))
+            self._save(doc)
+            return self.room_view(room)
+
+    def set_auto(self, room_id, on):
+        """작업방의 자동 실행을 켜고 끕니다. 끄면 이미 시작한 실행의 답은 쓰지 않습니다."""
+        if type(on) is not bool:
+            raise RoomError("bad_on", "on 값은 true 또는 false 여야 합니다")
+        with self.lock:
+            doc = self._load()
+            room = self._room(doc, room_id)
+            if room.get("status") not in ("running", "paused"):
+                raise RoomError("room_closed", "끝났거나 중단된 작업방입니다", 409)
+            if (room.get("autoRun") is True) != on:
+                room["autoRun"] = on
+                step = self.current(room)
+                if step is not None and (step.get("auto") or {}).get("state") != "held":
+                    step.pop("auto", None)
+                self._activity(room, "자동 실행 " + ("켬 — 클로드 · 코덱스 단계는 Jin 이 직접 실행해요" if on else "끔"))
+                self._save(doc)
+            return self.room_view(room)
+
+    def auto_reset(self):
+        """서버를 다시 켰을 때 — 지난번에 '실행 중'으로 남은 표시를 지워 다시 하게 합니다."""
+        with self.lock:
+            doc = self._load()
+            n = 0
+            for room in doc["rooms"]:
+                for step in room.get("steps", []):
+                    if (step.get("auto") or {}).get("state") == "running":
+                        step.pop("auto", None)
+                        n += 1
+            if n:
+                self._save(doc)
+            return n
 
     # ── 수신함에서 답 가져오기 ──
     def ingest(self):
@@ -518,12 +678,12 @@ class RoomStore:
             self._save(doc)
             return self.card_view(card, doc)
 
-    def room_from_card(self, card_id, steps=None, approval="each"):
+    def room_from_card(self, card_id, steps=None, approval="each", auto_run=False):
         with self.lock:
             doc = self._load()
             card = self._find(doc["cards"], card_id, "카드")
             title, desc = card["title"], card.get("desc") or card["title"]
-        return self.create_room(title, desc, steps, approval, card_id=card_id)
+        return self.create_room(title, desc, steps, approval, card_id=card_id, auto_run=auto_run)
 
     # ── 보기 ──
     @staticmethod
@@ -561,6 +721,7 @@ class RoomStore:
         st = self.current(room)
         view = {k: room.get(k) for k in ("id", "title", "status", "approval", "delivery", "createdAt", "doneAt", "cardId")}
         view["statusLabel"] = self._room_label(room)
+        view["autoRun"] = room.get("autoRun") is True
         view["steps"] = [dict(s, label=STEP_LABEL.get(s.get("status"), s.get("status")),
                               agentName=AGENT_NAME.get(s["agent"], s["agent"])) for s in room.get("steps", [])]
         view["current"] = st["no"] if st else None

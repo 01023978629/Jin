@@ -32,3 +32,5 @@ data/rooms.json
 data/rooms-inbox/
 # 텔레그램 봇 토큰 · 연결한 휴대폰
 data/telegram.json
+# 작업방 자동 실행이 CLI 를 부르는 빈 작업 폴더
+data/rooms-work/

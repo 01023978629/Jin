@@ -81,6 +81,8 @@ start_jin.bat                      # 또는 scripts\register_task.ps1 로 로그
 
 기존 화면 옆에 붙는 탭입니다. 요청 하나를 클로드 → 코덱스 → 피클이 단계마다 넘겨받고(수신함 파일 · MCP · 화면 등록),
 단계마다 대표님이 승인합니다. 칸반 보드의 카드는 직접 옮기거나 작업방 진행을 따라갑니다.
+작업방의 **자동 실행**을 켜면 클로드 · 코덱스 단계는 Jin 이 CLI 를 직접 불러 답을 받아 옵니다(`scripts/rooms_runner.py`) —
+설정의 '실제 AI 실행 허용' 이 켜져 있을 때만 부르고, 글로 된 답만 받습니다.
 자세한 내용은 [docs/ROOMS.md](docs/ROOMS.md).
 
 ## 1. 일별 루프 `#loop`
@@ -486,6 +488,7 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
 | `tests/test_account_usage.py` | 계정 사용량 읽기 (PR #2) |
 | `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일 차단 · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 · 이 PC 의 `live-state.local.json` 을 대신 내보내고 저장소 파일은 그대로 |
 | `tests/test_rooms_followups.py` | 작업방 · 텔레그램 뒷손질 — 한 휴대폰이 막혀도 다른 휴대폰 · 받기는 계속 · 화면을 닫아도 답 파일 반영(실제 서버) · cp949 콘솔에서 서버 · 진단 스크립트가 멈추지 않음. 와이파이 공개 모드에서 이 PC 화면만 통과하는지는 `tests/test_rooms_review.py` |
+| `tests/test_rooms_autorun.py` | 작업방 자동 실행 — 진짜 AI 는 부르지 않고 가짜 `claude` · `codex` 로 확인. 스위치가 꺼져 있으면 부르지 않음 · 한 번에 하나씩 오래 기다린 순서 · 수정 요청/중단/화면 등록 뒤 늦게 온 답은 버림 · 일시 정지 중 답은 두었다가 반영 · 실패하면 스스로 다시 하지 않음 · 코덱스는 읽기 전용 · 실제 서버에서 답 등록까지 |
 | `tests/test_kakaobot_status.py` | 카톡봇 상태 요약(켜짐 · 꺼짐 · 멈춤 · 방 오류 · 사진 작업 · 깨진 파일) · LIVE 연결 줄 · **방 이름 · 오류 글이 밖으로 안 나가는지** |
 
 - 진짜 `data/` 파일, 홈 폴더의 계정 기록, 네트워크는 건드리지 않습니다. `/api/sync` 는 외부 명령을 부르므로 돌리지 않습니다.
