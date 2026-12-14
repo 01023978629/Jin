@@ -35,6 +35,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kakaobot_status                                      # noqa: E402
+from console import safe_console                            # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 
@@ -133,6 +134,7 @@ def collect_kakaobot(out):
 
 
 def main():
+    safe_console()
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="sources")
     ap.add_argument("--days", type=int, default=14)

@@ -51,3 +51,10 @@ jobs:
 
       - name: 단위 · API 통합 테스트
         run: python -m unittest discover -s tests -v
+
+      # 한글 윈도우에서 출력을 파일 · 다른 프로그램으로 넘기면 글자판이 cp949 가 됩니다.
+      # 그때 못 찍는 글자(— · ✓)로 멈추지 않는지 같은 테스트를 한 번 더 돌려 확인합니다.
+      - name: 한글 윈도우 콘솔(cp949)로 한 번 더
+        env:
+          PYTHONIOENCODING: cp949
+        run: python -m unittest discover -s tests

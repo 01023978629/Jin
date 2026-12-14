@@ -157,6 +157,7 @@ scripts/ai_runner.py              AI 실행 엔진 (코딩 · 동기화 · PC �
 scripts/account_usage.py          계정 사용량 읽기 (로컬 전용)
 scripts/doctor.py                 PC 환경 자가 진단 (python · git · gh · CLI · LIVE 데이터 · 원천 · 쓰기 · 포트 · HTTP 가드)
 scripts/kakaobot_status.py        카톡봇 켜짐 · 멈춤 · 방 오류 개수 요약 (읽기만 · 이름 없음)
+scripts/console.py                콘솔 출력 도우미 — cp949 콘솔이 못 찍는 글자로 스크립트가 멈추지 않게
 scripts/register_task.ps1         Windows 작업 스케줄러에 JinServer 상주 등록 / 해제 / 상태
 docs/LIVE-DATA.md      연동 구조 · 갱신 방법 · 무엇이 실제 값인지
 data/runtime-state.json  (서버가 만듦 · Git 제외) 지시 큐 · 승인 결정 · 설정
@@ -250,6 +251,8 @@ LIVE `manmul-jin.v5.live` · DEMO `manmul-jin.v5.demo` (고른 모드는 `manmul
   새 파일은 임시 파일에 만든 뒤 형식·개인정보 검사를 통과해야 바꿔치기합니다.
 - 런타임 파일 3종은 `.gitignore` 에 있어 커밋되지 않습니다. 서버가 없으면 화면은 지금처럼 `localStorage` 로 계속 돕니다.
 - 서버는 기본 `127.0.0.1` 에만 열립니다. 같은 와이파이에 공개하려면 `--host 0.0.0.0` 을 직접 주세요.
+  공개해도 계정 사용량 · 텔레그램 설정 · 실제 AI 실행 스위치 · AI 계정 설정 · 작업방/칸반 바꾸기는
+  이 PC 의 화면(주소창 `127.0.0.1` · `localhost`)에서만 됩니다 — 요청을 보낸 주소가 이 PC 자신인지 봅니다.
 
 **검증 (2026-12-12)** — 서버를 실제로 띄우고 Playwright 로 PC 1280×800 · 모바일 390×844 **43/43 통과**:
 `/api/health` 배지 · `↻ 지금 동기화` → `/api/sync` → 실행 로그 증가 · 지시가 `command-queue.json` 에 기록 ·
@@ -482,8 +485,11 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
 | `tests/test_loop_engine.py` · `tests/test_server_loop.py` | v5.6 루프 규칙 · 판정 · 일시정지 (함수 단위) |
 | `tests/test_account_usage.py` | 계정 사용량 읽기 (PR #2) |
 | `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일 차단 · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 · 이 PC 의 `live-state.local.json` 을 대신 내보내고 저장소 파일은 그대로 |
+| `tests/test_rooms_followups.py` | 작업방 · 텔레그램 뒷손질 — 한 휴대폰이 막혀도 다른 휴대폰 · 받기는 계속 · 화면을 닫아도 답 파일 반영(실제 서버) · cp949 콘솔에서 서버 · 진단 스크립트가 멈추지 않음. 와이파이 공개 모드에서 이 PC 화면만 통과하는지는 `tests/test_rooms_review.py` |
 | `tests/test_kakaobot_status.py` | 카톡봇 상태 요약(켜짐 · 꺼짐 · 멈춤 · 방 오류 · 사진 작업 · 깨진 파일) · LIVE 연결 줄 · **방 이름 · 오류 글이 밖으로 안 나가는지** |
 
 - 진짜 `data/` 파일, 홈 폴더의 계정 기록, 네트워크는 건드리지 않습니다. `/api/sync` 는 외부 명령을 부르므로 돌리지 않습니다.
 - GitHub Actions(`.github/workflows/tests.yml`)가 push · PR 마다 Linux · Windows × Python 3.10 · 3.12 에서 위 검사와 `node --check` 를 돌립니다.
+  같은 테스트를 콘솔 글자판을 cp949 로 바꿔 한 번 더 돌립니다 — 한글 윈도우에서 출력을 파일 · 다른 프로그램으로 넘길 때
+  `—` · `✓` 같은 글자로 멈추는 일을 미리 잡습니다(`PYTHONIOENCODING=cp949 python -m unittest discover -s tests`).
 - 화면(Playwright) 전수 검사 스크립트(`test_v56_ui.py` 등)는 아직 저장소 밖에 있습니다. 찾으면 `tests/ui/` 로 옮겨 주세요.

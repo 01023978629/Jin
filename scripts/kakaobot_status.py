@@ -242,6 +242,8 @@ def detail_text(s):
 
 
 def main():
+    from console import safe_console       # 스크립트로 띄울 때만 씁니다(같은 폴더)
+    safe_console()
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--dir", help="카톡봇 폴더 (기본: 자동으로 찾음)")

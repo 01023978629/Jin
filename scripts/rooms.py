@@ -663,3 +663,24 @@ class RoomStore:
             f.write("<!-- jin-via: %s -->\n%s\n" % (via if via in VIA_LABEL else "file", text))
         os.replace(tmp, path)
         return str(path)
+
+
+def watch_inbox(store, stop_event, interval=6.0, log=None):
+    """서버 백그라운드 스레드 — Jin 화면을 열어 두지 않아도 수신함의 답 파일을 반영합니다.
+
+    파일 · MCP 로 온 답은 누군가 ingest() 를 불러야 작업방에 들어갑니다. Jin 화면이 /api/rooms 를
+    읽을 때만 부르면, PC 화면을 닫아 둔 동안에는 답이 와도 '승인 대기'로 넘어가지 않아
+    휴대폰(텔레그램)으로 승인 알림과 다음 단계 요청이 가지 않습니다.
+    같은 오류가 이어지면 한 번만 알립니다."""
+    last = ""
+    while True:
+        try:
+            store.ingest()
+            last = ""
+        except Exception as e:                           # noqa: BLE001
+            msg = e.message if isinstance(e, RoomError) else type(e).__name__
+            if log and msg != last:
+                log(msg)
+            last = msg
+        if stop_event.wait(interval):
+            return

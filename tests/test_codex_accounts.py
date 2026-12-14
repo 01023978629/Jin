@@ -332,10 +332,11 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
 
 
 class AgentSettingsServerTest(unittest.TestCase):
-    def test_post_requires_loopback_binding(self):
-        # 요청 처리기에 공개 바인딩 주소만 전달합니다. 실제 소켓은 열지 않습니다.
+    def test_post_requires_this_pc(self):
+        # 와이파이에 연 서버(0.0.0.0)에 다른 기기가 보낸 요청입니다. 실제 소켓은 열지 않습니다.
         handler = server.Handler.__new__(server.Handler)
         handler.server = SimpleNamespace(server_address=("0.0.0.0", 49152))
+        handler.client_address = ("192.168.0.23", 50000)
         handler.path = AGENT_SETTINGS
         with patch.object(handler, "_read_body", return_value=b'{"cliTimeoutSec": 1200}'), \
                 patch.object(handler, "_body", side_effect=AssertionError("설정을 저장하면 안 됩니다")), \

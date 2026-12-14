@@ -37,11 +37,30 @@ MAP_KEEP = 600
 DRAFT_MAX = 200_000
 PAIR_MINUTES = 10
 DEFAULT_AGENTS = ["pickle2", "pickle3", "pickle4"]
+# 한 휴대폰에만 해당하는 보내기 오류 — 400(대화방 없음) · 403(봇 차단 · 계정 없어짐) · 429(잠시 막힘).
+# 이런 오류는 그 휴대폰만 쉬게 하고, 다른 휴대폰으로 보내기와 받기는 계속합니다.
+CHAT_ERROR_CODES = (400, 403, 429)
+HOLD_FIRST = 30               # 처음 쉬는 초 — 실패할 때마다 두 배
+HOLD_MAX = 900
+HOLD_RETRY_MAX = 3600         # 텔레그램이 기다리라고 한 시간은 이만큼까지 따릅니다
 CMD_RE = re.compile(r"^/(\S+)(?:@\S+)?\s*(.*)$", re.S)
 
 
 class TelegramError(Exception):
-    pass
+    """code 는 텔레그램이 돌려준 오류 번호(400 · 403 · 429 …)입니다. 닿지 못했으면 None.
+    retry_after 는 429 일 때 텔레그램이 기다리라고 한 초입니다."""
+
+    def __init__(self, message="", code=None, retry_after=None):
+        super().__init__(message)
+        self.code = code
+        self.retry_after = retry_after
+
+
+def _int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def http_transport(token):
@@ -58,11 +77,15 @@ def http_transport(token):
             try:
                 doc = json.loads(e.read().decode("utf-8"))
             except Exception:                         # noqa: BLE001
-                raise TelegramError("텔레그램 HTTP %d" % e.code) from None
+                raise TelegramError("텔레그램 HTTP %d" % e.code, e.code) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise TelegramError("텔레그램에 닿지 못했습니다 (%s)" % type(e).__name__) from None
+        if not isinstance(doc, dict):
+            raise TelegramError("텔레그램 답을 읽지 못했습니다")
         if not doc.get("ok"):
-            raise TelegramError("텔레그램: %s" % str(doc.get("description") or "오류")[:120].replace(token, "***"))
+            params = doc.get("parameters") if isinstance(doc.get("parameters"), dict) else {}
+            raise TelegramError("텔레그램: %s" % str(doc.get("description") or "오류")[:120].replace(token, "***"),
+                                _int(doc.get("error_code")), _int(params.get("retry_after")))
         return doc.get("result")
 
     return call
@@ -109,6 +132,9 @@ class TelegramRelay:
         self._token_seen = None
         self.last_error = ""
         self.last_ok = ""
+        self.clock = time.monotonic
+        self._hold = {}          # 보내기가 막힌 휴대폰 — {대화방 id: {until, fails, code}} (메모리에만 둡니다)
+        self._notices = []       # 서버 로그에 한 번씩 남길 글
 
     # ── 설정 파일 ──
     def _load(self):
@@ -156,7 +182,8 @@ class TelegramRelay:
                 "bot": (doc.get("bot") or {}).get("username", ""),
                 "chats": [{"key": _chat_key(c["id"]), "mask": _mask(c["id"]),
                            "name": c.get("name", ""), "agents": c.get("agents", []),
-                           "approvals": bool(c.get("approvals", True)), "pairedAt": c.get("pairedAt", "")}
+                           "approvals": bool(c.get("approvals", True)), "pairedAt": c.get("pairedAt", ""),
+                           "sendError": self._send_error(c["id"])}
                           for c in doc.get("chats", [])],
                 "pairing": pairing,
                 "lastError": self.last_error,
@@ -177,6 +204,7 @@ class TelegramRelay:
             doc = self._load()
             if doc.get("token") != token:
                 doc.update({"offset": 0, "sent": {}, "msgmap": {}, "drafts": {}})
+                self._hold.clear()
             doc["token"] = token
             doc["bot"] = {"username": (me or {}).get("username", ""), "id": (me or {}).get("id")}
             self._save(doc)
@@ -190,6 +218,7 @@ class TelegramRelay:
             doc.update({"token": "", "bot": {}, "offset": 0, "sent": {}, "msgmap": {}, "drafts": {}, "pair": {}})
             self._save(doc)
             self._call = self._token_seen = None
+            self._hold.clear()
         return self.status()
 
     def start_pairing(self):
@@ -232,6 +261,7 @@ class TelegramRelay:
             chat = self._chat_by_key(doc, key)
             doc["chats"] = [c for c in doc["chats"] if c is not chat]
             self._save(doc)
+            self._hold.pop(str(chat["id"]), None)
         return self.status()
 
     # ── 보내기 ──
@@ -242,7 +272,51 @@ class TelegramRelay:
         if reply_to:
             params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
         res = self._api(doc)("sendMessage", params, 20)
+        self._hold.pop(str(chat_id), None)           # 보내졌으면 그 휴대폰은 다시 정상입니다
         return (res or {}).get("message_id")
+
+    # ── 한 휴대폰만 막혔을 때 ──
+    def _held(self, chat_id):
+        hold = self._hold.get(str(chat_id))
+        return bool(hold) and self.clock() < hold["until"]
+
+    def _send_failed(self, chat_id, error, prior=None):
+        """한 휴대폰으로 보내기가 실패했을 때 부릅니다.
+
+        그 휴대폰에만 해당하는 오류면 그 휴대폰을 잠시 쉬게 하고 True 를 돌려줍니다(다른 휴대폰 · 받기는 계속).
+        토큰 · 네트워크처럼 모두에게 해당하는 오류면 False — 부른 쪽이 그대로 올려 보냅니다.
+        prior 는 보내기 전의 쉬는 기록입니다 — 머리글만 가고 본문이 막히는 일이 되풀이돼도 쉬는 시간이 늘게 합니다."""
+        if error.code not in CHAT_ERROR_CODES:
+            return False
+        key = str(chat_id)
+        hold = dict(prior or self._hold.get(key) or {"fails": 0})
+        hold["fails"] += 1
+        if error.retry_after and error.retry_after > 0:
+            wait = min(error.retry_after + 1, HOLD_RETRY_MAX)
+        else:
+            wait = min(HOLD_FIRST * 2 ** min(hold["fails"] - 1, 10), HOLD_MAX)
+        hold.update({"until": self.clock() + wait, "code": error.code})
+        self._hold[key] = hold
+        if hold["fails"] == 1:
+            self._notices.append("휴대폰 %s 로 보내지 못했습니다(텔레그램 %d) — 다른 휴대폰으로 보내기와 받기는 계속합니다"
+                                 % (_mask(chat_id), error.code))
+        return True
+
+    def _send_error(self, chat_id):
+        """화면에 보여 줄 한 줄 — 그 휴대폰으로 보내기가 막혀 있을 때만."""
+        hold = self._hold.get(str(chat_id))
+        if not hold:
+            return ""
+        if hold["code"] == 429:
+            return "텔레그램이 보내기를 잠시 막았어요. 조금 뒤 다시 보냅니다." if self.clock() < hold["until"] else ""
+        if hold["code"] == 403:
+            return "이 휴대폰에서 봇이 차단됐거나 대화가 지워졌어요. 그 휴대폰 텔레그램에서 봇에게 /start 를 보내 주세요."
+        return "이 휴대폰으로 보내지 못했어요. 계속되면 연결을 지우고 다시 연결해 주세요."
+
+    def take_notices(self):
+        with self.lock:
+            notes, self._notices = self._notices, []
+        return notes
 
     def _remember(self, doc, chat_id, msg_id, key):
         if msg_id is None:
@@ -284,19 +358,22 @@ class TelegramRelay:
                 if req.get("paused"):
                     continue
                 for chat in doc["chats"]:
-                    if req["agent"] not in chat.get("agents", []):
+                    if req["agent"] not in chat.get("agents", []) or self._held(chat["id"]):
                         continue
                     mark = "w|%s|%s|%s|%s" % (chat["id"], req["room"], req["step"], req.get("startedAt", ""))
                     if mark in doc["sent"]:
                         continue
                     doc["sent"][mark] = now_iso()
                     self._save(doc)                  # 보내다 죽어도 두 번 보내지 않게 먼저 적습니다
+                    prior = self._hold.get(str(chat["id"]))
                     try:
                         self._send_request(doc, chat, req)
-                    except TelegramError:
+                    except TelegramError as e:
                         doc["sent"].pop(mark, None)   # 못 보냈으면 다음에 다시
                         self._save(doc)
-                        raise
+                        if not self._send_failed(chat["id"], e, prior):
+                            raise
+                        continue                      # 이 휴대폰만 쉬고 다른 휴대폰으로는 계속 보냅니다
                     except RoomError:
                         # 그사이 단계가 닫혔습니다(답 · 승인 · 중단) — 표시를 지우고 다음 요청으로 넘어갑니다.
                         doc["sent"].pop(mark, None)
@@ -305,19 +382,22 @@ class TelegramRelay:
                     n += 1
             for rv in self.store.pending_reviews():
                 for chat in doc["chats"]:
-                    if not chat.get("approvals", True):
+                    if not chat.get("approvals", True) or self._held(chat["id"]):
                         continue
                     mark = "r|%s|%s|%s|%s" % (chat["id"], rv["room"], rv["step"], rv.get("answerAt", ""))
                     if mark in doc["sent"]:
                         continue
                     doc["sent"][mark] = now_iso()
                     self._save(doc)
+                    prior = self._hold.get(str(chat["id"]))
                     try:
                         self._send_review(doc, chat, rv)
-                    except TelegramError:
+                    except TelegramError as e:
                         doc["sent"].pop(mark, None)   # 못 보냈으면 다음에 다시
                         self._save(doc)
-                        raise
+                        if not self._send_failed(chat["id"], e, prior):
+                            raise
+                        continue
                     n += 1
             if len(doc["sent"]) > MAP_KEEP:
                 for k in sorted(doc["sent"], key=lambda k: doc["sent"][k])[: len(doc["sent"]) - MAP_KEEP]:
@@ -526,3 +606,6 @@ def run_forever(relay, stop_event, log=None):
             backoff = min(backoff * 2, 120)
         else:
             time.sleep(0.2)
+        for note in relay.take_notices():            # 한 휴대폰만 막혔다는 글은 한 번씩만 남깁니다
+            if log:
+                log(note)

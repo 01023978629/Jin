@@ -47,6 +47,7 @@ LIVE_LOCAL = DATA / "live-state.local.json"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kakaobot_status                                    # noqa: E402
+from console import fits, safe_console                     # noqa: E402
 
 NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
@@ -287,13 +288,15 @@ def main():
     ap.add_argument("--port", type=int, default=8765, help="확인할 로컬 서버 포트 (기본 8765)")
     ap.add_argument("--json", action="store_true", help="JSON 만 출력")
     args = ap.parse_args()
+    safe_console()
 
     doc = run_checks(port=args.port)
     if args.json:
         print(json.dumps(doc, ensure_ascii=False))
         return 0 if doc["ok"] else 2
 
-    mark = {OK: "✓", WARN: "!", FAIL: "✗", SKIP: "‑"}
+    # 콘솔(cp949 등)이 못 찍는 표시는 글자로 바꿉니다
+    mark = {OK: fits("✓", "OK"), WARN: "!", FAIL: fits("✗", "X"), SKIP: fits("‑", "-")}
     print("Jin PC 환경 진단 · %s · 포트 %d" % (doc["at"][11:16], doc["port"]))
     print("─" * 52)
     for c in doc["checks"]:
