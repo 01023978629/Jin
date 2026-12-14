@@ -4678,7 +4678,7 @@
           return '<label class="tg-ag"><input type="checkbox" data-rchange="tg-agent" data-key="' + esc(c.key) + '" data-agent="' + esc(a.id) + '"' +
             (c.agents.indexOf(a.id) >= 0 ? ' checked' : '') + '>' + esc(a.name) + '</label>';
         }).join('');
-        return '<div class="tg-chat"><div class="tg-chat-h"><b>' + esc(c.name) + '</b><em>' + esc(c.key) + ' · ' + esc(rmTime(c.pairedAt)) + ' 연결</em>' +
+        return '<div class="tg-chat"><div class="tg-chat-h"><b>' + esc(c.name) + '</b><em>' + esc(c.mask || c.key) + ' · ' + esc(rmTime(c.pairedAt)) + ' 연결</em>' +
           '<button class="rm-stop" data-ract="tg-remove" data-key="' + esc(c.key) + '">' + icon('x') + '연결 끊기</button></div>' +
           '<div class="tg-ags">' + boxes + '</div>' +
           '<label class="rm-radio"><input type="checkbox" data-rchange="tg-appr" data-key="' + esc(c.key) + '"' + (c.approvals ? ' checked' : '') + '> 승인 대기 알림 받기</label></div>';

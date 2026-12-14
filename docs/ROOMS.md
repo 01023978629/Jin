@@ -46,8 +46,10 @@
 - ✅ 승인 대기가 오면 **[승인 · 다음 단계]**, 고칠 점은 그 메시지에 **답장** → 수정 요청.
 - `/목록` · `/요청 r1`(다시 받기) · `/승인 r1` · `/수정 r1 고칠 점` · `/도움`.
 
-연결 안 된 대화방의 메시지 · 버튼은 무시합니다. 글은 텔레그램 서버를 거치므로 요청에 고객 이름 · 동호수 · 전화번호를 넣지 않습니다.
+연결 안 된 대화방의 메시지 · 버튼은 무시합니다. 연결 코드가 뜬 10분 동안만 `/start 코드` 로 새 휴대폰을 붙일 수 있고, 코드는 한 번 쓰면 사라집니다.
+글은 텔레그램 서버를 거치므로 요청에 고객 이름 · 동호수 · 전화번호를 넣지 않습니다.
 서버를 `--no-worker` 로 띄우거나 `JIN_TELEGRAM_OFF=1` 이면 중계는 돌지 않습니다.
+서버를 `--host 0.0.0.0` 로 와이파이에 열어도 `/api/telegram` 은 이 PC 화면에서만 열립니다(연결 코드 · 휴대폰 이름이 밖으로 나가지 않게).
 
 ## MCP 등록 예
 
@@ -85,4 +87,4 @@ args = ["-3", "C:\\work\\github-jin\\scripts\\rooms_mcp.py"]
 | `POST /api/rooms/<id>/approve` · `revise {text}` · `pause` · `resume` · `stop` | 진행 |
 | `POST /api/rooms/open-inbox` | 이 PC 에서 수신함 폴더 열기 |
 | `POST /api/cards` · `/api/cards/<id>` · `/api/cards/<id>/room` | 카드 만들기 · 고치기 · 작업방 연결 |
-| `GET/POST /api/telegram` | 텔레그램 상태 · `{action: token/clear/pair/chat/remove}` (토큰은 돌려주지 않음) |
+| `GET/POST /api/telegram` | 텔레그램 상태 · `{action: token/clear/pair/chat/remove}` (토큰은 돌려주지 않음, 보기 · 바꾸기 모두 이 PC 화면에서만) |

@@ -15,6 +15,7 @@
 표준 라이브러리만 씁니다. 네트워크는 api.telegram.org 한 곳뿐입니다.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -88,8 +89,14 @@ def chunks(text, size=CHUNK):
 
 
 def _mask(chat_id):
+    """화면에 보여 주는 이름표 — 대화방 id 끝 세 자리만."""
     s = str(chat_id)
     return "…" + s[-3:]
+
+
+def _chat_key(chat_id):
+    """화면이 돌려보내는 열쇠 — 끝 세 자리가 같은 휴대폰이 둘 있어도 서로 다른 값입니다."""
+    return hashlib.sha1(("jin-chat-%s" % chat_id).encode("utf-8")).hexdigest()[:10]
 
 
 class TelegramRelay:
@@ -147,7 +154,8 @@ class TelegramRelay:
             return {
                 "configured": bool(doc.get("token")),
                 "bot": (doc.get("bot") or {}).get("username", ""),
-                "chats": [{"key": _mask(c["id"]), "name": c.get("name", ""), "agents": c.get("agents", []),
+                "chats": [{"key": _chat_key(c["id"]), "mask": _mask(c["id"]),
+                           "name": c.get("name", ""), "agents": c.get("agents", []),
                            "approvals": bool(c.get("approvals", True)), "pairedAt": c.get("pairedAt", "")}
                           for c in doc.get("chats", [])],
                 "pairing": pairing,
@@ -199,7 +207,7 @@ class TelegramRelay:
 
     def _chat_by_key(self, doc, key):
         for c in doc.get("chats", []):
-            if _mask(c["id"]) == key:
+            if _chat_key(c["id"]) == key:
                 return c
         raise RoomError("not_found", "연결된 휴대폰이 아닙니다", 404)
 
@@ -289,6 +297,11 @@ class TelegramRelay:
                         doc["sent"].pop(mark, None)   # 못 보냈으면 다음에 다시
                         self._save(doc)
                         raise
+                    except RoomError:
+                        # 그사이 단계가 닫혔습니다(답 · 승인 · 중단) — 표시를 지우고 다음 요청으로 넘어갑니다.
+                        doc["sent"].pop(mark, None)
+                        self._save(doc)
+                        continue
                     n += 1
             for rv in self.store.pending_reviews():
                 for chat in doc["chats"]:
@@ -321,6 +334,7 @@ class TelegramRelay:
         updates = call("getUpdates", {"offset": offset, "timeout": timeout,
                                       "allowed_updates": ["message", "callback_query"]}, timeout + 15) or []
         handled = 0
+        first_error = None
         for upd in updates:
             with self.lock:
                 doc = self._load()
@@ -331,14 +345,22 @@ class TelegramRelay:
                     elif "message" in upd:
                         self._on_message(doc, upd["message"])
                     handled += 1
-                except TelegramError:
-                    raise
+                except TelegramError as e:
+                    # 답장 보내기가 실패해도 이 메시지는 처리한 것으로 남깁니다.
+                    # (남기지 않으면 텔레그램이 같은 메시지를 다시 보내 같은 답이 두 번 들어갑니다)
+                    first_error = first_error or e
                 except RoomError as e:
+                    note = "⚠️ " + e.message
                     chat_id = ((upd.get("message") or {}).get("chat") or {}).get("id") or \
                         (((upd.get("callback_query") or {}).get("message") or {}).get("chat") or {}).get("id")
-                    if chat_id and self._paired(doc, chat_id):
-                        self._send(doc, chat_id, "⚠️ " + e.message)
-                self._save(doc)
+                    try:
+                        if chat_id and self._paired(doc, chat_id):
+                            self._send(doc, chat_id, note)
+                    except TelegramError as send_error:
+                        first_error = first_error or send_error
+                self._save(doc)             # 처리 결과와 offset 을 같이 남깁니다
+        if first_error is not None:
+            raise first_error               # 쉬는 시간은 부르는 쪽(run_forever)이 정합니다
         self.last_ok = now_iso()
         self.last_error = ""
         return handled
