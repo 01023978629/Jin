@@ -498,7 +498,7 @@ class DroidPodLink:
         auth, pend = doc["auth"], doc["pending"]
         scope = str(auth.get("scope") or "") if auth.get("access") else ""
         pairing = None
-        if pend.get("userCode"):
+        if pend.get("userCode") and self.clock() < float(pend.get("expiresAt") or 0):   # 시간이 지난 요청 코드는 보여 주지 않습니다
             pairing = {"userCode": pend.get("userCode", ""),
                        "verifyUrl": pend.get("verifyComplete") or pend.get("verifyUri", ""),
                        "verifyBase": pend.get("verifyUri", ""), "until": _iso(pend.get("expiresAt")),
@@ -630,7 +630,7 @@ class DroidPodLink:
             url = doc["url"]
             if not url:
                 raise RoomError("no_url", "먼저 휴대폰의 MCP 주소를 넣어 주세요", 409)
-            if doc["pending"]:
+            if doc["pending"] and self.clock() < float(doc["pending"].get("expiresAt") or 0):
                 raise RoomError("pairing", "이미 연결을 기다리고 있어요 — 끝나거나 [연결 취소] 뒤에 다시 해 주세요", 409)
             origin = origin_of(url)
             if not origin:
