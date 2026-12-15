@@ -271,16 +271,45 @@ def run_cmd(args, cwd, timeout=30, env=None, input_text=None):
     t0 = time.time()
     e = dict(os.environ)
     e.update(env or {})
+    p = None
     try:
-        p = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, input=input_text,
-                           timeout=timeout, encoding="utf-8", errors="replace", env=e, **NO_WINDOW)
-        return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip(), round((time.time() - t0) * 1000)
+        p = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.PIPE if input_text is not None else None,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             encoding="utf-8", errors="replace", env=e, **NO_WINDOW)
+        out, err = p.communicate(input_text, timeout=timeout)
+        return p.returncode, (out or "").strip(), (err or "").strip(), round((time.time() - t0) * 1000)
     except FileNotFoundError as ex:
         return 127, "", "실행 파일을 찾지 못했습니다: %s" % ex, round((time.time() - t0) * 1000)
     except subprocess.TimeoutExpired:
+        kill_tree(p)
         return 124, "", "%d초 제한을 넘겨 중단했습니다" % timeout, round((time.time() - t0) * 1000)
     except Exception as ex:                              # noqa: BLE001
+        kill_tree(p)
         return 1, "", str(ex), round((time.time() - t0) * 1000)
+
+
+def kill_tree(p, wait=5):
+    """제한 시간을 넘긴 프로세스를 자식까지 끝냅니다.
+
+    윈도우에서 claude.cmd · codex.cmd 는 cmd /c 를 거쳐 뜨므로 cmd 만 죽이면 진짜 CLI(node)가 남아
+    출력 통로를 잡고 있고, 그동안 부른 쪽도 CLI 가 스스로 끝날 때까지 돌아오지 못했습니다.
+    taskkill /T 로 자식까지 끝내고, 그래도 통로가 안 닫히면 wait 초만 기다리고 돌아옵니다."""
+    if p is None or p.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+                           timeout=10, **NO_WINDOW)
+        except Exception:                                # noqa: BLE001 — 아래 kill 로 넘어갑니다
+            pass
+    try:
+        p.kill()
+    except Exception:                                    # noqa: BLE001
+        pass
+    try:
+        p.communicate(timeout=wait)
+    except Exception:                                    # noqa: BLE001
+        pass
 
 
 # ── 작업 폴더 ────────────────────────────────────────────────────────────────
