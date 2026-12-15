@@ -381,9 +381,17 @@ class PhoneCreateTest(unittest.TestCase):
         self.assertTrue(room["autoRun"])
         self.assertIn("자동 실행", room["activity"][0]["text"])
         self.assertIn("(단계마다 승인 · 자동 실행)", self.texts()[-1])
-        self.assertIn("Jin 이 클로드 을(를) 직접 불러요", self.texts()[-1])
+        self.assertIn("Jin 이 클로드를 직접 불러요", self.texts()[-1])
         self.assertEqual(self.store.auto_jobs()[0]["room"], "r1")         # 자동 실행이 집어 갈 일로 잡힙니다
         self.assertEqual(self.relay.take_events(), [("작업방 만들기 · 자동 방", "텔레그램 휴대폰 …001 · 자동 실행")])
+
+    def test_auto_run_message_follows_the_final_consonant(self):
+        self.allow(auto=True)
+        self.relay.auto_state = lambda: READY
+        self.say("/새방 코덱스부터\n단계: 코덱스1 > 클로드\n본문")
+        self.assertEqual(self.tap(self.button("자동 실행으로 만들기")), "만들었어요")
+        self.assertIn("Jin 이 코덱스1을 직접 불러요", self.texts()[-1])   # '코덱스1 을(를)' 이 아니라
+        self.assertNotIn("을(를)", "\n".join(self.texts()))
 
     def test_switches_are_checked_again_when_the_button_is_pressed(self):
         self.allow(auto=True)
