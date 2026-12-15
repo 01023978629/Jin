@@ -57,6 +57,9 @@ POLL_DEFAULT = 60             # 알림을 묻는 주기(초)
 POLL_MIN = 20
 POLL_MAX = 3600
 DEFAULT_APPS = ["com.kakao.talk"]
+# 진짜 DroidPod 알림 목록에는 앱 이름이 없고 패키지만 옵니다(v0.7.17 확인) — 자주 쓰는 앱만 이름으로 보여 줍니다.
+APP_NAMES = {"com.kakao.talk": "카카오톡", "com.samsung.android.messaging": "메시지",
+             "com.google.android.apps.messaging": "메시지", "com.towneers.www": "당근"}
 MAX_APPS = 20
 INBOX_KEEP = 200              # 받은 알림함에 두는 알림 수
 SEEN_KEEP = 1000              # 같은 알림을 두 번 넣지 않으려고 기억하는 열쇠 수
@@ -974,7 +977,7 @@ class DroidPodLink:
                     continue
                 seen[key] = now
                 item = {"id": "n" + key[:12], "key": key, "nid": nid, "package": pkg,
-                        "app": _clip(_first(n, "app", "app_name") or pkg, 60), "title": title,
+                        "app": _clip(_first(n, "app", "app_name") or APP_NAMES.get(pkg) or pkg, 60), "title": title,
                         "room": _clip(_first(n, "room", "conversation"), SHORT_MAX), "text": text,
                         "at": _when(when, now), "seenAt": now, "replyKey": reply_key, "status": "new"}
                 items.append(item)

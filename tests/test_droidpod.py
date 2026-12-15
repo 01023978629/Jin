@@ -517,6 +517,26 @@ class InboxTest(LinkTestBase):
         with self.assertRaises(RoomError):
             self.link.update_settings(poll_sec=5)
 
+    def test_real_droidpod_list_shape(self):
+        """진짜 DroidPod(v0.7.17 tsfunnel + 로컬 링크)으로 12/16 이 PC 에서 받은 목록 꼴 — id 가 없고 posted_at 은 밀리초."""
+        self.pair()
+        self.phone.notifications = [
+            {"active": True, "package": KAKAO, "posted_at": 1797367080301, "reply_key": "rk-C-0003",
+             "replyable": True, "room": "예시손님C", "text": INJECTION, "title": "예시손님C"},
+            {"active": True, "package": "com.android.systemui", "posted_at": 1797367070301, "replyable": False,
+             "text": "배터리 20% 남음", "title": "배터리"},
+            {"active": True, "package": KAKAO, "posted_at": 1797367060301, "reply_key": "rk-B-0002",
+             "replyable": True, "room": "예시손님B", "text": "내일 오전 10시에 방문 가능하신가요?", "title": "예시손님B"},
+        ]
+        self.assertEqual(self.link.fetch(), 2)
+        self.assertEqual(self.link.fetch(), 0)                   # id 가 없어도 같은 알림은 한 번만
+        items = self.link.inbox("all")["items"]
+        self.assertEqual([i["title"] for i in items], ["예시손님C", "예시손님B"])
+        self.assertEqual({i["app"] for i in items}, {"카카오톡"})
+        self.assertEqual(items[1]["at"], "2026-12-16T05:37:40+09:00")   # 밀리초 → 한국시간
+        self.assertTrue(all(i["canReply"] for i in items))
+        self.assertNotIn("rk-", json.dumps(items, ensure_ascii=False))  # 답장 열쇠는 화면에 안 나갑니다
+
     def test_sse_answers_and_session_reinitialize(self):
         self.pair()
         self.phone.notifications = [kakao("1", "제이슨 답")]
