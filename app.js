@@ -2611,7 +2611,7 @@
       }
       case 'doctor-run': bkDoctorOpen(); break;
       case 'account-usage-open': openAccountUsage(); break;
-      case 'account-usage-refresh': bkLoadAccountUsage(); break;
+      case 'account-usage-refresh': bkLoadAccountUsage(true); break;
       case 'phone-view-toggle': bkPhoneViewToggle(); break;
       case 'phone-view-copy': {
         var pvUrl = t.getAttribute('data-url') || '';
@@ -3465,13 +3465,24 @@
   function bkSchedStage() { return (BK.sched && BK.sched.stage) || {}; }
 
   function accountUsageLabel(account) {
+    if (account.limitReached) return '한도 도달' + (account.usedPct != null ? ' ' + account.usedPct + '%' : '');
     if (account.usedPct != null) return (account.provider === 'claudeAgent' ? '사용 ' : '') + account.usedPct + '%';
     if (account.windows.length) return '새 기록 대기';
     return account.provider === 'claudeAgent' ? '구독 한도 확인 불가' : '최근 기록 없음';
   }
 
   function accountUsageAtLimit(account) {
-    return account.usedPct === 100;
+    return account.usedPct === 100 || !!account.limitReached;
+  }
+
+  /* 값이 어디서 왔는지 · 언제 본 값인지 — 실시간(코덱스 app-server) · 기록(rollout · T3) */
+  function accountUsageSource(account) {
+    var at = account.checkedAt ? accountUsageTime(account.checkedAt) : '';
+    if (account.source === 'live') return '실시간 ' + at;
+    if (account.source === 'log' || account.source === 't3') {
+      return '기록 ' + at + (account.stale ? ' · 오래됨' : '');
+    }
+    return account.liveBusy ? '확인 중' : '';
   }
 
   function bkAccountUsageSummary() {
@@ -3497,9 +3508,12 @@
           (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
       }).join('');
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
+      var source = accountUsageSource(account);
       return '<div class="sb-team' + (accountUsageAtLimit(account) ? ' hot' : '') + '">' +
         '<div class="sb-account"><em>' + esc(label) + '</em><b>' + esc(accountUsageLabel(account)) + '</b></div>' +
-        (resets || '<div class="sb-reset">초기화 기록 없음</div>') + '</div>';
+        (resets || '<div class="sb-reset">초기화 기록 없음</div>') +
+        (source ? '<div class="sb-reset sb-src' + (account.stale ? ' stale' : '') + '"><span>' + esc(source) +
+          '</span></div>' : '') + '</div>';
     }).join('');
     return '<div class="sb-usage-top"><span>AI 계정 사용률 · 초기화 시각</span><b>' + esc(summary) + '</b></div>' +
       (top ? '<div class="meter sb-meter"><i class="' + (accountUsageAtLimit(top) ? 'hot' : '') +
@@ -3640,10 +3654,12 @@
     if (!BK.accountUsage || Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
   }
 
-  function bkLoadAccountUsage() {
+  function bkLoadAccountUsage(refresh) {
     if (BK.state !== 'server' || BK.accountUsageRequest) return;
     if (BK.viewOnly) { BK.accountUsageAt = Date.now(); return; }       /* 계정 사용량은 PC 화면에서만 */
-    BK.accountUsageRequest = bkJson('/api/account-usage', { timeout: 15000 }).then(function (doc) {
+    /* refresh: 코덱스 계정마다 실시간 한도를 바로 다시 묻습니다(계정당 10~40초) */
+    BK.accountUsageRequest = bkJson('/api/account-usage' + (refresh ? '?refresh=1' : ''),
+      { timeout: refresh ? 60000 : 15000 }).then(function (doc) {
       BK.accountUsage = doc.ok && Array.isArray(doc.accounts) ? doc : null;
     }).catch(function () {
       BK.accountUsage = null;
@@ -3685,6 +3701,15 @@
         }
       }
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
+      var where = account.source === 'live' ? '코덱스 계정에서 실시간 확인 · ' + accountUsageTime(account.checkedAt)
+        : account.source === 'log' ? '코덱스 실행 기록 기준 · 마지막 기록 ' + accountUsageTime(account.checkedAt) +
+          (account.stale ? ' (오래됨)' : '')
+        : account.source === 't3' ? 'T3 기록 기준 · ' + accountUsageTime(account.checkedAt) +
+          (account.stale ? ' (오래됨)' : '')
+        : '';
+      if (account.limitReached) where = '한도에 닿았어요 — 초기화 때까지 이 계정은 쉬어요' + (where ? ' · ' + where : '');
+      detail = (where ? '<p class="meter-note' + (account.stale ? ' stale' : '') + '">' + esc(where) + '</p>' : '') +
+        (account.liveError ? '<p class="meter-note">실시간 확인 못 함: ' + esc(account.liveError) + '</p>' : '') + detail;
       return '<article class="account-usage-card"><header><strong>' + esc(label) + '</strong>' +
         '<b class="' + (aboveLimit ? 'hot' : '') + '">' + esc(accountUsageLabel(account)) + '</b></header>' +
         (value == null ? '' : '<div class="meter"><i class="' + (aboveLimit ? 'hot' : '') + '" style="width:' +
@@ -3694,8 +3719,10 @@
         }).join('') :
           '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
     }).join('');
-    host.innerHTML = '<p class="meter-note">최근 계정 기록 · 한국시간 ' + esc(accountUsageTime(doc.checkedAt)) +
-      ' 확인</p><div class="account-usage-grid">' + cards + '</div>';
+    host.innerHTML = '<p class="meter-note">한국시간 ' + esc(accountUsageTime(doc.checkedAt)) + ' 확인' +
+      (doc.liveTtlSec ? ' · 코덱스는 ' + Math.round(doc.liveTtlSec / 60) + '분마다 실시간으로 묻고, [새로 확인]은 바로 물어요' : '') +
+      (BK.accountUsageRequest ? ' · 다시 묻는 중…' : '') +
+      '</p><div class="account-usage-grid">' + cards + '</div>';
   }
 
   function bkSchedPost(patch, okMsg) {
@@ -4477,6 +4504,7 @@
       '</div><div class="rm-top-act">' +
       (RM.mode === 'kanban' ? '<button class="btn btn-sm btn-ghost" data-ract="card-new">' + icon('plus') + '새 카드</button>' : '') +
       '<button class="btn btn-sm btn-ghost" data-ract="tg-open">' + icon('phone') + '텔레그램</button>' +
+      '<button class="btn btn-sm btn-ghost" data-ract="dp-open">' + icon('mobile') + '휴대폰 공기계</button>' +
       '<button class="btn btn-sm btn-primary" data-ract="room-new">' + icon('plus') + '새 작업방</button></div></div>';
     if (BK.state !== 'server') {
       return '<div class="rm-view">' + head + '<div class="card empty-state">' + icon('shield') +
@@ -4971,6 +4999,293 @@
       if (x.checked) agents.push(x.getAttribute('data-agent'));
     });
     rmTelegram({ action: 'chat', key: key, agents: agents }, '');
+  });
+
+  /* 휴대폰 공기계(DroidPod) — 남는 안드로이드 휴대폰에 온 알림(기본 카카오톡)을 이 화면에서 보고,
+     대표님이 [보내기]를 두 번 누를 때만 그 알림에 답장해요 (scripts/droidpod_link.py).
+     토큰 · 기기 코드는 서버가 돌려주지 않고, 요청 코드와 알림 글은 이 PC 화면에만 보여요. */
+  var DP = { st: null, items: [], sel: '', drafts: {}, show: 'open', timer: 0, busy: false, at: 0,
+    agent: 'claude', auto: false, arm: null };
+  var DP_POLL = [20, 30, 60, 120, 300, 600, 1800];
+  var DP_OUT = { sent: '보냄', not_sent: '못 보냄', unknown: '보냈는지 모름' };
+  var DP_ERR = {
+    duplicate_suspected: '같은 대화에 같은 글을 60초 안에 또 보내려 해서 휴대폰이 막았어요.',
+    notification_changed: '그사이 알림이 바뀌었어요. [지금 확인]으로 새로 받은 뒤 새 알림에서 보내 주세요.',
+    notification_gone: '알림이 사라졌어요(휴대폰에서 읽었거나 지움). 카카오톡에서 직접 답해 주세요.',
+    operation_id_conflict: '같은 표시로 다른 글을 보내려 했어요. 글을 고쳐서 다시 보내 주세요.',
+    insufficient_scope: '답장 권한이 없어요. \'답장 보내기도 허용\'을 켜고 다시 연결해 주세요.',
+    blocked_app: '휴대폰의 Sensitive App Guard 가 막은 앱이에요.',
+    blocked_notification: '휴대폰의 Sensitive App Guard 가 막은 알림이에요.',
+    phone_paused: '휴대폰 DroidPod 이 일시 정지(Pause)돼 있어요.',
+    network: '휴대폰에 닿지 못했어요.'
+  };
+
+  function dpShowing() { return !sheet.hidden && !!document.querySelector('#sheet-body .dp-panel'); }
+
+  function dpLoad() {
+    return bkJson('/api/droidpod', { timeout: 8000 }).then(function (st) {
+      if (!st.ok) throw new Error(st.message || '휴대폰 공기계 설정을 읽지 못했어요');
+      DP.st = st; DP.at = Date.now();
+      if (!st.configured && !(st.counts && st.counts.total)) { DP.items = []; return; }
+      return bkJson('/api/droidpod', { method: 'POST', body: JSON.stringify({ action: 'inbox', show: DP.show, limit: 60 }), timeout: 8000 })
+        .then(function (doc) { if (doc.ok) DP.items = doc.items || []; });
+    });
+  }
+
+  function dpOpen() {
+    if (BK.state !== 'server') { toast('PC 의 Jin 서버에서만 연결할 수 있어요', 'alert'); return; }
+    dpLoad().then(dpRender, function (e) { toast(e && e.message ? e.message : 'Jin 서버에 닿지 못했어요', 'alert'); });
+    if (!DP.timer) DP.timer = window.setInterval(dpTick, 4000);
+  }
+
+  /* 시트를 열어 둔 동안 — 연결을 기다릴 때는 4초마다, 아니면 30초마다 새로 읽어요(글을 쓰는 중에는 건너뜀). */
+  function dpTick() {
+    if (!dpShowing() || DP.busy || document.hidden) return;
+    var a = document.activeElement;
+    if (a && a.closest && a.closest('#sheet') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
+    var st = DP.st || {};
+    if (!st.pairing && Date.now() - DP.at < 30000) return;
+    var before = dpSig();
+    dpLoad().then(function () { if (dpShowing() && dpSig() !== before) dpRender(); }, function () {});   // 바뀐 게 없으면 다시 그리지 않아요
+  }
+
+  function dpSig() {
+    var st = DP.st || {};
+    return JSON.stringify([st.paired, st.pairing, st.scope, st.enabled, st.pollSec, st.note, st.lastError, st.counts, st.phone && st.phone.ok,
+      DP.items.map(function (i) { return [i.id, i.status, i.reply && i.reply.outcome, i.draftRoom]; })]);
+  }
+
+  function dpKeep() {
+    var box = el('dp-reply');
+    if (box && box.getAttribute('data-id')) DP.drafts[box.getAttribute('data-id')] = box.value;
+  }
+
+  function dpRender() {
+    var st = DP.st;
+    if (!st) return;
+    dpKeep();
+    var html = '<div class="dp-panel"><p class="rm-help">남는 안드로이드 휴대폰(공기계)에 DroidPod 앱을 깔면, 그 휴대폰에 온 알림(예: 카카오톡)을 여기서 보고 ' +
+      '대표님이 [보내기]를 누를 때만 답장해요. Jin 은 그 휴대폰에 묻기만 하고, Jin 을 인터넷에 열지 않아요.</p>';
+    if (!st.configured) {
+      html += '<ol class="tg-steps"><li>이 일에만 쓸 공기계(안드로이드 9 이상)에 DroidPod 을 <b>공식 설치 페이지</b>(hyunseob.github.io/droidpod)나 GitHub Releases 에서만 받아 깔아요.</li>' +
+        '<li>앱 안내대로 알림 · 접근성 · 알림 접근 · 배터리 최적화 제외를 켜고, Tailscale 에 로그인해 <b>LIVE</b> 가 뜨게 해요. ' +
+        '이 PC 에도 Tailscale 을 깔면 <b>Tailnet Only</b>(인터넷에 안 열림)로 쓸 수 있어요.</li>' +
+        '<li>앱 Home 의 <b>MCP URL</b> 을 아래 칸에 넣고 저장한 뒤 [연결 시작]을 눌러요.</li></ol>';
+    }
+    html += '<div class="rm-lab">휴대폰 MCP 주소 <small>DroidPod 앱 Home 의 MCP URL — https://기기.테일넷.ts.net/mcp</small>' +
+      '<span class="dp-url"><input id="dp-url" class="rm-in" spellcheck="false" autocomplete="off" aria-label="휴대폰 MCP 주소" placeholder="https://droidpod.….ts.net/mcp" value="' + esc(st.url || '') + '">' +
+      '<button class="btn btn-sm btn-ghost" data-ract="dp-url">' + icon('check') + '저장</button></span></div>';
+    if (st.pairing) {
+      var p = st.pairing;
+      html += '<div class="tg-code dp-code">' +
+        '<span>1) 휴대폰의 동의 페이지를 열어요 — 주소가 <b>' + esc(st.origin) + '</b> 로 시작하는지 확인해요.</span>' +
+        '<a href="' + esc(p.verifyUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(p.verifyUrl) + '</a>' +
+        '<span>2) 동의 페이지의 요청 코드가 이것과 같은지, 권한이 <b>' + (p.control ? '읽기 · 답장(phone:control)' : '읽기만(phone:read)') + '</b> 인지 비교해요.</span>' +
+        '<code>' + esc(p.userCode) + '</code>' +
+        '<span>3) 휴대폰 DroidPod 화면의 <b>6자리 코드</b>는 그 동의 페이지에만 넣어요. Jin · 채팅 · 텔레그램 · AI 에게는 알려 주지 않아요. ' +
+        '(' + esc(rmTime(p.until).slice(-5)) + ' 까지 · 승인하면 이 화면이 저절로 바뀌어요)</span></div>';
+    } else if (st.paired) {
+      var ph = st.phone || {};
+      var polls = DP_POLL.indexOf(st.pollSec) >= 0 ? DP_POLL : DP_POLL.concat([st.pollSec]);
+      var opts = polls.map(function (s) {
+        return '<option value="' + s + '"' + (s === st.pollSec ? ' selected' : '') + '>' + (s < 60 ? s + '초' : (s / 60) + '분') + '마다</option>';
+      }).join('');
+      html += '<div class="dp-state">' + icon('mobile') + '<b>연결됨</b>' +
+        '<span class="rm-chip ' + (st.canReply ? 'rm-live' : 'rm-idle') + '">' + (st.canReply ? '읽기 · 답장' : '읽기만') + '</span>' +
+        (st.lastError ? '<span class="rm-chip rm-off" title="' + esc(st.lastError) + '">' + esc(st.lastError.slice(0, 60)) + '</span>'
+          : (st.lastOkAt ? '<span class="rm-chip rm-done">' + esc(rmTime(st.lastOkAt)) + ' 확인</span>' : '')) +
+        '<button class="rm-stop" data-ract="dp-unpair">' + icon('x') + '연결 끊기</button></div>';
+      if (ph.issues && ph.issues.length) html += '<p class="tg-warn">휴대폰 설정을 확인해 주세요: ' + esc(ph.issues.join(' · ')) + '</p>';
+      if (ph.ok && st.canReply && ph.replyTool === false) {
+        html += '<p class="tg-warn">휴대폰 도구 목록에 답장 도구가 없어요. 동의 페이지에서 읽기만으로 줄였을 수 있어요 — [다시 연결]해 주세요.</p>';
+      }
+      html += '<div class="dp-set"><label class="rm-radio"><input type="checkbox" data-rchange="dp-enabled"' + (st.enabled ? ' checked' : '') + '> 알림 받아 오기</label>' +
+        '<label class="rm-radio">확인 주기 <select class="rm-in" data-rchange="dp-poll">' + opts + '</select></label></div>' +
+        '<div class="rm-lab">받을 앱 <small>패키지 이름을 쉼표로 나눠 적어요 (카카오톡 = com.kakao.talk)</small>' +
+        '<span class="dp-url"><input id="dp-apps" class="rm-in" spellcheck="false" autocomplete="off" aria-label="받을 앱" value="' + esc((st.apps || []).join(', ')) + '">' +
+        '<button class="btn btn-sm btn-ghost" data-ract="dp-apps">' + icon('check') + '저장</button></span></div>';
+      if (!st.canReply) {
+        html += '<p class="rm-help">지금은 읽기만 연결했어요. 답장까지 하려면 아래 \'답장 보내기도 허용\'을 켜고 [다시 연결]을 눌러요 — 휴대폰 동의 페이지에서 한 번 더 승인해요.</p>';
+      }
+    }
+    if (st.configured && !st.pairing) {
+      html += '<label class="rm-radio"><input type="checkbox" data-rchange="dp-control"' + (st.wantControl ? ' checked' : '') + '> ' +
+        '답장 보내기도 허용 — 연결할 때 phone:control 을 함께 요청해요 (끄면 읽기만)</label>';
+    }
+    if (st.note) html += '<p class="rm-help dp-note">' + esc(st.note) + '</p>';
+    if (st.paired || DP.items.length || (st.counts && st.counts.total)) html += dpList(st);
+    html += '<p class="rm-help">알림 글은 손님 쪽에서 온 글이라 AI 를 속이려는 글일 수 있어요 — Jin 은 그 글을 실행하지도, 저절로 답하지도 않아요. ' +
+      '알림은 이 PC 의 data/droidpod-inbox.json 에만 두고 텔레그램으로 보내지 않아요. 멈추려면 휴대폰 DroidPod 의 Pause, 모두 끊으려면 Revoke All 을 눌러요.</p></div>';
+    var foot = '<button class="btn btn-ghost" data-ract="sheet-close">닫기</button>';
+    if (st.pairing) foot += '<button class="btn btn-ghost" data-ract="dp-cancel">' + icon('x') + '연결 취소</button>';
+    else if (st.configured) {
+      foot += '<button class="btn ' + (st.paired ? 'btn-ghost' : 'btn-primary') + '" data-ract="dp-pair">' + icon('link') + (st.paired ? '다시 연결' : '연결 시작') + '</button>';
+    }
+    if (st.paired && !st.pairing) foot += '<button class="btn btn-primary" data-ract="dp-fetch">' + icon('refresh') + '지금 확인</button>';
+    var keep = dpShowing() ? el('sheet-body').scrollTop : 0;
+    openSheet('휴대폰 공기계(DroidPod)', html, foot, { kicker: '작업방 · 휴대폰 알림', wide: true });
+    if (keep) el('sheet-body').scrollTop = keep;
+  }
+
+  function dpList(st) {
+    var c = st.counts || {};
+    var head = '<div class="dp-list-h"><b>받은 알림</b><em>처리 안 함 ' + (c['new'] || 0) + ' · 모두 ' + (c.total || 0) + '</em>' +
+      '<button class="rm-mini" data-ract="dp-show">' + (DP.show === 'open' ? '모두 보기' : '처리 안 한 것만') + '</button></div>';
+    if (!DP.items.length) return head + '<div class="empty-line">' + (DP.show === 'open' ? '처리할 알림이 없어요.' : '받은 알림이 없어요.') + '</div>';
+    return head + DP.items.map(function (it) { return dpItem(it, st); }).join('');
+  }
+
+  function dpItem(it, st) {
+    var on = it.id === DP.sel;
+    var chip = it.status === 'done' ? '<span class="rm-chip">처리함</span>'
+      : (it.status === 'sent' ? '<span class="rm-chip rm-done">답장함</span>'
+        : (it.canReply ? '<span class="rm-chip rm-live">답장 가능</span>' : '<span class="rm-chip">읽기만</span>'));
+    var out = '';
+    if (it.reply) {
+      var r = it.reply;
+      out = '<p class="dp-out dp-out-' + esc(r.outcome) + '"><b>' + esc(DP_OUT[r.outcome] || r.outcome) + '</b> · ' + esc(rmTime(r.at)) +
+        (r.outcome === 'sent' && !r.ack ? ' · 카카오톡 반응은 확인 못 했어요(받는 쪽이 읽었는지와는 달라요)' : '') +
+        (r.errorCode ? ' · ' + esc(DP_ERR[r.errorCode] || r.hint || r.errorCode) : '') +
+        (r.outcome === 'unknown' ? ' · 다시 누르기 전에 휴대폰 카카오톡에서 갔는지 확인해 주세요.' : '') +
+        '\n' + esc(r.text) + '</p>';
+    }
+    var html = '<div class="dp-item' + (on ? ' on' : '') + (it.status !== 'new' ? ' done' : '') + '"' +
+      (on ? '' : ' data-ract="dp-sel" data-id="' + esc(it.id) + '"') + '>' +
+      '<div class="dp-item-h"><b>' + esc(it.title || it.app) + '</b>' +
+      (it.room && it.room !== it.title ? '<em>' + esc(it.room) + '</em>' : '') +
+      '<em>' + esc(it.app) + ' · ' + esc(rmTime(it.at)) + '</em>' + chip + '</div>' +
+      '<div class="dp-text">' + esc(it.text) + '</div>' + out;
+    if (!on) return html + '</div>';
+    var can = !!(st.paired && st.canReply && it.canReply);
+    var why = !st.paired ? '휴대폰이 연결돼 있지 않아요.'
+      : (!st.canReply ? '읽기만 연결했어요 — 답장 권한이 없어요.'
+        : (!it.canReply ? '이 알림은 답장 칸이 없어요 — 휴대폰 앱에서 직접 답해 주세요.' : ''));
+    var armed = !!(DP.arm && DP.arm.id === it.id && DP.arm.until > Date.now());
+    var agents = (st.agents || []).map(function (a) {
+      return '<option value="' + esc(a.id) + '"' + (a.id === DP.agent ? ' selected' : '') + '>' + esc(a.name) + '</option>';
+    }).join('');
+    var autoOk = !!(st.auto && st.auto.available && st.auto.allowed);
+    return html + '<div class="dp-reply">' +
+      '<textarea id="dp-reply" data-id="' + esc(it.id) + '" class="rm-in" rows="3" maxlength="1000" placeholder="보낼 답장을 적거나 고쳐요">' + esc(DP.drafts[it.id] || '') + '</textarea>' +
+      '<div class="dp-acts"><button class="btn btn-sm btn-primary" data-ract="dp-send" data-id="' + esc(it.id) + '"' + (can ? '' : ' disabled') + '>' +
+      icon('send') + (armed ? '한 번 더 누르면 보내요' : '보내기') + '</button>' +
+      '<button class="rm-mini" data-ract="dp-done" data-id="' + esc(it.id) + '" data-v="' + (it.status === 'done' ? '0' : '1') + '">' + (it.status === 'done' ? '다시 열기' : '처리함') + '</button></div>' +
+      '<p class="rm-help">' + esc(why || '[보내기]를 두 번 눌러야 보내요. 같은 글은 다시 눌러도 한 번만 가요.') + '</p>' +
+      '<div class="dp-acts"><select class="rm-in" id="dp-agent" aria-label="초안을 맡길 에이전트">' + agents + '</select>' +
+      '<label class="rm-radio"><input type="checkbox" id="dp-auto"' + (DP.auto ? ' checked' : '') + '> 자동 실행</label>' +
+      '<button class="btn btn-sm btn-ghost" data-ract="dp-draft" data-id="' + esc(it.id) + '">' + icon('edit') + '답장 초안 만들기</button>' +
+      (it.draftRoom ? '<button class="btn btn-sm btn-ghost" data-ract="dp-draft-text" data-id="' + esc(it.id) + '">' + icon('copy') + '초안 가져오기</button>' +
+        '<button class="btn btn-sm btn-ghost" data-ract="room-open" data-id="' + esc(it.draftRoom) + '">' + icon('comment') + '작업방 ' + esc(it.draftRoom) + '</button>' : '') +
+      '</div><p class="rm-help">답장 초안은 이 PC 에서만 다루는 작업방에 알림 글을 자료로 넣어 맡겨요(텔레그램으로 안 보냄). 맡긴 AI 에게는 알림 글이 가요. ' +
+      (autoOk ? '자동 실행을 켜면 클로드 · 코덱스가 바로 초안을 써요(구독 사용량을 써요).' : '자동 실행은 설정의 「실제 AI 실행 허용」 이 켜져 있을 때만 돌아요.') + '</p></div></div>';
+  }
+
+  function dpPost(body, okMsg, timeout) {
+    if (BK.state !== 'server') { toast('PC 의 Jin 서버에서만 쓸 수 있어요', 'alert'); return Promise.resolve(null); }
+    DP.busy = true;
+    return bkJson('/api/droidpod', { method: 'POST', body: JSON.stringify(body), timeout: timeout || 30000 }).then(function (doc) {
+      DP.busy = false;
+      if (!doc.ok) { toast(doc.message || '처리하지 못했어요', 'alert'); return null; }
+      if (okMsg) toast(okMsg);
+      return doc;
+    }, function () { DP.busy = false; toast('Jin 서버에 닿지 못했어요', 'alert'); return null; });
+  }
+
+  function dpAfter(doc) {
+    return dpLoad().then(function () { if (dpShowing()) dpRender(); return doc; }, function () { return doc; });
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-ract^="dp-"]');
+    if (!t) return;
+    var act = t.getAttribute('data-ract');
+    var id = t.getAttribute('data-id');
+    if (act === 'dp-open') { dpOpen(); return; }
+    if (DP.busy) { toast('휴대폰과 주고받는 중이에요 — 잠시 뒤 다시 눌러 주세요', 'alert'); return; }
+    if (act === 'dp-sel') {
+      if (e.target.closest('a,button,select,input,textarea')) return;
+      dpKeep(); DP.sel = id; DP.arm = null; dpRender();
+      if (el('dp-reply')) el('dp-reply').focus();
+      return;
+    }
+    if (act === 'dp-url') {
+      var u = rmVal('dp-url').trim();
+      if (!u) { toast('휴대폰 MCP 주소를 넣어 주세요', 'alert'); return; }
+      dpPost({ action: 'url', url: u }, '주소를 저장했어요').then(dpAfter);
+      return;
+    }
+    if (act === 'dp-pair') { dpPost({ action: 'pair' }, '연결 요청을 만들었어요 — 휴대폰 동의 페이지에서 승인해 주세요').then(dpAfter); return; }
+    if (act === 'dp-cancel') { dpPost({ action: 'cancel' }, '연결을 그만뒀어요').then(dpAfter); return; }
+    if (act === 'dp-unpair') { dpPost({ action: 'unpair' }, '연결을 끊었어요 — 휴대폰 DroidPod 에서도 Jin 을 지워(Revoke) 주세요').then(dpAfter); return; }
+    if (act === 'dp-apps') { dpPost({ action: 'settings', apps: rmVal('dp-apps') }, '받을 앱을 저장했어요').then(dpAfter); return; }
+    if (act === 'dp-show') { DP.show = DP.show === 'open' ? 'all' : 'open'; dpAfter(null); return; }
+    if (act === 'dp-fetch') {
+      dpPost({ action: 'fetch' }, '').then(function (doc) {
+        if (doc) toast(doc['new'] ? '새 알림 ' + doc['new'] + '개를 받았어요' : '연결을 확인했어요 — 새 알림은 없어요');
+        return dpAfter(doc);
+      });
+      return;
+    }
+    if (act === 'dp-done') {
+      dpPost({ action: 'done', id: id, done: t.getAttribute('data-v') === '1' }, '').then(function (doc) {
+        if (doc && DP.show === 'open') DP.sel = '';
+        return dpAfter(doc);
+      });
+      return;
+    }
+    if (act === 'dp-send') {
+      var txt = el('dp-reply') ? el('dp-reply').value.trim() : '';
+      if (!txt) { toast('보낼 답장을 적어 주세요', 'alert'); return; }
+      if (!(DP.arm && DP.arm.id === id && DP.arm.until > Date.now())) {
+        DP.arm = { id: id, until: Date.now() + 5000 }; dpRender();
+        window.setTimeout(function () { if (DP.arm && DP.arm.until <= Date.now()) { DP.arm = null; if (dpShowing()) dpRender(); } }, 5100);
+        return;
+      }
+      DP.arm = null;
+      dpPost({ action: 'send', id: id, text: txt }, '', 45000).then(function (doc) {
+        if (doc) {
+          var r = (doc.item && doc.item.reply) || {};
+          if (doc.outcome === 'sent') { toast('답장을 보냈어요'); delete DP.drafts[id]; if (DP.show === 'open') DP.sel = ''; }
+          else if (doc.outcome === 'unknown') toast('보냈는지 확실하지 않아요 — 다시 누르기 전에 휴대폰에서 확인해 주세요', 'alert');
+          else toast('보내지 못했어요 — ' + (DP_ERR[r.errorCode] || r.hint || r.errorCode || '다시 확인해 주세요'), 'alert');
+        }
+        return dpAfter(doc);
+      });
+      return;
+    }
+    if (act === 'dp-draft') {
+      DP.agent = rmVal('dp-agent') || 'claude';
+      DP.auto = !!(el('dp-auto') && el('dp-auto').checked);
+      dpKeep();
+      dpPost({ action: 'draft', id: id, agent: DP.agent, autoRun: DP.auto }, '').then(function (doc) {
+        if (doc && doc.room) toast('작업방 ' + doc.room.id + ' 을 만들었어요 — 초안이 오면 [초안 가져오기]를 눌러요');
+        return dpAfter(doc);
+      });
+      return;
+    }
+    if (act === 'dp-draft-text') {
+      dpPost({ action: 'draft-text', id: id }, '').then(function (doc) {
+        if (!doc || typeof doc.text !== 'string') return;
+        DP.drafts[id] = doc.text;
+        if (el('dp-reply')) el('dp-reply').value = doc.text;
+        toast('초안을 답장 칸에 옮겼어요 — 읽고 고친 뒤 보내 주세요');
+      });
+      return;
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    var kind = t && t.getAttribute && t.getAttribute('data-rchange');
+    if (kind === 'dp-enabled') dpPost({ action: 'settings', enabled: !!t.checked }, t.checked ? '알림을 받아 와요' : '알림 받아 오기를 껐어요').then(dpAfter);
+    else if (kind === 'dp-poll') dpPost({ action: 'settings', pollSec: Number(t.value) }, '확인 주기를 바꿨어요').then(dpAfter);
+    else if (kind === 'dp-control') {
+      dpPost({ action: 'settings', wantControl: !!t.checked }, t.checked ? '다음 연결 때 답장 권한도 요청해요' : '다음 연결 때 읽기만 요청해요').then(dpAfter);
+    }
+  });
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t && t.id === 'dp-reply' && t.getAttribute('data-id')) DP.drafts[t.getAttribute('data-id')] = t.value;
   });
 
   /* 칸반 끌어 옮기기 — 작업방과 연결되지 않은 카드만 */

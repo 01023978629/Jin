@@ -16,6 +16,7 @@
   답 전체는 휴대폰에서 달라고 할 때만 보냅니다 — `/결과 r1`(단계는 `/결과 r1 2`) · [답 전체 받기] 버튼.
   긴 답은 메시지 몇 개씩 나눠 보내고 [이어서 받기]로 잇습니다. 휴대폰마다 PC 화면에서 끌 수 있습니다.
 - 글은 텔레그램 서버를 거칩니다 — 요청에 고객 이름 · 동호수 · 전화번호를 넣지 않습니다.
+  이 PC 에서만 다루는 작업방(pcOnly · 휴대폰 공기계 답장 초안처럼 손님 글이 든 방)은 어느 길로도 보내지 않습니다(PhoneSafeRooms).
 
 표준 라이브러리만 씁니다. 네트워크는 api.telegram.org 한 곳뿐입니다.
 """
@@ -279,9 +280,59 @@ def _when(iso):
     return str(iso or "")[5:16].replace("T", " ")
 
 
+class PhoneSafeRooms:
+    """텔레그램 쪽에서 보는 작업방 — 이 PC 에서만 다루는 방(pcOnly)은 없는 것처럼 둡니다.
+
+    휴대폰 공기계(DroidPod) 답장 초안 방은 요청 글에 손님이 보낸 알림 글(이름 · 전화번호가 있을 수 있음)이 들어 있어서,
+    요청 · 승인 대기 · 완료 알림 · /목록 · /결과 · 버튼 어느 길로도 텔레그램 서버를 거치게 하지 않습니다."""
+
+    def __init__(self, store):
+        self._store = store
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    def _check(self, room_id):
+        if self._store.pc_only(room_id):
+            raise RoomError("not_found", "없는 작업방입니다: %s" % room_id, 404)
+
+    def open_requests(self, agent=None):
+        return [r for r in self._store.open_requests(agent) if not r.get("pcOnly")]
+
+    def pending_reviews(self):
+        return [r for r in self._store.pending_reviews() if not r.get("pcOnly")]
+
+    def finished_rooms(self, since=""):
+        return [r for r in self._store.finished_rooms(since) if not r.get("pcOnly")]
+
+    def answered_rooms(self, limit=10):
+        rooms = [r for r in self._store.answered_rooms(10_000) if not r.get("pcOnly")]
+        return rooms[:max(1, int(limit))]
+
+    def request_text(self, room_id, step_no):
+        self._check(room_id)
+        return self._store.request_text(room_id, step_no)
+
+    def answer(self, room_id, step_no=None):
+        self._check(room_id)
+        return self._store.answer(room_id, step_no)
+
+    def approve(self, room_id):
+        self._check(room_id)
+        return self._store.approve(room_id)
+
+    def revise(self, room_id, text):
+        self._check(room_id)
+        return self._store.revise(room_id, text)
+
+    def submit_answer(self, room_id, text, step_no=None, via="manual"):
+        self._check(room_id)
+        return self._store.submit_answer(room_id, text, step_no, via)
+
+
 class TelegramRelay:
     def __init__(self, store, data_dir, transport_factory=None):
-        self.store = store
+        self.store = PhoneSafeRooms(store)
         self.file = Path(data_dir) / "telegram.json"
         self.lock = threading.RLock()
         self.transport_factory = transport_factory or http_transport

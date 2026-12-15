@@ -32,5 +32,9 @@ data/rooms.json
 data/rooms-inbox/
 # 텔레그램 봇 토큰 · 연결한 휴대폰
 data/telegram.json
+# 휴대폰 공기계(DroidPod) 토큰 · 받은 알림(손님 글)
+data/droidpod.json
+data/droidpod-inbox.json
+data/.droidpod*.tmp
 # 작업방 자동 실행이 CLI 를 부르는 빈 작업 폴더
 data/rooms-work/

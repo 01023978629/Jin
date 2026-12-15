@@ -2191,6 +2191,8 @@ body.log-open{overflow:hidden}
 .sb-reset{font-size:10px;line-height:1.45;font-variant-numeric:tabular-nums}
 .sb-team.hot{background:var(--amber-soft);color:var(--amber)}
 .sb-team.hot b{color:var(--amber)}
+.sb-reset.sb-src{justify-content:flex-start;opacity:.8}
+.sb-reset.sb-src.stale,.meter-note.stale{color:var(--amber);opacity:1}
 .sb-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
 .sb-int{display:inline-flex;align-items:center}
 .sb-select{
@@ -3167,3 +3169,34 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
   .conn[data-state="server"][data-view="1"]::after{content:'보기 전용'}
   .pv-url{font-size:15px}
 }
+
+/* 작업방 · 휴대폰 공기계(DroidPod) 시트 */
+.dp-url{display:flex;align-items:center;gap:8px}
+.dp-url .rm-in{flex:1;min-width:0}
+.dp-url .btn{flex:none}
+.dp-code a{font-size:12.5px;font-weight:700;color:var(--blue);word-break:break-all}
+.dp-state{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;margin-top:12px}
+.dp-state svg{width:16px;height:16px;color:var(--green)}
+.dp-state .rm-stop{margin-left:auto}
+.dp-set{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;margin-top:6px}
+.dp-set .rm-in,.dp-acts .rm-in{width:auto;padding:5px 8px}
+.dp-note{padding:7px 9px;border-radius:8px;background:var(--amber-soft);color:#8a5405}
+.dp-list-h{display:flex;align-items:center;gap:8px;margin-top:16px;font-size:13px}
+.dp-list-h em{font-style:normal;font-size:11.5px;color:var(--ink-3)}
+.dp-list-h .rm-mini{margin-left:auto}
+.dp-item{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:8px;cursor:pointer}
+.dp-item:hover{border-color:var(--violet)}
+.dp-item.on{cursor:default;border-color:var(--violet);box-shadow:inset 3px 0 0 var(--violet)}
+.dp-item.done:not(.on){opacity:.64}
+.dp-item-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.dp-item-h em{font-style:normal;font-size:11.5px;color:var(--ink-3)}
+.dp-item-h .rm-chip{margin-left:auto}
+.dp-text{margin-top:6px;font-size:13px;line-height:1.55;white-space:pre-wrap;word-break:break-word;color:var(--ink);max-height:9.5em;overflow:auto}
+.dp-out{margin:8px 0 0;padding:7px 9px;border-radius:8px;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-word;background:var(--surface-2,#f7f9fc);color:var(--ink-2)}
+.dp-out-sent{background:var(--green-soft);color:var(--green)}
+.dp-out-not_sent{background:var(--red-soft);color:var(--red)}
+.dp-out-unknown{background:var(--amber-soft);color:#8a5405}
+.dp-reply{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.dp-reply .rm-help{margin:0}
+.dp-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.dp-acts .rm-radio{margin-top:0}
