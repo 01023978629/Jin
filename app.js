@@ -4743,7 +4743,9 @@
           '<button class="rm-stop" data-ract="tg-remove" data-key="' + esc(c.key) + '">' + icon('x') + '연결 끊기</button></div>' +
           (c.sendError ? '<p class="tg-warn">' + esc(c.sendError) + ' 다른 휴대폰은 그대로 받아요.</p>' : '') +
           '<div class="tg-ags">' + boxes + '</div>' +
-          '<label class="rm-radio"><input type="checkbox" data-rchange="tg-appr" data-key="' + esc(c.key) + '"' + (c.approvals ? ' checked' : '') + '> 승인 대기 알림 받기</label></div>';
+          '<label class="rm-radio"><input type="checkbox" data-rchange="tg-appr" data-key="' + esc(c.key) + '"' + (c.approvals ? ' checked' : '') + '> 승인 대기 알림 받기</label>' +
+          '<label class="rm-radio"><input type="checkbox" data-rchange="tg-create" data-key="' + esc(c.key) + '"' + (c.create ? ' checked' : '') + '> 이 휴대폰에서 새 작업방 만들기 (/새방 제목)</label>' +
+          '<label class="rm-radio"><input type="checkbox" data-rchange="tg-create-auto" data-key="' + esc(c.key) + '"' + (c.createAuto ? ' checked' : '') + (c.create ? '' : ' disabled') + '> 자동 실행으로 만들기도 허용 (구독 사용량을 써요)</label></div>';
       }).join('') : '<div class="empty-line">아직 연결한 휴대폰이 없어요.</div>';
       var pair = st.pairing
         ? '<div class="tg-code"><span>그 휴대폰 텔레그램에서 <b>@' + esc(st.bot) + '</b> 을 열고 이 글을 보내요 (' + esc(rmTime(st.pairing.until).slice(-5)) + ' 까지)</span>' +
@@ -4754,6 +4756,7 @@
         '<button class="rm-stop" data-ract="tg-clear">봇 연결 끊기</button></div>' +
         '<div class="rm-lab">연결한 휴대폰 <small>휴대폰마다 받을 에이전트를 골라요 (예: 휴대폰 A = 피클2)</small></div>' + chats + pair +
         '<p class="rm-help">휴대폰에서: 요청 메시지에 \'답장\'으로 답 → [등록] · 승인 메시지 [승인] 또는 \'답장\'으로 수정 요청 · /목록 · /도움. ' +
+        '새 작업방 만들기를 켠 휴대폰은 /새방 제목(둘째 줄부터 요청 글)을 보내고 미리보기의 [만들기]를 눌러요. ' +
         '글은 텔레그램 서버를 거쳐요 — 요청에 고객 이름 · 동호수 · 전화번호를 넣지 마세요.</p>';
     }
     openSheet('텔레그램으로 휴대폰 연결', body,
@@ -4789,9 +4792,17 @@
   document.addEventListener('change', function (e) {
     var t = e.target;
     var kind = t && t.getAttribute && t.getAttribute('data-rchange');
-    if (kind !== 'tg-agent' && kind !== 'tg-appr') return;
+    if (kind !== 'tg-agent' && kind !== 'tg-appr' && kind !== 'tg-create' && kind !== 'tg-create-auto') return;
     var key = t.getAttribute('data-key');
     if (kind === 'tg-appr') { rmTelegram({ action: 'chat', key: key, approvals: !!t.checked }, ''); return; }
+    if (kind === 'tg-create') {
+      rmTelegram({ action: 'chat', key: key, create: !!t.checked }, t.checked ? '이 휴대폰에서 새 작업방을 만들 수 있어요' : '이 휴대폰의 새 작업방 만들기를 껐어요');
+      return;
+    }
+    if (kind === 'tg-create-auto') {
+      rmTelegram({ action: 'chat', key: key, createAuto: !!t.checked }, t.checked ? '이 휴대폰에서 자동 실행으로도 만들 수 있어요' : '');
+      return;
+    }
     var agents = [];
     document.querySelectorAll('[data-rchange="tg-agent"][data-key="' + key + '"]').forEach(function (x) {
       if (x.checked) agents.push(x.getAttribute('data-agent'));
