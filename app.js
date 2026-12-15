@@ -188,7 +188,12 @@
   function toggleTheme() {
     var next = ui.theme === 'dark' ? 'light' : 'dark';
     applyTheme(next);
-    /* 서버가 붙어 있으면 /api/runtime 에도 남겨 다른 브라우저에서도 같은 모드로 뜨게 합니다 */
+    /* 서버가 붙어 있으면 /api/runtime 에도 남겨 다른 브라우저에서도 같은 모드로 뜨게 합니다
+       (휴대폰 보기에서는 서버에 쓰지 않고 그 휴대폰에만 남깁니다) */
+    if (viewOnly()) {
+      toast(next === 'dark' ? '다크 모드로 바꿨어요 — 이 휴대폰에만 저장됩니다' : '라이트 모드로 바꿨어요 — 이 휴대폰에만 저장됩니다');
+      return;
+    }
     if (BK.state === 'server' && BK.loaded) {
       bkJson('/api/runtime', { method: 'POST', body: JSON.stringify({ ui: { theme: next } }) })
         .catch(function () { /* 저장은 다음 변화에서 다시 시도 */ });
@@ -1297,6 +1302,68 @@
   }
 
   /* ── 4-D. 루프 규칙 · 설정 ───────────────────────────────────────── */
+  /* 휴대폰에서 Jin 화면 보기 — 이 PC 화면에서만 켜고 끕니다. 휴대폰(보기 전용)에는 이 카드를 그리지 않습니다. */
+  function phoneViewCard() {
+    if (viewOnly()) return '';
+    var pv = (BK.health && BK.health.phoneView) || null;
+    var on = !!(pv && pv.on);
+    var fixed = !!(pv && pv.fixed);
+    var off = BK.state !== 'server' || !pv || fixed || BK.phoneBusy;
+    var body = '';
+    if (BK.state !== 'server') {
+      body = '<p class="order-hint">server.py 를 켜면 쓸 수 있어요.</p>';
+    } else if (pv && pv.error) {
+      body = '<p class="pv-warn">' + icon('alert') + '<span>' + esc(pv.error) + '</span></p>';
+    } else if (on) {
+      var list = (pv.addresses || []).slice(0, 3);
+      body = list.length
+        ? '<div class="pv-box"><span class="pv-cap">휴대폰 인터넷 주소창에 넣을 주소</span>' +
+            list.map(function (a, i) {
+              return '<div class="pv-line"><code class="pv-url">' + esc(a) + '</code>' +
+                '<button class="btn btn-sm btn-ghost" data-act="phone-view-copy" data-url="' + esc(a) + '">' + icon('copy') + '복사</button>' +
+                (list.length > 1 ? '<em>' + (i === 0 ? '먼저 이 주소' : '안 열리면 이 주소') + '</em>' : '') + '</div>';
+            }).join('') + '</div>'
+        : '<p class="pv-warn">' + icon('alert') + '<span>이 PC 의 와이파이 주소를 찾지 못했어요. 와이파이(또는 랜선)가 연결됐는지 확인해 주세요. 포트는 ' +
+            esc(String(pv.port || '')) + ' 입니다.</span></p>';
+      body += '<p class="order-hint">휴대폰을 이 PC 와 <b>같은 와이파이</b>에 연결한 뒤 여세요. 처음 켤 때 윈도우가 방화벽에서 허용할지 물으면 <b>허용</b>을 눌러야 휴대폰에서 열립니다. ' +
+        '공유기가 PC 주소를 바꾸면 주소 숫자가 달라질 수 있어요 — 안 열리면 여기서 주소를 다시 확인해 주세요.' +
+        (fixed ? ' 서버를 와이파이에 열어 시작해서(--host) 여기서는 끌 수 없어요. 끄려면 서버를 평소처럼(start_jin.bat) 다시 켜세요.' : '') + '</p>';
+    }
+    return '<section class="card pv-card" id="phone-view-card">' +
+      '<div class="card-head"><h2>' + icon('phone') + '휴대폰에서 Jin 화면 보기</h2><span class="sub">' + (on ? '켜짐 · 보기 전용' : '꺼짐') + '</span></div>' +
+      '<div class="rule-row"><span class="rule-ico">' + icon('eye') + '</span>' +
+        '<span class="set-body"><strong>같은 와이파이의 휴대폰에서 보기</strong><small>켜면 같은 와이파이에 연결된 휴대폰에서 이 화면을 볼 수 있어요. ' +
+          '휴대폰에서는 <b>보기만</b> 되고, 지시 · 승인 · 설정 · 작업방 쓰기처럼 바꾸는 일은 이 PC 화면에서만 됩니다. ' +
+          '같은 와이파이의 다른 기기도 주소를 알면 볼 수 있으니, 카페처럼 여럿이 쓰는 와이파이에서는 꺼 두세요.</small></span>' +
+        '<button class="switch" role="switch" aria-label="휴대폰에서 Jin 화면 보기" aria-checked="' + on + '"' +
+          (off ? ' disabled' : '') + ' data-act="phone-view-toggle"></button></div>' +
+      body +
+    '</section>';
+  }
+
+  function bkPhoneViewToggle() {
+    if (BK.state !== 'server' || viewOnly() || BK.phoneBusy || !BK.health) return;
+    var pv = BK.health.phoneView || {};
+    if (pv.fixed) return;
+    var enable = !pv.on;
+    if (enable && !window.confirm('휴대폰에서 Jin 화면 보기를 켤까요?\n\n같은 와이파이에 연결된 기기가 주소를 알면 Jin 화면을 볼 수 있어요(보기 전용). 카페처럼 여럿이 쓰는 와이파이에서는 켜지 마세요.')) return;
+    BK.phoneBusy = true;
+    render();
+    bkJson('/api/phone-view', { method: 'POST', body: JSON.stringify({ on: enable }), timeout: 8000 }).then(function (doc) {
+      if (typeof doc.on === 'boolean') {
+        BK.health.phoneView = { on: doc.on, fixed: !!doc.fixed, port: doc.port || 0,
+          addresses: Array.isArray(doc.addresses) ? doc.addresses : [], error: doc.ok ? '' : (doc.message || '') };
+      }
+      if (!doc.ok) { toast(doc.message || '휴대폰 보기 설정을 바꾸지 못했어요', 'alert'); return; }
+      toast(doc.on ? '휴대폰 보기를 켰어요 — 아래 주소를 휴대폰 주소창에 넣어 주세요' : '휴대폰 보기를 껐어요');
+    }).catch(function () {
+      toast('휴대폰 보기 설정을 바꾸지 못했어요', 'alert');
+    }).then(function () {
+      BK.phoneBusy = false;
+      render();
+    });
+  }
+
   function agentSettingsRows() {
     var ai = (BK.health && BK.health.ai) || {};
     var assignments = ai.agentAccounts;
@@ -1499,6 +1566,7 @@
                 (BK.state !== 'server' ? ' disabled' : '') + ' data-act="live-ai-toggle"></button></div>' +
             agentSettingsRows() +
           '</section>' +
+          phoneViewCard() +
           '<section class="card auto-card">' +
             '<div class="card-head"><h2>' + icon('bolt') + '자율 권한 매트릭스</h2><span class="sub">자동 <b>' + autoN + '</b> · 승인 <b>' + (autonomy.length - autoN) + '</b></span></div>' +
             '<p class="auto-lead">AI 팀이 어디까지 스스로 하고, 어디서 대표님을 부를지 정합니다. <b>되돌리기 힘든 일</b>은 승인을 권장합니다.</p>' +
@@ -2019,6 +2087,7 @@
   }
 
   function addOrder() {
+    if (viewStop()) return;
     var input = el('order-input');
     var sel = el('order-select');
     if (!input) return;
@@ -2112,6 +2181,7 @@
   }
 
   function submitAiOrder() {
+    if (viewStop()) return;
     var inp = el('ai-input');
     var text = inp ? (inp.value || '').trim() : '';
     if (!text) {
@@ -2427,6 +2497,68 @@
   }
 
   /* ── 8. 이벤트 ───────────────────────────────────────────────────── */
+  /* ── 휴대폰 보기(보기 전용) ───────────────────────────────────────
+     같은 와이파이의 휴대폰으로 연 화면은 보기만 됩니다. 서버가 바꾸는 요청(POST)을 전부 거절하므로,
+     화면에서도 '바꾸는 버튼' 을 미리 막고 이유를 알려 줍니다. 아래 목록에 있는 것(보기 · 이동 · 복사)만 통과합니다. */
+  var VIEW_MSG = '휴대폰에서는 보기만 돼요 — 바꾸는 일은 PC의 Jin 화면에서 해 주세요';
+  var VIEW_PC_MSG = 'PC의 Jin 화면에서만 볼 수 있어요';
+  var VIEW_ACTS = {
+    'sheet-close': 1, 'log-open': 1, 'log-close': 1, 'theme-toggle': 1, 'run-round': 1, 'run-open': 1,
+    'palette-open': 1, 'palette-close': 1, 'palette-go': 1, 'tab-open': 1, 'go': 1, 'go-close': 1, 'date': 1,
+    'step-scroll': 1, 'step-approve': 1, 'task-open': 1, 'team-open': 1, 'team-filter': 1, 'out-filter': 1,
+    'out-copy': 1, 'out-edit': 1, 'pr-open': 1, 'bulk-open': 1, 'handoff-open': 1, 'doctor-run': 1,
+    'fab-toggle': 1, 'fab-approve': 1
+  };
+  var VIEW_RACTS = { 'mode': 1, 'pane': 1, 'sheet-close': 1, 'room-open': 1, 'card-open': 1, 'copy-open': 1 };
+  var VIEW_PC_ONLY = { 'account-usage-open': 1, 'account-usage-refresh': 1, 'tg-open': 1 };
+
+  function viewOnly() { return BK.state === 'server' && BK.viewOnly === true; }
+  /* 보기 전용이면 알려 주고 true — 바꾸는 함수 맨 앞에서 씁니다. */
+  function viewStop(pcOnly) {
+    if (!viewOnly()) return false;
+    toast(pcOnly ? VIEW_PC_MSG : VIEW_MSG, 'alert');
+    return true;
+  }
+
+  document.addEventListener('click', function (e) {
+    if (!viewOnly()) return;
+    var t = e.target.closest && e.target.closest('[data-act], [data-ract]');
+    if (!t) return;
+    var act = t.getAttribute('data-act');
+    var ract = t.getAttribute('data-ract');
+    if ((act && VIEW_ACTS[act]) || (!act && ract && VIEW_RACTS[ract])) return;
+    e.preventDefault();
+    e.stopPropagation();
+    viewStop(!!VIEW_PC_ONLY[act || ract]);
+  }, true);
+
+  document.addEventListener('submit', function (e) {
+    if (!viewOnly()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    viewStop();
+  }, true);
+
+  document.addEventListener('change', function (e) {
+    if (!viewOnly()) return;
+    var t = e.target;
+    if (!t || !t.getAttribute) return;
+    var rc = t.getAttribute('data-rchange');
+    if (!t.getAttribute('data-act') && !rc) return;
+    if (rc === 'external') return;                      /* 칸반 '외부 일만 보기' 는 보기 필터 */
+    e.stopPropagation();
+    viewStop();
+    render();                                           /* 바꾼 칸을 원래 값으로 되돌립니다 */
+  }, true);
+
+  document.addEventListener('dragstart', function (e) {
+    if (!viewOnly()) return;
+    if (!(e.target.closest && e.target.closest('.kb-card'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    viewStop();
+  }, true);
+
   document.addEventListener('click', function (e) {
     var nav = e.target.closest('[data-tab]');
     if (nav && !nav.hasAttribute('data-act') && !nav.closest('.sheet')) { go(nav.getAttribute('data-tab')); return; }
@@ -2480,6 +2612,14 @@
       case 'doctor-run': bkDoctorOpen(); break;
       case 'account-usage-open': openAccountUsage(); break;
       case 'account-usage-refresh': bkLoadAccountUsage(); break;
+      case 'phone-view-toggle': bkPhoneViewToggle(); break;
+      case 'phone-view-copy': {
+        var pvUrl = t.getAttribute('data-url') || '';
+        copyText(pvUrl).then(function (ok) {
+          toast(ok ? '주소를 복사했어요 — 휴대폰으로 보내서 여세요' : '복사하지 못했어요 — 주소를 직접 적어 주세요', ok ? '' : 'alert');
+        });
+        break;
+      }
 
       case 'mode-set': setMode(t.getAttribute('data-mode')); break;
       case 'live-refresh': refreshLive(); break;
@@ -2863,12 +3003,18 @@
     pollTimer: 0,
     pollBusy: false,
     schedBusy: false,
-    agentSettingsBusy: false
+    agentSettingsBusy: false,
+    viewOnly: false,        /* 휴대폰 보기(보기 전용) — /api/health 의 viewOnly */
+    phoneBusy: false
   };
   var BK_TIMEOUT = 4500;
 
   function bkJson(path, opts) {
     if (!window.fetch) return Promise.reject(new Error('fetch 를 지원하지 않는 브라우저입니다'));
+    /* 보기 전용(휴대폰 보기)에서는 바꾸는 요청을 보내지 않습니다 — 서버도 거절하지만 여기서 먼저 멈춥니다. */
+    if (BK.viewOnly && opts && opts.method && opts.method !== 'GET') {
+      return Promise.resolve({ ok: false, error: 'view_only', message: VIEW_MSG, __status: 0 });
+    }
     var ctrl = (typeof window.AbortController === 'function') ? new window.AbortController() : null;
     var wait = (opts && opts.timeout) || BK_TIMEOUT;
     var timer = window.setTimeout(function () { if (ctrl) ctrl.abort(); }, wait);
@@ -2929,11 +3075,15 @@
         : state === 'static'
           ? '정적 미리보기 — server.py 가 없어 브라우저(localStorage)에만 저장합니다'
           : '백엔드 연결을 확인하는 중입니다');
+      var view = state === 'server' && BK.viewOnly;
+      var label = view ? '보기 전용' : state === 'server' ? '서버 연결됨' : state === 'static' ? '정적 미리보기' : '연결 확인 중';
       var txt = el('conn-text');
-      if (txt) txt.textContent = state === 'server' ? '서버 연결됨' : state === 'static' ? '정적 미리보기' : '연결 확인 중';
-      badge.setAttribute('aria-label', '백엔드 상태: ' + (state === 'server' ? '서버 연결됨' : state === 'static' ? '정적 미리보기' : '연결 확인 중'));
+      if (txt) txt.textContent = label;
+      badge.setAttribute('aria-label', '백엔드 상태: ' + label);
+      badge.setAttribute('data-view', view ? '1' : '0');
     }
     document.body.setAttribute('data-backend', state);
+    document.body.setAttribute('data-view', state === 'server' && BK.viewOnly ? '1' : '0');
     bkUpdateBadges();
     bkRenderSched();
     bkRenderQueue();
@@ -2956,8 +3106,12 @@
     bkJson('/api/health').then(function (doc) {
       if (!doc || !doc.ok || doc.mode !== 'local-backend') throw new Error('백엔드 아님');
       BK.health = doc;
-      bkSetState('server', '로컬 백엔드 연결됨 · 포트 ' + doc.port + ' · Python ' + doc.python);
+      BK.viewOnly = doc.viewOnly === true;
+      bkSetState('server', BK.viewOnly
+        ? '휴대폰 보기 — 보기 전용입니다. 바꾸는 일은 PC의 Jin 화면에서 해 주세요'
+        : '로컬 백엔드 연결됨 · 포트 ' + doc.port + ' · Python ' + doc.python);
       bkLog('server', '백엔드 연결됨 · 포트 ' + doc.port, '마지막 동기화 ' + ((doc.live && doc.live.generatedLabel) || '—'));
+      if (BK.viewOnly) toast('보기 전용으로 열었어요 — 바꾸는 일은 PC의 Jin 화면에서 해 주세요');
       bkLoadLogs();
       bkLoadRuntime();
       bkLoadQueue();
@@ -2968,6 +3122,7 @@
       render();
     }).catch(function () {
       BK.health = null;
+      BK.viewOnly = false;
       bkSetState('static', '정적 미리보기 — server.py 가 없어 브라우저에만 저장합니다');
       bkLog('static', '정적 모드로 시작했어요', 'python3 server.py --port 8765 로 열면 서버 저장 · 실시간 실행 로그가 켜집니다');
     });
@@ -3019,13 +3174,13 @@
   function bkPushRuntime() {
     /* 서버 상태를 읽기 전(BK.loaded=false)에는 보내지 않습니다 —
        막 새로고침한 화면이 빈 지시 목록으로 서버 기록을 덮어쓰지 않도록. */
-    if (BK.state !== 'server' || !BK.loaded) return;
+    if (BK.state !== 'server' || !BK.loaded || BK.viewOnly) return;    /* 휴대폰 보기는 서버에 쓰지 않습니다 */
     window.clearTimeout(BK.pushTimer);
     BK.pushTimer = window.setTimeout(bkPushNow, 450);
   }
 
   function bkPushNow() {
-    if (BK.state !== 'server') return;
+    if (BK.state !== 'server' || BK.viewOnly) return;
     window.clearTimeout(BK.pushTimer);
     bkJson('/api/runtime', { method: 'POST', body: JSON.stringify(bkRuntimePayload()) }).then(function (doc) {
       if (doc && doc.ok) {
@@ -3324,8 +3479,9 @@
     if (!doc) {
       return '<div class="sb-usage-top"><span>AI 계정 사용률</span></div>' +
         '<div class="sb-teams"><span class="sb-team">' +
-        (BK.accountUsageRequest || !BK.accountUsageAt ? '계정 기록 확인 중' : '계정 기록 확인 불가') +
-        '</span><span class="sb-team"><em>클로드</em><b>구독 한도 확인 불가</b></span></div>';
+        (BK.viewOnly ? 'PC의 Jin 화면에서만 보여요'
+          : BK.accountUsageRequest || !BK.accountUsageAt ? '계정 기록 확인 중' : '계정 기록 확인 불가') +
+        '</span>' + (BK.viewOnly ? '' : '<span class="sb-team"><em>클로드</em><b>구독 한도 확인 불가</b></span>') + '</div>';
     }
     var top = doc.accounts.reduce(function (highest, account) {
       return account.usedPct != null && (!highest || account.usedPct > highest.usedPct) ? account : highest;
@@ -3486,6 +3642,7 @@
 
   function bkLoadAccountUsage() {
     if (BK.state !== 'server' || BK.accountUsageRequest) return;
+    if (BK.viewOnly) { BK.accountUsageAt = Date.now(); return; }       /* 계정 사용량은 PC 화면에서만 */
     BK.accountUsageRequest = bkJson('/api/account-usage', { timeout: 15000 }).then(function (doc) {
       BK.accountUsage = doc.ok && Array.isArray(doc.accounts) ? doc : null;
     }).catch(function () {
