@@ -12,6 +12,9 @@
   승인 메시지에 '답장'으로 글을 보내면 수정 요청. 명령 /목록 /요청 r1 /승인 r1 /수정 r1 내용 /도움.
 - 새 작업방도 휴대폰에서 만듭니다 — `/새방 제목`(둘째 줄부터 요청 글) → 미리보기의 [만들기].
   PC 화면에서 그 휴대폰의 '새 작업방 만들기'를 켜 둔 때만 되고(기본 꺼짐), 자동 실행으로 만들기는 따로 켭니다.
+- 작업방이 모든 단계를 마치면 '완료 알림 · 결과 받기'를 켠 휴대폰으로 알림과 마지막 답 앞부분이 갑니다.
+  답 전체는 휴대폰에서 달라고 할 때만 보냅니다 — `/결과 r1`(단계는 `/결과 r1 2`) · [답 전체 받기] 버튼.
+  긴 답은 메시지 몇 개씩 나눠 보내고 [이어서 받기]로 잇습니다. 휴대폰마다 PC 화면에서 끌 수 있습니다.
 - 글은 텔레그램 서버를 거칩니다 — 요청에 고객 이름 · 동호수 · 전화번호를 넣지 않습니다.
 
 표준 라이브러리만 씁니다. 네트워크는 api.telegram.org 한 곳뿐입니다.
@@ -61,6 +64,18 @@ APPROVAL_WORDS = {"단계마다": "each", "단계마다승인": "each", "매번"
 CREATE_OFF = ("이 휴대폰은 새 작업방 만들기가 꺼져 있어요. "
               "Jin PC 화면 [텔레그램]에서 이 휴대폰의 '새 작업방 만들기'를 켜 주세요.")
 NEW_GONE = "지난 미리보기예요. /새방 제목 으로 다시 보내 주세요."
+
+# ── 휴대폰에서 결과 받기 ──
+RESULT_CMDS = ("결과", "result", "res")
+RESULT_PARTS = 8              # 한 번에 보내는 메시지 수 — 더 긴 답은 [이어서 받기]를 눌러 이어 받습니다
+RESULT_LIST = 10              # /결과 목록에 보여 주는 작업방 수
+DONE_PREVIEW = 300            # 완료 알림에 싣는 마지막 답 앞부분 길이
+DONE_KEEP_HOURS = 24          # 이보다 오래전에 끝난 작업방은 뒤늦게 알리지 않습니다
+ONE_MESSAGE = 4000            # 머리글과 답을 한 메시지에 같이 실을 수 있는 길이(텔레그램 4096자)
+RES_RE = re.compile(r"^res:([a-z][a-z0-9]{0,15}):([1-9]):([1-9]\d{0,3}):([0-9a-f]{6})$")
+RESULTS_OFF = ("이 휴대폰은 결과 받기가 꺼져 있어요. "
+               "Jin PC 화면 [텔레그램]에서 이 휴대폰의 '완료 알림 · 결과 받기'를 켜 주세요.")
+RESULT_USAGE = "/결과 r1 또는 /결과 r1 2 (단계 번호) 꼴로 보내 주세요"
 
 
 def _key(text):
@@ -173,21 +188,42 @@ def http_transport(token):
     return call
 
 
+def _u16(text):
+    """텔레그램이 세는 글자 수(UTF-16 단위) — 이모지처럼 기본 평면 밖의 글자는 둘로 셉니다."""
+    return len(text) + sum(1 for ch in text if ch > "\uffff")
+
+
+def _cut(line, size):
+    """line 의 앞에서부터 텔레그램 길이 size 를 넘지 않는 만큼."""
+    n = 0
+    for i, ch in enumerate(line):
+        n += 2 if ch > "\uffff" else 1
+        if n > size:
+            return line[:i] or line[:1]
+    return line
+
+
 def chunks(text, size=CHUNK):
+    """텔레그램 메시지 한 개에 들어가게 줄 단위로 나눕니다. 길이는 텔레그램처럼 UTF-16 단위로 셉니다."""
     text = text or ""
-    out, cur = [], ""
+    out, cur, cur_n = [], "", 0
     for line in text.split("\n"):
-        while len(line) > size:
+        n = _u16(line)
+        while n > size:
             if cur:
                 out.append(cur)
-                cur = ""
-            out.append(line[:size])
-            line = line[size:]
-        if len(cur) + len(line) + 1 > size:
+                cur, cur_n = "", 0
+            head = _cut(line, size)
+            out.append(head)
+            line = line[len(head):]
+            n = _u16(line)
+        if not cur:
+            cur, cur_n = line, n
+        elif cur_n + n + 1 > size:
             out.append(cur)
-            cur = line
+            cur, cur_n = line, n
         else:
-            cur = line if not cur else cur + "\n" + line
+            cur, cur_n = cur + "\n" + line, cur_n + n + 1
     if cur or not out:
         out.append(cur)
     return out
@@ -202,6 +238,22 @@ def _mask(chat_id):
 def _chat_key(chat_id):
     """화면이 돌려보내는 열쇠 — 끝 세 자리가 같은 휴대폰이 둘 있어도 서로 다른 값입니다."""
     return hashlib.sha1(("jin-chat-%s" % chat_id).encode("utf-8")).hexdigest()[:10]
+
+
+def _results_on(chat):
+    """완료 알림 · 결과 받기를 켠 휴대폰인지 — 이 기능 전에 연결한 휴대폰은 승인 알림 설정을 따릅니다."""
+    val = chat.get("results")
+    return val if type(val) is bool else bool(chat.get("approvals", True))
+
+
+def _answer_tag(at):
+    """버튼이 가리키는 답이 그 답 그대로인지 가리는 표 — 답이 온 때로 만듭니다(수정 요청 뒤 새 답이면 달라짐)."""
+    return hashlib.sha1(("jin-answer-%s" % at).encode("utf-8")).hexdigest()[:6]
+
+
+def _when(iso):
+    """'2026-12-15T10:20:30+09:00' → '12-15 10:20'."""
+    return str(iso or "")[5:16].replace("T", " ")
 
 
 class TelegramRelay:
@@ -230,7 +282,7 @@ class TelegramRelay:
         if not isinstance(doc, dict):
             doc = {}
         for key, val in (("token", ""), ("bot", {}), ("chats", []), ("offset", 0), ("sent", {}),
-                         ("msgmap", {}), ("drafts", {}), ("pair", {}), ("newrooms", {})):
+                         ("msgmap", {}), ("drafts", {}), ("pair", {}), ("newrooms", {}), ("doneFrom", "")):
             doc.setdefault(key, val)
         return doc
 
@@ -269,6 +321,7 @@ class TelegramRelay:
                            "approvals": bool(c.get("approvals", True)), "pairedAt": c.get("pairedAt", ""),
                            "create": c.get("create") is True,
                            "createAuto": c.get("create") is True and c.get("createAuto") is True,
+                           "results": _results_on(c),
                            "sendError": self._send_error(c["id"])}
                           for c in doc.get("chats", [])],
                 "pairing": pairing,
@@ -289,7 +342,8 @@ class TelegramRelay:
         with self.lock:
             doc = self._load()
             if doc.get("token") != token:
-                doc.update({"offset": 0, "sent": {}, "msgmap": {}, "drafts": {}, "newrooms": {}})
+                # 봇이 바뀌면 보낸 기록을 비우므로, 그 전에 끝난 작업방을 다시 알리지 않게 기준 때도 새로 잡습니다.
+                doc.update({"offset": 0, "sent": {}, "msgmap": {}, "drafts": {}, "newrooms": {}, "doneFrom": now_iso()})
                 self._hold.clear()
             doc["token"] = token
             doc["bot"] = {"username": (me or {}).get("username", ""), "id": (me or {}).get("id")}
@@ -302,7 +356,7 @@ class TelegramRelay:
         with self.lock:
             doc = self._load()
             doc.update({"token": "", "bot": {}, "offset": 0, "sent": {}, "msgmap": {}, "drafts": {}, "pair": {},
-                        "newrooms": {}})
+                        "newrooms": {}, "doneFrom": ""})
             self._save(doc)
             self._call = self._token_seen = None
             self._hold.clear()
@@ -327,14 +381,23 @@ class TelegramRelay:
                 return c
         raise RoomError("not_found", "연결된 휴대폰이 아닙니다", 404)
 
-    def update_chat(self, key, agents=None, approvals=None, name=None, create=None, create_auto=None):
-        """create 는 이 휴대폰에서 새 작업방 만들기, create_auto 는 자동 실행으로 만들기까지 허용 — 둘 다 기본 꺼짐."""
+    def update_chat(self, key, agents=None, approvals=None, name=None, create=None, create_auto=None, results=None):
+        """create 는 이 휴대폰에서 새 작업방 만들기, create_auto 는 자동 실행으로 만들기까지 허용 — 둘 다 기본 꺼짐.
+        results 는 작업방 완료 알림과 답 전체 받기(/결과)입니다."""
         for flag in (create, create_auto):
             if flag is not None and type(flag) is not bool:
                 raise RoomError("bad_create", "새 작업방 만들기 값은 true 또는 false 여야 합니다")
+        if results is not None and type(results) is not bool:
+            raise RoomError("bad_results", "완료 알림 · 결과 받기 값은 true 또는 false 여야 합니다")
         with self.lock:
             doc = self._load()
             chat = self._chat_by_key(doc, key)
+            if type(chat.get("results")) is not bool:
+                chat["results"] = _results_on(chat)   # 승인 알림을 바꿔도 결과 받기가 따라 바뀌지 않게 적어 둡니다
+            if results is not None:
+                if results and chat["results"] is not True:
+                    chat["resultsFrom"] = now_iso()   # 켜기 전에 끝난 작업방을 뒤늦게 몰아 보내지 않습니다
+                chat["results"] = results
             if create is not None:
                 chat["create"] = create
                 if not create:                        # 끄면 자동 실행 허용과 보던 미리보기도 같이 지웁니다
@@ -449,15 +512,43 @@ class TelegramRelay:
 
     def _send_review(self, doc, chat, rv):
         key = "r:%s:%d" % (rv["room"], rv["step"])
+        cut = rv["length"] > len(rv["preview"])
         text = ("✅ 승인 대기 %s · %d단계 %s (%s)\n「%s」\n\n%s%s\n\n[승인]을 누르면 %s. 고칠 점은 이 메시지에 '답장'으로 보내면 수정 요청이 돼요."
                 % (rv["room"], rv["step"], rv["stepName"], rv["agentName"], rv["title"], rv["preview"],
-                   "…" if len(rv["preview"]) >= 600 else "", "작업을 마쳐요" if rv["last"] else "다음 단계로 넘어가요"))
-        msg = self._send(doc, chat["id"], text, [("승인 · 다음 단계" if not rv["last"] else "승인 · 마치기",
-                                                   "apv:%s:%d" % (rv["room"], rv["step"]))])
+                   "… (모두 %s자)" % format(rv["length"], ",") if cut else "",
+                   "작업을 마쳐요" if rv["last"] else "다음 단계로 넘어가요"))
+        rows = [[("승인 · 다음 단계" if not rv["last"] else "승인 · 마치기", "apv:%s:%d" % (rv["room"], rv["step"]))]]
+        if cut and _results_on(chat):                 # 잘린 답은 휴대폰에서 달라고 할 때 전체를 보냅니다
+            rows.append([("답 전체 보기", "res:%s:%d:1:%s" % (rv["room"], rv["step"], _answer_tag(rv["answerAt"])))])
+        msg = self._send(doc, chat["id"], text, rows)
         self._remember(doc, chat["id"], msg, key)
 
+    def _done_since(self, doc):
+        """완료 알림을 보낼 가장 이른 때 — 이 기능을 처음 쓴 때(그 전에 끝난 작업방은 알리지 않음)와
+        DONE_KEEP_HOURS 시간 전 가운데 늦은 쪽."""
+        if not doc.get("doneFrom"):
+            doc["doneFrom"] = now_iso()
+        oldest = (datetime.now(KST) - timedelta(hours=DONE_KEEP_HOURS)).isoformat(timespec="seconds")
+        return max(doc["doneFrom"], oldest)
+
+    def _send_done(self, doc, chat, fin):
+        """작업방이 모든 단계를 마쳤다는 알림 — 마지막 답 앞부분만 싣고, 전체는 달라고 할 때 보냅니다."""
+        lines = ["🏁 %s 「%s」 작업을 마쳤어요 (%d단계)." % (fin["room"], fin["title"], fin["steps"])]
+        buttons = None
+        if fin["length"]:
+            cut = fin["length"] > DONE_PREVIEW
+            lines += ["", "마지막 답 — %d단계 %s (%s) · %s자" % (fin["step"], fin["stepName"], fin["agentName"],
+                                                          format(fin["length"], ",")),
+                      fin["preview"][:DONE_PREVIEW] + ("…" if cut else "")]
+            if cut:
+                buttons = [("답 전체 받기", "res:%s:%d:1:%s" % (fin["room"], fin["step"], _answer_tag(fin["answerAt"])))]
+            if cut or fin["steps"] > 1:
+                lines += ["", "/결과 %s 로 답 전체를, /결과 %s 1 처럼 단계 번호를 붙이면 그 단계 답을 받아요."
+                          % (fin["room"], fin["room"])]
+        self._send(doc, chat["id"], "\n".join(lines), buttons)
+
     def sync_outbox(self):
-        """새로 답을 기다리는 요청 · 새 승인 대기를 연결된 휴대폰에 보냅니다. 보낸 개수를 돌려줍니다."""
+        """새로 답을 기다리는 요청 · 새 승인 대기 · 새로 마친 작업방을 연결된 휴대폰에 보냅니다. 보낸 개수를 돌려줍니다."""
         n = 0
         with self.lock:
             doc = self._load()
@@ -501,6 +592,27 @@ class TelegramRelay:
                     prior = self._hold.get(str(chat["id"]))
                     try:
                         self._send_review(doc, chat, rv)
+                    except TelegramError as e:
+                        doc["sent"].pop(mark, None)   # 못 보냈으면 다음에 다시
+                        self._save(doc)
+                        if not self._send_failed(chat["id"], e, prior):
+                            raise
+                        continue
+                    n += 1
+            for fin in self.store.finished_rooms(self._done_since(doc)):
+                for chat in doc["chats"]:
+                    # 그 휴대폰을 연결하기 전 · 결과 받기를 켜기 전에 끝난 방은 알리지 않습니다.
+                    if (not _results_on(chat) or self._held(chat["id"])
+                            or fin["doneAt"] < max(chat.get("pairedAt") or "", chat.get("resultsFrom") or "")):
+                        continue
+                    mark = "d|%s|%s|%s" % (chat["id"], fin["room"], fin["doneAt"])
+                    if mark in doc["sent"]:
+                        continue
+                    doc["sent"][mark] = now_iso()
+                    self._save(doc)
+                    prior = self._hold.get(str(chat["id"]))
+                    try:
+                        self._send_done(doc, chat, fin)
                     except TelegramError as e:
                         doc["sent"].pop(mark, None)   # 못 보냈으면 다음에 다시
                         self._save(doc)
@@ -580,10 +692,10 @@ class TelegramRelay:
                 who = msg.get("chat") or {}
                 name = " ".join(x for x in (who.get("first_name"), who.get("last_name")) if x) or who.get("username") or "휴대폰"
                 doc["chats"].append({"id": chat_id, "name": name[:30], "agents": list(DEFAULT_AGENTS),
-                                     "approvals": True, "create": False, "createAuto": False,
+                                     "approvals": True, "create": False, "createAuto": False, "results": True,
                                      "pairedAt": now_iso()})
                 doc["pair"] = {}
-                self._send(doc, chat_id, "연결됐어요. 이 휴대폰으로 %s 요청과 승인 알림이 와요. 받을 에이전트는 Jin PC 화면에서 바꿀 수 있어요.\n/도움 으로 쓰는 법을 볼 수 있어요."
+                self._send(doc, chat_id, "연결됐어요. 이 휴대폰으로 %s 요청과 승인 알림, 작업방 완료 알림이 와요. 받을 에이전트와 알림은 Jin PC 화면에서 바꿀 수 있어요.\n/도움 으로 쓰는 법을 볼 수 있어요."
                            % "·".join(AGENT_NAME[a] for a in DEFAULT_AGENTS))
             return                                   # 연결 안 된 대화방은 무시
         reply = msg.get("reply_to_message") or {}
@@ -606,10 +718,13 @@ class TelegramRelay:
             self._send(doc, chat_id, "쓰는 법\n· 요청 메시지에 '답장'으로 답 보내기 → [등록]\n· 승인 메시지 [승인] 또는 '답장'으로 수정 요청\n"
                                      "· /목록 — 답 기다리는 요청 · 승인 대기\n· /요청 r1 — 그 방 요청 다시 받기\n"
                                      "· /승인 r1 · /수정 r1 고칠 점\n"
+                                     "· /결과 — 답을 받은 작업방 · /결과 r1 — 그 방의 답 전체 (단계는 /결과 r1 2)\n"
                                      "· /새방 제목 — 새 작업방 만들기 (PC 화면에서 이 휴대폰에 켜 둔 때만)")
             return
         if cmd in NEW_CMDS:
             return self._new_room(doc, chat, arg, msg.get("message_id"))
+        if cmd in RESULT_CMDS:
+            return self._result_cmd(doc, chat, arg)
         if cmd in ("목록", "list"):
             reqs = self.store.open_requests()
             revs = self.store.pending_reviews()
@@ -748,7 +863,9 @@ class TelegramRelay:
         made = [t for t in chat.get("made", []) if isinstance(t, str) and t > hour_ago]
         if len(made) >= NEW_PER_HOUR:
             return "한 휴대폰에서 한 시간에 %d개까지 만들 수 있어요. 조금 뒤에 다시 눌러 주세요." % NEW_PER_HOUR
-        origin = ("텔레그램 휴대폰 %s" % (chat.get("name") or _mask(chat_id)))[:MAX_SHORT]
+        name = chat.get("name") or ""
+        # 이름을 따로 짓지 않은 휴대폰(이름이 '휴대폰')은 끝 세 자리로 적습니다 — '휴대폰 휴대폰'이 되지 않게.
+        origin = ("텔레그램 휴대폰 %s" % (_mask(chat_id) if name in ("", "휴대폰") else name))[:MAX_SHORT]
         view = self.store.create_room(draft["title"], draft["request"], draft["steps"], draft["approval"],
                                       new_card=True, auto_run=auto, origin=origin)
         doc["newrooms"].pop(str(chat_id), None)
@@ -766,6 +883,76 @@ class TelegramRelay:
             view["id"], view["title"], "단계마다 승인" if view["approval"] == "each" else "자동 진행",
             " · 자동 실행" if view["autoRun"] else "", first["name"], first["agentName"], then))
         return "만들었어요"
+
+    # ── 결과 받기 ──
+    def _result_cmd(self, doc, chat, arg):
+        """`/결과` — 답을 받은 작업방 목록. `/결과 r1` — 그 방에 가장 늦게 온 답 전체. `/결과 r1 2` — 2단계 답."""
+        chat_id = chat["id"]
+        if not _results_on(chat):
+            self._send(doc, chat_id, RESULTS_OFF)
+            return
+        words = arg.split()
+        if not words:
+            rooms = self.store.answered_rooms(RESULT_LIST)
+            if not rooms:
+                self._send(doc, chat_id, "📄 아직 답을 받은 작업방이 없어요.")
+                return
+            lines = ["📄 답을 받은 작업방 (늦게 온 순서로 %d개)" % len(rooms)]
+            lines += ["· %s 「%s」 — %s" % (r["room"], r["title"], r["statusLabel"]) for r in rooms]
+            lines += ["", "/결과 %s — 그 방에 가장 늦게 온 답 전체\n/결과 %s 2 — 그 방의 2단계 답"
+                      % (rooms[0]["room"], rooms[0]["room"])]
+            self._send(doc, chat_id, "\n".join(lines))
+            return
+        room = words[0].lower()
+        if room.isascii() and room.isdigit():         # '/결과 3' 처럼 번호만 적어도 받습니다
+            room = "r" + room
+        step = None
+        if len(words) > 1:
+            if len(words) > 2 or not re.match(r"^[1-9]$", words[1]):
+                raise RoomError("bad_command", RESULT_USAGE)
+            step = int(words[1])
+        self._send_answer(doc, chat, self.store.answer(room, step))
+
+    def _send_answer(self, doc, chat, ans, start=1):
+        """받은 답 하나를 통째로 보냅니다 — 한 번에 RESULT_PARTS 개까지, 남으면 [이어서 받기]. 보낸 조각 수를 돌려줍니다."""
+        chat_id = chat["id"]
+        parts = chunks(ans["text"])
+        total = len(parts)
+        if start > total:
+            return 0
+        if start == 1:
+            head = "📄 %s 「%s」 · %d단계 %s (%s) · %s\n%s 받음 · %s자" % (
+                ans["room"], ans["title"], ans["step"], ans["stepName"], ans["agentName"], ans["statusLabel"],
+                _when(ans["answerAt"]), format(len(ans["text"]), ","))
+            if ans.get("others"):
+                head += "\n다른 단계 답: " + " · ".join("/결과 %s %d" % (ans["room"], n) for n in ans["others"])
+            one = total == 1 and _u16(head) + _u16(parts[0]) + 2 <= ONE_MESSAGE
+            self._send(doc, chat_id, head + "\n\n" + parts[0] if one
+                       else head + ("\n%d개로 나눠 보내요." % total if total > 1 else ""))
+            # 어느 휴대폰이 답 전체를 받아 갔는지 서버 로그에 남깁니다.
+            self._events.append(("답 전체 보내기 · " + ans["title"], "텔레그램 휴대폰 %s · %s %d단계" % (
+                _mask(chat_id), ans["room"], ans["step"])))
+            if one:
+                return 1
+        end = min(total, start - 1 + RESULT_PARTS)
+        for i in range(start, end + 1):
+            buttons = None
+            if i == end and end < total:
+                buttons = [("이어서 받기 (%d~%d/%d)" % (end + 1, min(total, end + RESULT_PARTS), total),
+                            "res:%s:%d:%d:%s" % (ans["room"], ans["step"], end + 1, _answer_tag(ans["answerAt"])))]
+            self._send(doc, chat_id, ("(%d/%d)\n" % (i, total) if total > 1 else "") + parts[i - 1], buttons)
+        return end - start + 1
+
+    def _on_result_button(self, doc, chat, room, step, start, tag):
+        """[답 전체 받기] · [답 전체 보기] · [이어서 받기] — 버튼 위에 잠깐 뜨는 글을 돌려줍니다."""
+        if not _results_on(chat):
+            return RESULTS_OFF
+        ans = self.store.answer(room, step)
+        if _answer_tag(ans["answerAt"]) != tag:
+            return "그사이 답이 바뀌었어요. /결과 %s %d 로 다시 받아 주세요." % (room, step)
+        if not self._send_answer(doc, chat, ans, start):
+            return "더 보낼 글이 없어요"
+        return "보냈어요"
 
     def _add_draft(self, doc, chat_id, room, step, text, msg_id):
         open_now = [r for r in self.store.open_requests() if r["room"] == room and r["step"] == step]
@@ -796,6 +983,11 @@ class TelegramRelay:
             new = NEW_RE.match(data)
             if new:
                 note = self._on_new_button(doc, self._paired(doc, chat_id), new.group(1), new.group(2))
+                return
+            res = RES_RE.match(data)
+            if res:
+                note = self._on_result_button(doc, self._paired(doc, chat_id), res.group(1), int(res.group(2)),
+                                              int(res.group(3)), res.group(4))
                 return
             m = re.match(r"^(reg|clr|apv):([a-z][a-z0-9]{0,15}):([1-9])$", data)
             if not m:
