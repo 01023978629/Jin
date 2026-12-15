@@ -349,9 +349,26 @@
     d.setDate(d.getDate() + n);
     return iso(d);
   }
+  /* 받침에 맞는 조사 — josa('코덱스1', '을', '를') → '코덱스1을'. 한글 · 숫자로 끝나지 않으면 '을(를)' 꼴로 둡니다. */
+  function josa(word, withFinal, withoutFinal) {
+    word = String(word == null ? '' : word);
+    var last = word.trim().slice(-1);
+    var code = last.charCodeAt(0);
+    var fin;
+    if (code >= 0xAC00 && code <= 0xD7A3) fin = (code - 0xAC00) % 28 !== 0;
+    else if (/[0-9]/.test(last)) fin = '013678'.indexOf(last) >= 0;
+    else return word + ' ' + withFinal + '(' + withoutFinal + ')';
+    return word + (fin ? withFinal : withoutFinal);
+  }
   function mdLabel(s) {
     var d = parseDate(s);
     return (d.getMonth() + 1) + '/' + d.getDate();
+  }
+  /* LIVE 자료의 '오늘'(ANCHOR)이 진짜 오늘과 다르면 머리글에 알립니다 — 동기화를 안 한 날에 어제 날짜가 오늘처럼 보이지 않게. */
+  function staleDayNote() {
+    var real = iso(new Date());
+    if (ui.date !== ANCHOR || ANCHOR === real || !(META && META.generatedAt)) return '';
+    return ' 자료 (오늘은 ' + mdLabel(real) + ' ' + dayLabel(real) + ' · 동기화 전)';
   }
   function dayLabel(s) { return DOW[parseDate(s).getDay()]; }
   function fullLabel(s) {
@@ -1533,7 +1550,7 @@
 
     el('page-title').textContent = TAB_META[tab].title;
     el('eyebrow').textContent = tab === 'loop'
-      ? mdLabel(ui.date) + ' ' + dayLabel(ui.date) + ' · ' + TAB_META.loop.eyebrow
+      ? mdLabel(ui.date) + ' ' + dayLabel(ui.date) + staleDayNote() + ' · ' + TAB_META.loop.eyebrow
       : TAB_META[tab].eyebrow;
 
     var working = S.teams.filter(function (t) { return t.state === 'working'; }).length;
@@ -2677,7 +2694,7 @@
         var conn = S.settings.connections.filter(function (x) { return x.id === cid; })[0];
         if (!conn) break;
         if (conn.state === 'off') { conn.state = 'on'; toast(conn.name + ' 연결 표시를 켰어요 — 실제 연결은 Jin 설정에서 바뀝니다'); }
-        else if (conn.state === 'check' || conn.state === 'limit') { toast(conn.name + '은(는) 확인이 필요해 연결을 유지했어요', 'alert'); break; }
+        else if (conn.state === 'check' || conn.state === 'limit') { toast(josa(conn.name, '은', '는') + ' 확인이 필요해 연결을 유지했어요', 'alert'); break; }
         else { conn.state = 'off'; toast(conn.name + ' 연결 표시를 껐어요 — 실제 연결은 Jin 설정에서 바뀝니다'); }
         persist(); render();
         break;
@@ -4388,7 +4405,7 @@
     var a = RM.auto || {};
     var st = cur.auto || {};
     if (st.state === 'running') {
-      return '<p class="rm-auto rm-auto-live">' + icon('play') + 'Jin 이 ' + esc(ag.name) + ' 을(를) 직접 실행하고 있어요. 답이 오면 바로 반영해요.</p>';
+      return '<p class="rm-auto rm-auto-live">' + icon('play') + 'Jin 이 ' + esc(josa(ag.name, '을', '를')) + ' 직접 실행하고 있어요. 답이 오면 바로 반영해요.</p>';
     }
     if (st.state === 'failed') {
       return '<p class="rm-warn"><b>자동 실행을 못 했어요.</b> ' + esc(st.note || '이유를 받지 못했어요') + '</p>' +
@@ -4399,7 +4416,7 @@
     if (!a.available) return '<p class="rm-warn">자동 실행이 꺼진 채로 서버가 떠 있어요. Jin 을 평소대로 다시 켜 주세요.</p>';
     if (!a.allowed) return '<p class="rm-warn">설정의 <b>실제 AI 실행 허용</b> 이 꺼져 있어서 기다리고 있어요. 켜면 바로 실행해요.</p>';
     if (a.busy && a.busy.room !== r.id) return '<p class="rm-auto">다른 작업방 단계를 실행하고 있어요. 끝나면 이 단계를 실행해요.</p>';
-    return '<p class="rm-auto">곧 Jin 이 ' + esc(ag.name) + ' 을(를) 직접 실행해요.</p>';
+    return '<p class="rm-auto">곧 Jin 이 ' + esc(josa(ag.name, '을', '를')) + ' 직접 실행해요.</p>';
   }
 
   function rmRoomSide(r) {

@@ -97,14 +97,14 @@ def execute(account, prompt, timeout, workdir):
     if rc != 0:
         tail = ai_runner.mask_text(" ".join((err or out or "").split()))[-ERR_KEEP:]
         if rc == 124:
-            reason = "%s 이(가) %d초 안에 답하지 못했습니다 (설정의 CLI 제한 시간)" % (label, timeout)
+            reason = "%s %d초 안에 답하지 못했습니다 (설정의 CLI 제한 시간)" % (rooms.josa(label, "이", "가"), timeout)
         elif rc == 127:
             reason = "%s CLI 를 실행하지 못했습니다" % agent["cli"]
         else:
-            reason = "%s 이(가) 종료코드 %d 로 끝났습니다" % (label, rc) + (" — " + tail if tail else "")
+            reason = "%s 종료코드 %d 로 끝났습니다" % (rooms.josa(label, "이", "가"), rc) + (" — " + tail if tail else "")
         return {"ok": False, "text": "", "reason": reason, "ms": ms, "label": label}
     if not text:
-        return {"ok": False, "text": "", "reason": "%s 이(가) 빈 답을 돌려줬습니다" % label, "ms": ms, "label": label}
+        return {"ok": False, "text": "", "reason": "%s 빈 답을 돌려줬습니다" % rooms.josa(label, "이", "가"), "ms": ms, "label": label}
     return {"ok": True, "text": text, "reason": "", "ms": ms, "label": label}
 
 
