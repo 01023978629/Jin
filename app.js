@@ -2479,7 +2479,7 @@
       }
       case 'doctor-run': bkDoctorOpen(); break;
       case 'account-usage-open': openAccountUsage(); break;
-      case 'account-usage-refresh': bkLoadAccountUsage(); break;
+      case 'account-usage-refresh': bkLoadAccountUsage(true); break;
 
       case 'mode-set': setMode(t.getAttribute('data-mode')); break;
       case 'live-refresh': refreshLive(); break;
@@ -3310,13 +3310,24 @@
   function bkSchedStage() { return (BK.sched && BK.sched.stage) || {}; }
 
   function accountUsageLabel(account) {
+    if (account.limitReached) return '한도 도달' + (account.usedPct != null ? ' ' + account.usedPct + '%' : '');
     if (account.usedPct != null) return (account.provider === 'claudeAgent' ? '사용 ' : '') + account.usedPct + '%';
     if (account.windows.length) return '새 기록 대기';
     return account.provider === 'claudeAgent' ? '구독 한도 확인 불가' : '최근 기록 없음';
   }
 
   function accountUsageAtLimit(account) {
-    return account.usedPct === 100;
+    return account.usedPct === 100 || !!account.limitReached;
+  }
+
+  /* 값이 어디서 왔는지 · 언제 본 값인지 — 실시간(코덱스 app-server) · 기록(rollout · T3) */
+  function accountUsageSource(account) {
+    var at = account.checkedAt ? accountUsageTime(account.checkedAt) : '';
+    if (account.source === 'live') return '실시간 ' + at;
+    if (account.source === 'log' || account.source === 't3') {
+      return '기록 ' + at + (account.stale ? ' · 오래됨' : '');
+    }
+    return account.liveBusy ? '확인 중' : '';
   }
 
   function bkAccountUsageSummary() {
@@ -3341,9 +3352,12 @@
           (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
       }).join('');
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
+      var source = accountUsageSource(account);
       return '<div class="sb-team' + (accountUsageAtLimit(account) ? ' hot' : '') + '">' +
         '<div class="sb-account"><em>' + esc(label) + '</em><b>' + esc(accountUsageLabel(account)) + '</b></div>' +
-        (resets || '<div class="sb-reset">초기화 기록 없음</div>') + '</div>';
+        (resets || '<div class="sb-reset">초기화 기록 없음</div>') +
+        (source ? '<div class="sb-reset sb-src' + (account.stale ? ' stale' : '') + '"><span>' + esc(source) +
+          '</span></div>' : '') + '</div>';
     }).join('');
     return '<div class="sb-usage-top"><span>AI 계정 사용률 · 초기화 시각</span><b>' + esc(summary) + '</b></div>' +
       (top ? '<div class="meter sb-meter"><i class="' + (accountUsageAtLimit(top) ? 'hot' : '') +
@@ -3484,9 +3498,11 @@
     if (!BK.accountUsage || Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
   }
 
-  function bkLoadAccountUsage() {
+  function bkLoadAccountUsage(refresh) {
     if (BK.state !== 'server' || BK.accountUsageRequest) return;
-    BK.accountUsageRequest = bkJson('/api/account-usage', { timeout: 15000 }).then(function (doc) {
+    /* refresh: 코덱스 계정마다 실시간 한도를 바로 다시 묻습니다(계정당 10~40초) */
+    BK.accountUsageRequest = bkJson('/api/account-usage' + (refresh ? '?refresh=1' : ''),
+      { timeout: refresh ? 60000 : 15000 }).then(function (doc) {
       BK.accountUsage = doc.ok && Array.isArray(doc.accounts) ? doc : null;
     }).catch(function () {
       BK.accountUsage = null;
@@ -3528,6 +3544,15 @@
         }
       }
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
+      var where = account.source === 'live' ? '코덱스 계정에서 실시간 확인 · ' + accountUsageTime(account.checkedAt)
+        : account.source === 'log' ? '코덱스 실행 기록 기준 · 마지막 기록 ' + accountUsageTime(account.checkedAt) +
+          (account.stale ? ' (오래됨)' : '')
+        : account.source === 't3' ? 'T3 기록 기준 · ' + accountUsageTime(account.checkedAt) +
+          (account.stale ? ' (오래됨)' : '')
+        : '';
+      if (account.limitReached) where = '한도에 닿았어요 — 초기화 때까지 이 계정은 쉬어요' + (where ? ' · ' + where : '');
+      detail = (where ? '<p class="meter-note' + (account.stale ? ' stale' : '') + '">' + esc(where) + '</p>' : '') +
+        (account.liveError ? '<p class="meter-note">실시간 확인 못 함: ' + esc(account.liveError) + '</p>' : '') + detail;
       return '<article class="account-usage-card"><header><strong>' + esc(label) + '</strong>' +
         '<b class="' + (aboveLimit ? 'hot' : '') + '">' + esc(accountUsageLabel(account)) + '</b></header>' +
         (value == null ? '' : '<div class="meter"><i class="' + (aboveLimit ? 'hot' : '') + '" style="width:' +
@@ -3537,8 +3562,10 @@
         }).join('') :
           '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
     }).join('');
-    host.innerHTML = '<p class="meter-note">최근 계정 기록 · 한국시간 ' + esc(accountUsageTime(doc.checkedAt)) +
-      ' 확인</p><div class="account-usage-grid">' + cards + '</div>';
+    host.innerHTML = '<p class="meter-note">한국시간 ' + esc(accountUsageTime(doc.checkedAt)) + ' 확인' +
+      (doc.liveTtlSec ? ' · 코덱스는 ' + Math.round(doc.liveTtlSec / 60) + '분마다 실시간으로 묻고, [새로 확인]은 바로 물어요' : '') +
+      (BK.accountUsageRequest ? ' · 다시 묻는 중…' : '') +
+      '</p><div class="account-usage-grid">' + cards + '</div>';
   }
 
   function bkSchedPost(patch, okMsg) {

@@ -142,7 +142,9 @@ def is_loopback_peer(addr):
 # v5.5 실행 엔진 — scripts/ai_runner.py (표준 라이브러리만)
 sys.path.insert(0, str(SCRIPTS))
 
-from account_usage import account_usage
+from account_usage import LiveCodexUsage, account_usage
+# 코덱스 계정 실시간 한도(codex app-server) — 5분마다 한 번, 화면 [새로 확인] 은 바로. JIN_USAGE_LIVE=0 이면 끔
+USAGE_LIVE = None if os.environ.get("JIN_USAGE_LIVE") == "0" else LiveCodexUsage()
 try:
     import ai_runner                                        # noqa: E402
     AI_ENGINE = True
@@ -1605,7 +1607,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/account-usage" and method == "GET":
             if not self._this_pc:
                 return self._err(403, "local_only", "계정 사용량은 이 PC의 Jin 화면에서만 볼 수 있습니다")
-            return self._json(account_usage(DATA / "t3.json"))
+            refresh = (query.get("refresh") or [""])[0] == "1"
+            return self._json(account_usage(DATA / "t3.json", live=USAGE_LIVE, refresh=refresh))
         if path == "/api/health":
             return self._api_health()
         if path == "/api/sync" and method == "POST":

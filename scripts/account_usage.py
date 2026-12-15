@@ -1,18 +1,68 @@
-"""Read local account usage for the Jin dashboard."""
+"""Read local account usage for the Jin dashboard.
+
+코덱스 계정은 두 곳에서 읽습니다.
+- 실시간: `codex app-server` 의 account/rateLimits/read — 코덱스 앱이 보여 주는 그 값입니다(한도는 쓰지 않습니다).
+  5분마다 한 번만 묻고, 화면의 [새로 확인]은 바로 묻습니다.
+- 기록: ~/.codex*/sessions 의 rollout 기록 — 마지막으로 CLI 가 돈 때의 값과, '한도에 닿음' 오류입니다.
+둘 가운데 더 늦게 본 값을 쓰고, 어느 쪽 값인지(source)와 본 때(checkedAt)를 함께 돌려줍니다.
+"""
 
 import json
 import os
+import queue
+import re
+import shutil
+import subprocess
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 KST = timezone(timedelta(hours=9))
 ACCOUNTS = {"codex": ".codex", "codex2": ".codex-2", "codex3": ".codex-3"}
+LOG_DAYS = 14                 # rollout 날짜 폴더를 며칠 거슬러 볼지
+LOG_FILES = 60                # 그 가운데 최근에 쓴 파일 몇 개를 읽을지
+LIVE_TTL = 300                # 실시간 값을 다시 묻는 간격(초)
+LIVE_TIMEOUT = 40             # 계정 하나를 묻는 데 기다리는 시간(초) — app-server 가 뜨는 데 10~20초
+STALE_HOURS = 6               # 이보다 오래된 기록은 화면에 '오래됨'
+NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+LIMIT_RE = re.compile(r"try again at ([A-Z][a-z]{2})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}):(\d{2}) ?([AP]M)",
+                      re.IGNORECASE)
+MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun",
+                                      "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
+
+
+def limit_reset_at(message):
+    """'… try again at Dec 19th, 2026 10:54 PM.' → 그 시각(KST). 코덱스는 이 PC 의 시각으로 적습니다."""
+    m = LIMIT_RE.search(message or "")
+    if not m:
+        return None
+    month = MONTHS.get(m.group(1).lower()[:3])
+    hour = int(m.group(4)) % 12 + (12 if m.group(6).upper() == "PM" else 0)
+    try:
+        return datetime(int(m.group(3)), month, int(m.group(2)), hour, int(m.group(5)), tzinfo=KST)
+    except (TypeError, ValueError):
+        return None
+
+
+def _limit_hit(event):
+    """rollout 한 줄이 '한도에 닿음' 오류(usage_limit_exceeded)면 그 메시지, 아니면 None."""
+    payload = event.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    error = payload.get("error")
+    if isinstance(error, dict) and error.get("codex_error_info") == "usage_limit_exceeded":
+        return str(error.get("message") or "")
+    if payload.get("codex_error_info") == "usage_limit_exceeded":
+        return str(payload.get("message") or "")
+    return None
 
 
 def rate_windows(home, now):
     root = home / "sessions"
     paths = []
-    for offset in range(8):
+    hit = None                                         # 가장 최근의 '한도에 닿음' (본 때, 풀리는 때)
+    for offset in range(LOG_DAYS):
         day = (now - timedelta(days=offset)).strftime("%Y/%m/%d")
         for path in (root / day).glob("rollout-*.jsonl"):
             try:
@@ -20,15 +70,26 @@ def rate_windows(home, now):
             except OSError:
                 continue
     latest = {}
-    for _, path in sorted(paths, reverse=True)[:36]:
+    for _, path in sorted(paths, reverse=True)[:LOG_FILES]:
         try:
             with path.open(encoding="utf-8") as fp:
                 for line in fp:
-                    if '"rate_limits"' not in line:
+                    if '"rate_limits"' not in line and "usage_limit_exceeded" not in line:
                         continue
                     try:
                         event = json.loads(line)
                     except ValueError:
+                        continue
+                    message = _limit_hit(event)
+                    if message is not None:
+                        try:
+                            stamp = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+                        except (KeyError, ValueError, TypeError, AttributeError):
+                            continue
+                        if stamp.tzinfo is None:
+                            stamp = stamp.replace(tzinfo=timezone.utc)
+                        if hit is None or stamp > hit[0]:
+                            hit = (stamp, limit_reset_at(message))
                         continue
                     payload = event.get("payload")
                     limits = payload.get("rate_limits") if isinstance(payload, dict) else None
@@ -69,8 +130,204 @@ def rate_windows(home, now):
             "expired": reset_at is not None and reset_at <= now,
             "resetsAt": reset_at.isoformat(timespec="seconds") if reset_at else None,
             "observedAt": stamp.astimezone(KST).isoformat(timespec="seconds"),
+            "source": "log",
         })
+    if hit is not None:
+        _apply_limit_hit(windows, hit, now)
     return sorted(windows, key=lambda window: (window["minutes"] or 0, window["kind"]))
+
+
+def _apply_limit_hit(windows, hit, now):
+    """마지막 rate_limits 기록보다 뒤에 '한도에 닿음' 오류가 있으면 그 창을 100% 로 둡니다.
+
+    한도에 닿은 계정은 rate_limits 칸이 비어(null) 오니, 이것이 없으면 닿기 전의 옛 % 가 그대로 남습니다."""
+    stamp, reset_at = hit
+    observed = stamp.astimezone(KST).isoformat(timespec="seconds")
+    if any(window["observedAt"] > observed for window in windows):
+        return                                         # 그 뒤에 새 기록이 있으면 그쪽이 맞습니다
+    if reset_at is not None and reset_at <= now:
+        return                                         # 이미 풀렸습니다
+    kind = "secondary" if reset_at is None or reset_at - stamp > timedelta(hours=6) else "primary"
+    target = next((window for window in windows if window["kind"] == kind), None)
+    if target is None:
+        target = {"kind": kind, "minutes": 10080 if kind == "secondary" else 300}
+        windows.append(target)
+    target.update({"usedPct": 100, "expired": False, "limitReached": True, "observedAt": observed, "source": "log",
+                   "resetsAt": reset_at.isoformat(timespec="seconds") if reset_at else target.get("resetsAt")})
+
+
+# ── 실시간(코덱스 app-server) ─────────────────────────────────────────────────
+class LiveError(Exception):
+    pass
+
+
+def live_windows(result, now):
+    """account/rateLimits/read 의 답 → 화면 창 목록. 계정 번호 같은 것은 넣지 않습니다."""
+    if not isinstance(result, dict):
+        raise LiveError("답의 꼴이 다릅니다")
+    snap = (result.get("rateLimitsByLimitId") or {}).get("codex") or result.get("rateLimits")
+    if not isinstance(snap, dict):
+        raise LiveError("한도 값이 없습니다")
+    observed = now.astimezone(KST).isoformat(timespec="seconds")
+    reached = bool(snap.get("rateLimitReachedType")) or result.get("ordinaryUsageAllowed") is False
+    windows = []
+    for name in ("primary", "secondary"):
+        window = snap.get(name)
+        if not isinstance(window, dict):
+            continue
+        pct, minutes, reset = window.get("usedPercent"), window.get("windowDurationMins"), window.get("resetsAt")
+        if type(pct) not in (int, float) or not 0 <= pct <= 100:
+            continue
+        reset_at = None
+        if type(reset) in (int, float):
+            try:
+                reset_at = datetime.fromtimestamp(reset, KST)
+            except (ValueError, OverflowError, OSError):
+                reset_at = None
+        entry = {"kind": name, "minutes": minutes if type(minutes) is int and minutes > 0 else None,
+                 "usedPct": pct, "expired": reset_at is not None and reset_at <= now,
+                 "resetsAt": reset_at.isoformat(timespec="seconds") if reset_at else None,
+                 "observedAt": observed, "source": "live"}
+        if reached and pct >= 100:
+            entry["limitReached"] = True
+        windows.append(entry)
+    plan = snap.get("planType")
+    return {"windows": sorted(windows, key=lambda w: (w["minutes"] or 0, w["kind"])), "limitReached": reached,
+            "plan": plan if isinstance(plan, str) else None}
+
+
+def _stop(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        proc.stdin.close()                             # app-server 는 입력이 닫히면 스스로 끝납니다
+        proc.wait(timeout=3)
+        return
+    except Exception:                                  # noqa: BLE001 — 아래에서 자식까지 끝냅니다
+        pass
+    if os.name == "nt":                                # codex.cmd → node → codex.exe 까지
+        try:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=10, **NO_WINDOW)
+        except Exception:                              # noqa: BLE001
+            pass
+    try:
+        proc.kill()
+        proc.wait(timeout=3)
+    except Exception:                                  # noqa: BLE001
+        pass
+
+
+def read_live_limits(home, now, timeout=LIVE_TIMEOUT, exe=None):
+    """`codex app-server` 에 이 계정(CODEX_HOME)의 한도를 묻습니다 — 코덱스 앱과 같은 값, 한도는 쓰지 않습니다."""
+    exe = exe or shutil.which("codex")
+    if not exe:
+        raise LiveError("codex CLI 를 찾지 못했습니다")
+    if not (home / "auth.json").is_file():            # 로그인 파일은 있는지만 봅니다
+        raise LiveError("이 계정은 로그인돼 있지 않습니다")
+    env = dict(os.environ, CODEX_HOME=str(home), CODEX_SQLITE_HOME=str(home))
+    proc = subprocess.Popen([exe, "app-server"], cwd=str(home), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, env=env, **NO_WINDOW)
+    lines = queue.Queue()
+
+    def pump():
+        try:
+            for raw in proc.stdout:
+                lines.put(raw)
+        except (OSError, ValueError):
+            pass
+        lines.put(None)
+
+    def send(doc):
+        proc.stdin.write((json.dumps(doc) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+
+    def answer(want, deadline):
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise LiveError("%d초 안에 답이 없었습니다" % timeout)
+            try:
+                raw = lines.get(timeout=left)
+            except queue.Empty:
+                continue
+            if raw is None:
+                raise LiveError("codex app-server 가 끝났습니다")
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(msg, dict) and msg.get("id") == want:
+                if "error" in msg:
+                    err = msg["error"]
+                    raise LiveError(str(err.get("message") if isinstance(err, dict) else err)[:120])
+                return msg.get("result")
+
+    threading.Thread(target=pump, daemon=True, name="jin-usage-pump").start()
+    deadline = time.monotonic() + timeout
+    try:
+        send({"id": 1, "method": "initialize",
+              "params": {"clientInfo": {"name": "jin_usage", "title": "Jin", "version": "1"}}})
+        answer(1, deadline)
+        send({"method": "initialized"})
+        send({"id": 2, "method": "account/rateLimits/read", "params": {"excludeResetCreditDetails": True}})
+        result = answer(2, deadline)
+    except OSError:
+        raise LiveError("codex app-server 와 이야기하지 못했습니다") from None
+    finally:
+        _stop(proc)
+    return live_windows(result, now)
+
+
+class LiveCodexUsage:
+    """계정별 실시간 한도를 LIVE_TTL 동안 기억하고, 오래되면 뒤에서 새로 묻습니다(화면은 기다리지 않음)."""
+
+    def __init__(self, reader=read_live_limits, ttl=LIVE_TTL, clock=time.monotonic):
+        self.reader, self.ttl, self.clock = reader, ttl, clock
+        self.lock = threading.Lock()
+        self.data = {}                                 # 계정 → 마지막으로 받은 값
+        self.errors = {}                               # 계정 → 마지막 실패 글
+        self.tried = {}                                # 계정 → 마지막으로 물은 때(clock)
+        self.running = {}                              # 계정 → 묻는 중인 스레드
+
+    def _refresh(self, provider, home):
+        try:
+            got = self.reader(home, datetime.now(KST))
+            error = ""
+        except LiveError as e:
+            got, error = None, str(e)
+        except Exception as e:                         # noqa: BLE001 — 화면에는 짧게만
+            got, error = None, type(e).__name__
+        with self.lock:
+            if got is not None:
+                self.data[provider] = got
+                self.errors.pop(provider, None)
+            else:
+                self.errors[provider] = error
+            self.running.pop(provider, None)
+
+    def lookup(self, homes, force=False, wait=0.0):
+        """homes = [(계정, 폴더)…]. 오래됐거나 force 면 새로 묻고, wait 초까지 기다립니다."""
+        started = []
+        with self.lock:
+            now = self.clock()
+            for provider, home in homes:
+                due = force or provider not in self.tried or now - self.tried[provider] >= self.ttl
+                if due and provider not in self.running:
+                    worker = threading.Thread(target=self._refresh, args=(provider, home), daemon=True,
+                                              name="jin-usage-" + provider)
+                    self.running[provider] = worker
+                    self.tried[provider] = now
+                    started.append(worker)
+            waiting = [self.running[p] for p, _ in homes if p in self.running]
+        for worker in started:
+            worker.start()
+        if wait > 0:
+            deadline = time.monotonic() + wait
+            for worker in waiting:
+                worker.join(max(0.0, deadline - time.monotonic()))
+        with self.lock:
+            return {p: {"live": self.data.get(p), "error": self.errors.get(p, ""), "busy": p in self.running}
+                    for p, _ in homes}
 
 
 def claude_limit_windows(profile, now):
@@ -194,16 +451,50 @@ def claude_usage(t3_config, now=None):
     return entry
 
 
-def account_usage(t3_config, now=None):
+def _newest(windows):
+    return max((window["observedAt"] for window in windows if window.get("observedAt")), default=None)
+
+
+def _stale(observed, now):
+    try:
+        return now - datetime.fromisoformat(observed) > timedelta(hours=STALE_HOURS)
+    except (TypeError, ValueError):
+        return False
+
+
+def account_usage(t3_config, now=None, live=None, refresh=False):
+    """live = LiveCodexUsage(실시간 값을 함께 볼 때). refresh 면 실시간 값을 바로 새로 묻고 기다립니다."""
     now = now or datetime.now(KST)
+    homes = [(provider, Path.home() / folder) for provider, folder in ACCOUNTS.items()]
+    snapshot = live.lookup(homes, force=refresh, wait=LIVE_TIMEOUT + 5 if refresh else 0) if live else {}
     accounts = []
-    for number, (provider, folder) in enumerate(ACCOUNTS.items(), start=1):
+    for number, (provider, home) in enumerate(homes, start=1):
         try:
-            windows = rate_windows(Path.home() / folder, now)
+            windows = rate_windows(home, now)
         except OSError:
             windows = []
+        source = "log" if windows else "none"
+        reached = any(window.get("limitReached") and not window["expired"] for window in windows)
+        state = snapshot.get(provider) or {}
+        got = state.get("live")
+        if got and got["windows"] and (_newest(got["windows"]) or "") >= (_newest(windows) or ""):
+            windows = [dict(window, expired=window["expired"] or (
+                window["resetsAt"] is not None and datetime.fromisoformat(window["resetsAt"]) <= now))
+                for window in got["windows"]]
+            source, reached = "live", got["limitReached"]
         active = [window["usedPct"] for window in windows if not window["expired"]]
-        accounts.append({"provider": provider, "label": "코덱스%d" % number, "windows": windows,
-                         "usedPct": max(active, default=None)})
-    accounts.append(claude_usage(t3_config, now))
-    return {"ok": True, "accounts": accounts, "checkedAt": now.astimezone(KST).isoformat(timespec="seconds")}
+        checked = _newest(windows)
+        entry = {"provider": provider, "label": "코덱스%d" % number, "windows": windows,
+                 "usedPct": max(active, default=None), "source": source, "checkedAt": checked,
+                 "stale": bool(checked) and _stale(checked, now), "limitReached": bool(reached)}
+        if live is not None:
+            entry["liveError"] = state.get("error", "") if source != "live" else ""
+            entry["liveBusy"] = bool(state.get("busy"))
+        accounts.append(entry)
+    claude = claude_usage(t3_config, now)
+    checked = _newest(claude["windows"])
+    claude.update({"source": "t3" if claude["windows"] else "none", "checkedAt": checked,
+                   "stale": bool(checked) and _stale(checked, now), "limitReached": False})
+    accounts.append(claude)
+    return {"ok": True, "accounts": accounts, "checkedAt": now.astimezone(KST).isoformat(timespec="seconds"),
+            "liveTtlSec": LIVE_TTL if live is not None else None}
