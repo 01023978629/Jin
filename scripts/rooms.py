@@ -56,6 +56,7 @@ CLI_AGENTS = tuple(a["id"] for a in AGENTS if a.get("cli"))
 AUTO_NOTE_MAX = 300         # 자동 실행 실패 이유를 남기는 길이
 
 # 기존 팀 사슬(클로드 → 코덱스1 → 코덱스2 → 피클)과 같은 순서
+UNNAMED_STEP = "작업"
 DEFAULT_STEPS = [
     {"name": "기획", "agent": "claude"},
     {"name": "리서치", "agent": "codex"},
@@ -172,7 +173,7 @@ class RoomStore:
         for it in items:
             if it.get("id") == item_id:
                 return it
-        raise RoomError("not_found", "없는 %s 입니다: %s" % (what, item_id), 404)
+        raise RoomError("not_found", "없는 %s입니다: %s" % (what, item_id), 404)
 
     # ── 수신함 파일 ──
     def _base(self, room, step):
@@ -295,7 +296,8 @@ class RoomStore:
         for i, st in enumerate(steps, 1):
             if not isinstance(st, dict):
                 raise RoomError("bad_steps", "단계는 {name, agent} 꼴로 보내 주세요")
-            name = _short(st.get("name"), MAX_SHORT, "단계 이름") or "단계 %d" % i
+            # 이름 없이 담당만 적은 단계는 '작업' — '단계 1' 로 두면 '1단계 단계 1' 처럼 겹쳐 보입니다.
+            name = _short(st.get("name"), MAX_SHORT, "단계 이름") or UNNAMED_STEP
             agent = st.get("agent")
             if agent not in AGENT_IDS:
                 raise RoomError("bad_agent", "없는 에이전트입니다: %s" % agent)

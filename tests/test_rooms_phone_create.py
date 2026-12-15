@@ -85,7 +85,7 @@ class StoreOriginTest(unittest.TestCase):
     def test_check_room_uses_the_same_rules_without_creating(self):
         title, request, steps = self.store.check_room("  제목  둘 ", " 본문 ", [{"agent": "claude"}], "auto")
         self.assertEqual((title, request), ("제목 둘", "본문"))
-        self.assertEqual((steps[0]["name"], steps[0]["agent"]), ("단계 1", "claude"))
+        self.assertEqual((steps[0]["name"], steps[0]["agent"]), ("작업", "claude"))
         for args in (("", "본문"), ("제목", "본문", [{"agent": "gemini"}]), ("제목", "본문", None, "sometimes"),
                      ("가" * 121, "본문"), ("제목", "본문", [])):
             with self.subTest(args=args), self.assertRaises(RoomError):
@@ -245,12 +245,12 @@ class PhoneCreateTest(unittest.TestCase):
         self.allow()
         self.say("/새방 안내문\n단계: 기획 클로드 > 코덱스 2, 피클2\n승인: 자동\n본문 첫 줄\n단계: 이 줄은 요청 글")
         preview = self.texts()[-1]
-        self.assertIn("단계: 기획(클로드) → 단계 2(코덱스2) → 단계 3(피클2)", preview)
+        self.assertIn("단계: 기획(클로드) → 작업(코덱스2) → 작업(피클2)", preview)
         self.assertIn("승인: 자동 진행", preview)
         self.tap(self.button("만들기"))
         room = self.store.detail("r1")
         self.assertEqual([(s["name"], s["agent"]) for s in room["steps"]],
-                         [("기획", "claude"), ("단계 2", "codex2"), ("단계 3", "pickle2")])
+                         [("기획", "claude"), ("작업", "codex2"), ("작업", "pickle2")])
         self.assertEqual(room["approval"], "auto")
         self.assertEqual(room["request"], "본문 첫 줄\n단계: 이 줄은 요청 글")
         self.assertIn("(자동 진행)", self.texts()[-1])
@@ -276,7 +276,7 @@ class PhoneCreateTest(unittest.TestCase):
         self.relay.step(0)                                               # 서버가 도는 한 바퀴 — 받고, 새 요청을 보냅니다
         texts = self.texts()
         self.assertTrue(any("곧 이 휴대폰으로 요청 글이 와요" in t for t in texts))
-        self.assertTrue(any("작업방 요청 r1 · 1단계 단계 1 · 담당 피클2" in t for t in texts))
+        self.assertTrue(any("작업방 요청 r1 · 1단계 작업 · 담당 피클2" in t for t in texts))
 
     def test_cancel(self):
         self.allow()

@@ -40,6 +40,8 @@ CHUNK = 3800                  # 텔레그램 메시지 한 개 4096자 — 머�
 MAX_CHATS = 8
 MAP_KEEP = 600
 DRAFT_MAX = 200_000
+TG_MAX = 4096                 # 텔레그램 메시지 한 개의 최대 글자 수(UTF-16 단위)
+APP_SPLIT_MIN = 3000          # 이보다 긴 조각은 텔레그램 앱이 긴 글 하나를 나눈 것으로 봅니다 (joiner)
 PAIR_MINUTES = 10
 DEFAULT_AGENTS = ["pickle2", "pickle3", "pickle4"]
 # 한 휴대폰에만 해당하는 보내기 오류 — 400(대화방 없음) · 403(봇 차단 · 계정 없어짐) · 429(잠시 막힘).
@@ -201,6 +203,27 @@ def _cut(line, size):
         if n > size:
             return line[:i] or line[:1]
     return line
+
+
+def joiner(prev_len):
+    """휴대폰에서 나눠 온 글 조각 사이에 넣을 것. prev_len 은 앞 조각의 길이(_u16)입니다.
+
+    텔레그램 앱은 4096자가 넘는 글을 보낼 때 스스로 여러 메시지로 나눕니다. 그 조각 사이에 빈 줄을 넣으면
+    문장 한가운데가 벌어지므로 —
+      · 앞 조각이 딱 4096자: 글자 수로 끊은 것 → 아무것도 넣지 않고 그대로 붙입니다.
+      · 앞 조각이 APP_SPLIT_MIN 자 이상: 앱이 줄 · 띄어쓰기 자리에서 나눈 것 → 줄바꿈 하나만 넣습니다.
+      · 그보다 짧으면: 사람이 따로 보낸 답장 → 전처럼 빈 줄로 나눕니다."""
+    if prev_len >= TG_MAX:
+        return ""
+    return "\n" if prev_len >= APP_SPLIT_MIN else "\n\n"
+
+
+def join_parts(parts):
+    """휴대폰이 답장으로 나눠 보낸 답 조각을 하나로 잇습니다 (joiner 규칙)."""
+    out = ""
+    for i, part in enumerate(parts):
+        out += (joiner(_u16(parts[i - 1])) if i else "") + part
+    return out
 
 
 def chunks(text, size=CHUNK):
@@ -722,7 +745,7 @@ class TelegramRelay:
                                      "· /새방 제목 — 새 작업방 만들기 (PC 화면에서 이 휴대폰에 켜 둔 때만)")
             return
         if cmd in NEW_CMDS:
-            return self._new_room(doc, chat, arg, msg.get("message_id"))
+            return self._new_room(doc, chat, arg, msg.get("message_id"), _u16(text))
         if cmd in RESULT_CMDS:
             return self._result_cmd(doc, chat, arg)
         if cmd in ("목록", "list"):
@@ -781,7 +804,7 @@ class TelegramRelay:
             return None
         return draft
 
-    def _new_room(self, doc, chat, arg, msg_id):
+    def _new_room(self, doc, chat, arg, msg_id, whole_len=0):
         chat_id = chat["id"]
         if chat.get("create") is not True:
             self._send(doc, chat_id, CREATE_OFF)
@@ -796,7 +819,7 @@ class TelegramRelay:
         doc["newrooms"][str(chat_id)] = {
             "nonce": secrets.token_hex(4), "title": title, "request": request,
             "steps": [{"name": s["name"], "agent": s["agent"]} for s in steps],
-            "approval": spec["approval"], "at": now_iso()}
+            "approval": spec["approval"], "at": now_iso(), "lastLen": whole_len}
         self._send_new_preview(doc, chat, msg_id)
 
     def _append_new(self, doc, chat, nonce, text, msg_id):
@@ -808,10 +831,11 @@ class TelegramRelay:
         if draft is None:
             self._send(doc, chat_id, NEW_GONE)
             return
-        request = (draft["request"] + "\n\n" + text) if draft["request"] else text
+        request = (draft["request"] + joiner(draft.get("lastLen", 0)) + text) if draft["request"] else text
         if len(request) > NEW_BODY_MAX:
             raise RoomError("too_long", "요청 글이 너무 길어요 (%d자까지)" % NEW_BODY_MAX)
         draft["request"] = request
+        draft["lastLen"] = _u16(text)
         draft["at"] = now_iso()
         self._send_new_preview(doc, chat, msg_id)
 
@@ -1004,7 +1028,7 @@ class TelegramRelay:
                 if not draft or not draft.get("parts"):
                     note = "등록할 답이 없어요"
                     return
-                view = self.store.submit_answer(room, "\n\n".join(draft["parts"]), step, via="telegram")
+                view = self.store.submit_answer(room, join_parts(draft["parts"]), step, via="telegram")
                 doc["drafts"].pop(dkey, None)
                 note = "등록했어요"
                 self._send(doc, chat_id, "📥 %s %d단계 답을 등록했어요 — %s" % (room, step, view["statusLabel"]))

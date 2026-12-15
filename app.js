@@ -4533,7 +4533,7 @@
       var a = document.querySelector('[data-step-agent="' + i + '"]');
       if (!n || !a) break;
       if (!a.value) continue;
-      out.push({ name: n.value.trim() || ('단계 ' + (out.length + 1)), agent: a.value });
+      out.push({ name: n.value.trim() || '작업', agent: a.value });   // '단계 1' 은 '1단계 단계 1' 처럼 겹쳐 보입니다
     }
     return out;
   }
