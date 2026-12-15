@@ -171,6 +171,14 @@ except Exception as _runner_err:                            # noqa: BLE001
     rooms_runner = None
     say("[rooms_runner] 불러오지 못했습니다: %s" % _runner_err)
 
+try:
+    import droidpod_link                                    # noqa: E402 — 휴대폰 공기계(DroidPod) 알림 · 답장
+    DROIDPOD = droidpod_link.DroidPodLink(DATA, ROOMS)
+except Exception as _droidpod_err:                          # noqa: BLE001
+    droidpod_link = None
+    DROIDPOD = None
+    say("[droidpod] 불러오지 못했습니다: %s" % _droidpod_err)
+
 ROOMS_INBOX_POLL = 6.0              # 작업방 수신함의 답 파일을 확인하는 주기(초) — 화면이 읽는 주기와 같습니다
 ROOMS_RUN_POLL = 3.0                # 자동 실행할 단계가 생겼는지 보는 주기(초)
 ROOMS_WORK = DATA / "rooms-work"    # 자동 실행이 CLI 를 부르는 빈 작업 폴더 (저장소 파일을 건드리지 않게)
@@ -192,7 +200,8 @@ DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
              ("data", "rooms-work")}                                                    # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
-              "repo-paths.json", "rooms.json", "telegram.json"}                                  # 이 PC 의 절대 경로가 들어 있음
+              "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
+              "droidpod.json", "droidpod-inbox.json"}                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
 
 
 def static_blocked(parts):
@@ -1643,6 +1652,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_logs(query)
         if path == "/api/telegram":
             return self._api_telegram(method)
+        if path == "/api/droidpod":
+            return self._api_droidpod(method)
         if path == "/api/rooms" or path.startswith("/api/rooms/") or path == "/api/cards" or path.startswith("/api/cards/"):
             return self._api_rooms(method, path)
         if path.startswith("/api/"):
@@ -1785,6 +1796,66 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(400, "bad_action", "token · clear · pair · chat · remove 만 됩니다")
         except rooms.RoomError as e:
             return self._err(e.status, e.code, e.message)
+        return self._json({"ok": True, **doc})
+
+    def _api_droidpod(self, method):
+        """휴대폰 공기계(DroidPod) — 토큰 · 기기 코드 · 답장 열쇠는 돌려주지 않습니다.
+        요청 코드 · 받은 알림(손님 글)은 이 PC 화면에서만 보고, 실행 로그에는 알림 글 · 이름 · 코드를 남기지 않습니다."""
+        if DROIDPOD is None:
+            return self._err(503, "droidpod_off", "휴대폰 공기계 모듈을 불러오지 못했습니다")
+        if not self._this_pc:
+            return self._err(403, "local_only", "휴대폰 공기계 설정과 알림은 이 PC 의 로컬 화면에서만 볼 수 있습니다")
+        if method in ("GET", "HEAD"):
+            return self._json({"ok": True, **DROIDPOD.status(), "auto": rooms_auto_view()})
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "bad_body", "JSON 객체로 보내 주세요")
+        act = body.get("action")
+        try:
+            if act == "url":
+                doc = DROIDPOD.set_url(body.get("url"))
+                add_log("droidpod", "휴대폰 공기계 주소 저장")
+            elif act == "pair":
+                doc = DROIDPOD.start_pairing()
+                add_log("droidpod", "휴대폰 공기계 연결 시작",                 # 요청 코드는 로그에 남기지 않습니다
+                        "읽기 · 답장 권한 요청" if (doc.get("pairing") or {}).get("control") else "읽기 권한만 요청")
+            elif act == "cancel":
+                doc = DROIDPOD.cancel_pairing()
+                add_log("droidpod", "휴대폰 공기계 연결 취소")
+            elif act == "unpair":
+                doc = DROIDPOD.unpair()
+                add_log("droidpod", "휴대폰 공기계 연결 끊음", "이 PC 의 토큰을 지움 · 휴대폰에서도 Revoke 필요")
+            elif act == "settings":
+                doc = DROIDPOD.update_settings(body.get("enabled"), body.get("pollSec"), body.get("apps"),
+                                               body.get("wantControl"))
+                add_log("droidpod", "휴대폰 공기계 설정 바꿈", "알림 받기 %s · %d초 · 답장 요청 %s" % (
+                    "켜짐" if doc["enabled"] else "꺼짐", doc["pollSec"], "켜짐" if doc["wantControl"] else "꺼짐"))
+            elif act == "fetch":
+                doc = {"new": DROIDPOD.check_and_fetch(), **DROIDPOD.status()}
+            elif act == "inbox":
+                doc = DROIDPOD.inbox(body.get("show") or "open", body.get("limit"))
+            elif act == "done":
+                done = body.get("done", True)
+                doc = {"item": DROIDPOD.mark_done(body.get("id"), done)}
+            elif act == "draft":
+                room = DROIDPOD.make_draft(body.get("id"), body.get("agent") or "claude", body.get("autoRun") is True)
+                add_log("rooms", "작업방 만들기 · " + room["title"], "휴대폰 공기계 답장 초안 · 이 PC 에서만")
+                rooms_wake()
+                doc = {"room": room}
+            elif act == "draft-text":
+                doc = {"text": DROIDPOD.draft_text(body.get("id"))}
+            elif act == "send":
+                doc = DROIDPOD.send_reply(body.get("id"), body.get("text"))
+                add_log("droidpod", "휴대폰 답장 · " + doc["label"], doc["item"].get("app") or "",   # 받는 사람 · 글은 남기지 않습니다
+                        ok=doc["outcome"] == "sent")
+            else:
+                return self._err(400, "bad_action", "url · pair · cancel · unpair · settings · fetch · inbox · done · "
+                                                    "draft · draft-text · send 만 됩니다")
+        except rooms.RoomError as e:
+            return self._err(e.status, e.code, e.message)
+        except droidpod_link.DroidPodError as e:
+            return self._err(502, "phone_unreachable", e.message)
         return self._json({"ok": True, **doc})
 
     def _api_rooms(self, method, path):
@@ -2280,6 +2351,21 @@ def main():
 
         threading.Thread(target=rooms_telegram.run_forever, args=(TELEGRAM, STOP, _tg_log, _tg_info),
                          name="jin-telegram", daemon=True).start()
+
+    if DROIDPOD is not None and not args.no_worker and not os.environ.get("JIN_DROIDPOD_OFF"):
+        # 휴대폰 공기계 — 주소를 넣고 연결하기 전에는 아무것도 묻지 않습니다(설정 파일만 봅니다).
+        _dp_last = {"msg": ""}
+
+        def _dp_log(msg):
+            if msg != _dp_last["msg"]:
+                _dp_last["msg"] = msg
+                add_log("droidpod", "휴대폰 공기계 오류", msg, ok=False)
+
+        def _dp_info(title, detail):
+            add_log("droidpod", title, detail)
+
+        threading.Thread(target=droidpod_link.run_forever, args=(DROIDPOD, STOP, _dp_log, _dp_info),
+                         name="jin-droidpod", daemon=True).start()
 
     if ROOMS is not None and not args.no_worker:
         # 화면을 열어 두지 않아도 수신함의 답 파일을 반영합니다(휴대폰으로 승인 알림이 가려면 필요).
