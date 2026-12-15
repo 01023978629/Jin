@@ -2191,6 +2191,8 @@ body.log-open{overflow:hidden}
 .sb-reset{font-size:10px;line-height:1.45;font-variant-numeric:tabular-nums}
 .sb-team.hot{background:var(--amber-soft);color:var(--amber)}
 .sb-team.hot b{color:var(--amber)}
+.sb-reset.sb-src{justify-content:flex-start;opacity:.8}
+.sb-reset.sb-src.stale,.meter-note.stale{color:var(--amber);opacity:1}
 .sb-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
 .sb-int{display:inline-flex;align-items:center}
 .sb-select{
