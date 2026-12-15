@@ -3152,6 +3152,24 @@ html:not([data-theme="dark"]){--ink-3:#647186}
 .tg-ag{display:flex;align-items:center;gap:5px;font-size:12.5px;color:var(--ink)}
 .tg-code{display:flex;flex-direction:column;gap:6px;margin-top:12px;padding:12px;border-radius:12px;background:var(--blue-soft);font-size:12.5px;color:var(--ink-2)}
 .tg-code code{font-size:22px;font-weight:800;letter-spacing:.06em;color:var(--blue);user-select:all}
+
+/* ── 휴대폰에서 Jin 화면 보기 — 설정 카드(주소) · 보기 전용 표시 ── */
+.pv-box{display:flex;flex-direction:column;gap:8px;margin-top:12px;padding:12px;border-radius:12px;background:var(--blue-soft);font-size:12.5px;color:var(--ink-2)}
+.pv-cap{font-weight:700}
+.pv-line{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.pv-line em{font-style:normal;font-size:11.5px;color:var(--ink-3)}
+.pv-url{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:17px;font-weight:800;color:var(--blue);user-select:all;overflow-wrap:anywhere}
+.pv-warn{display:flex;align-items:flex-start;gap:7px;margin:10px 0 0;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.45;background:var(--amber-soft);color:var(--amber)}
+.pv-warn svg{width:15px;height:15px;flex:none;margin-top:1px}
+.conn[data-state="server"][data-view="1"]{background:var(--blue-soft);border-color:#cfdcf7;color:var(--blue)}
+.conn[data-state="server"][data-view="1"] i{background:var(--blue);box-shadow:0 0 0 3px rgba(36,86,199,.16)}
+[data-theme="dark"] .conn[data-state="server"][data-view="1"]{background:var(--blue-soft);border-color:#27407a}
+body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면에서만 */
+@media (max-width:860px){
+  .conn[data-state="server"][data-view="1"]::after{content:'보기 전용'}
+  .pv-url{font-size:15px}
+}
+
 /* 작업방 · 휴대폰 공기계(DroidPod) 시트 */
 .dp-url{display:flex;align-items:center;gap:8px}
 .dp-url .rm-in{flex:1;min-width:0}

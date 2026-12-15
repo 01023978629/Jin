@@ -27,6 +27,14 @@ Python 3 하나로 바로 뜹니다.
   · POST /api/scheduler       켜기/끄기 · 동기화 주기 변경 · 지금 1회 사이클(run_now)
   · GET  /api/doctor          PC 환경 자가 진단(scripts/doctor.py) 결과
   · GET  /api/logs            최근 백엔드 실행 로그 (data/server-logs.json)
+  · GET/POST /api/phone-view  휴대폰 보기(같은 와이파이의 휴대폰에서 화면 보기) 상태 · 켜기/끄기 — 이 PC 화면에서만
+
+휴대폰 보기 — 같은 와이파이의 휴대폰에서 Jin 화면을 봅니다 (보기 전용)
+  · 이 PC 의 Jin 화면 설정에서 스위치를 켜면 '포트 + 1'(기본 8766)에 보기 전용 문이 하나 더 열립니다.
+    휴대폰 주소창에 화면이 알려 주는 주소(http://192.168.x.x:8766/)를 넣으면 같은 화면이 열립니다.
+  · 다른 기기에서는 보기만 됩니다. 지시 · 승인 · 설정 · 작업방 쓰기처럼 바꾸는 요청(POST)은
+    어느 문으로 들어와도 이 PC 의 Jin 화면이 아니면 403 local_only 로 거절합니다.
+  · 텔레그램 설정 · 계정 사용량은 지금처럼 다른 기기에서 보이지 않습니다.
 
 v5.6 — T3 라운드 검증 루프 · 중단 조건 · 일시정지
   · coding 실행은 기본으로 T3 라운드 루프(만들기 → 검토하기 → 판정)를 돕니다.
@@ -64,7 +72,8 @@ v5.4 — 24시 자율 실행 엔진
     (윈도우에서 이름의 대소문자 · 끝의 점 · 짧은 이름(SOURCE~1)으로 바꿔 불러도 막습니다 — static_blocked)
   · 런타임 파일(runtime-state.json · command-queue.json · server-logs.json)은 Git에 올리지 않습니다.
     (.gitignore 참고 — 서버가 없으면 화면은 지금처럼 localStorage 로 계속 동작합니다.)
-  · 서버는 기본으로 127.0.0.1 에만 열립니다. 같은 와이파이에 공개하려면 --host 0.0.0.0 을 직접 주세요.
+  · 서버는 기본으로 127.0.0.1 에만 열립니다. 휴대폰에서 보려면 화면 설정의 '휴대폰에서 Jin 화면 보기' 를 켜세요
+    (서버 전체를 와이파이에 여는 --host 0.0.0.0 도 그대로 되지만, 그때도 다른 기기는 보기만 됩니다).
 """
 
 import argparse
@@ -235,6 +244,10 @@ DEFAULT_THRESHOLD = 70
 WORKER_POLL = 0.9               # 큐 워커가 새 지시를 찾는 간격(초)
 SCHED_POLL = 2.0                # 스케줄러가 nextAt 을 보는 간격(초)
 BOUND_PORT = 8765
+BOUND_HOST = "127.0.0.1"            # main() 이 --host 값으로 바꿉니다
+PHONE_PORT_TRIES = 10               # 휴대폰 보기 문은 포트 + 1 부터 비어 있는 번호를 찾습니다
+PHONE_LOCK = threading.Lock()
+PHONE_DOOR = {"httpd": None, "port": 0, "error": "", "ips": [], "ipsAt": 0.0}
 QUIET = False                       # --quiet 면 요청 한 줄 로그를 남기지 않습니다
 STOP = threading.Event()        # 서버 종료 신호
 WAKE = threading.Event()        # 새 지시 · 재실행으로 워커를 깨우는 신호
@@ -337,7 +350,7 @@ def runtime_default():
         "savedAt": "",
         "orders": [],
         "decisions": [],
-        "settings": {"allowLiveCli": False, "cliTimeoutSec": 600, "agentAccounts": {}},
+        "settings": {"allowLiveCli": False, "cliTimeoutSec": 600, "agentAccounts": {}, "phoneView": False},
         "ui": {},
         "scheduler": scheduler_default(),
         "teams": {},
@@ -386,6 +399,7 @@ def load_runtime():
         # 예전 화면(현장 체크리스트 · 금지 문구 · 연락처 · 새 사진 자동 초안) 설정은 더 쓰지 않습니다
         for old in ("phrases", "contact", "newPhotoAuto", "rules"):
             settings.pop(old, None)
+        settings["phoneView"] = settings.get("phoneView") is True
         if ai_runner is not None:
             settings["cliTimeoutSec"] = ai_runner.normalize_cli_timeout(settings["cliTimeoutSec"])
             settings["agentAccounts"] = ai_runner.normalize_agent_accounts(settings["agentAccounts"])
@@ -1292,6 +1306,24 @@ def rooms_auto_view():
     return {"available": True, "allowed": allowed, **RUNNER.view()}
 
 
+def rooms_for_others(doc):
+    """다른 기기(휴대폰 보기 · 같은 와이파이)에 보낼 작업방 목록 — 이 PC 에서만 다루는 방(pcOnly)은 뺍니다.
+
+    휴대폰 공기계 답장 초안 방은 요청 글에 손님이 보낸 글이 들어 있어서, 텔레그램에서와 마찬가지로 없는 방처럼 둡니다."""
+    shown = [r for r in doc.get("rooms", []) if not r.get("pcOnly")]
+    return dict(doc, rooms=shown,
+                pendingApprovals=sum(1 for r in shown if r.get("needsApproval")),
+                waiting=sum(1 for r in shown if r.get("waiting")))
+
+
+def rooms_auto_for_others(auto):
+    """다른 기기에는 이 PC 에서만 다루는 방이 자동 실행 중인 것도 알리지 않습니다."""
+    busy = auto.get("busy")
+    if busy and ROOMS is not None and ROOMS.pc_only(busy.get("room")):
+        return dict(auto, busy=None)
+    return auto
+
+
 def rooms_wake():
     """작업방이 바뀌었을 때 자동 실행이 기다리지 않고 바로 보게 합니다."""
     if RUNNER is not None:
@@ -1467,9 +1499,108 @@ MIME = {
 }
 
 
+# ── 휴대폰 보기 (같은 와이파이의 휴대폰에서 화면 보기 · 보기 전용) ──────────────
+def lan_addresses():
+    """이 PC 가 집 · 사무실 와이파이에서 쓰는 IPv4 주소 목록 (사설 주소만, 중복 없이)."""
+    found = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("192.0.2.1", 9))                 # 아무것도 보내지 않습니다 — 나가는 길의 내 주소만 봅니다
+            found.append(s.getsockname()[0])
+        finally:
+            s.close()
+    except OSError:
+        pass
+    try:
+        found.extend(socket.gethostbyname_ex(socket.gethostname())[2])
+    except (OSError, UnicodeError):
+        pass
+    out = []
+    for raw in found:
+        try:
+            ip = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        if ip.version != 4 or not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+            continue
+        if raw not in out:
+            out.append(raw)
+    return out
+
+
+def phone_host_ok(value, port):
+    """휴대폰 보기 문의 Host 머리글 확인 — '숫자 주소:포트' 이거나 이 PC 이름이어야 합니다.
+
+    남의 도메인 이름을 이 PC 주소로 돌려 화면 데이터를 읽는 일(DNS 리바인딩)을 막습니다.
+    숫자 주소(IPv4)는 다른 곳으로 돌릴 수 없으므로 그대로 받습니다."""
+    name, sep, tail = str(value).rpartition(":")
+    if not sep or not name or tail != str(port):
+        return False
+    try:
+        return ipaddress.ip_address(name).version == 4
+    except ValueError:
+        pass
+    pc = (socket.gethostname() or "").lower()
+    return name.lower() == "localhost" or (bool(pc) and name.lower() in (pc, pc + ".local"))
+
+
+def phone_fixed():
+    """서버를 처음부터 와이파이에 열어 시작했는가(--host 0.0.0.0 등) — 그때는 문을 따로 열지 않습니다."""
+    return BOUND_HOST not in ("127.0.0.1", "localhost")
+
+
+def phone_door_open():
+    """휴대폰 보기 문을 엽니다. 이미 열려 있으면 그대로 둡니다. 열렸으면 True."""
+    with PHONE_LOCK:
+        if PHONE_DOOR["httpd"] is not None:
+            return True
+        for n in range(1, PHONE_PORT_TRIES + 1):
+            port = BOUND_PORT + n
+            if port > 65535:
+                break
+            try:
+                httpd = PhoneServer(("0.0.0.0", port), PhoneHandler)
+            except OSError:
+                continue
+            threading.Thread(target=httpd.serve_forever, name="jin-phone-door", daemon=True).start()
+            PHONE_DOOR.update(httpd=httpd, port=port, error="", ips=[], ipsAt=0.0)
+            return True
+        PHONE_DOOR.update(httpd=None, port=0, ips=[], ipsAt=0.0,
+                          error="휴대폰 보기용 포트(%d~%d)를 열지 못했습니다"
+                                % (BOUND_PORT + 1, BOUND_PORT + PHONE_PORT_TRIES))
+        return False
+
+
+def phone_door_close():
+    """휴대폰 보기 문을 닫습니다. 이미 이어져 있던 연결도 다음 요청부터 거절합니다(_phone_check)."""
+    with PHONE_LOCK:
+        httpd = PHONE_DOOR["httpd"]
+        PHONE_DOOR.update(httpd=None, port=0, error="", ips=[], ipsAt=0.0)
+    if httpd is not None:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def phone_view_doc():
+    """휴대폰 보기 상태 — 이 PC 화면이 스위치와 휴대폰에 넣을 주소를 그릴 때 씁니다."""
+    fixed = phone_fixed()
+    with PHONE_LOCK:
+        on = fixed or PHONE_DOOR["httpd"] is not None
+        port = BOUND_PORT if fixed else PHONE_DOOR["port"]
+        error = "" if fixed else PHONE_DOOR["error"]
+        if on and time.time() - PHONE_DOOR["ipsAt"] > 30:
+            PHONE_DOOR.update(ips=lan_addresses(), ipsAt=time.time())
+        ips = list(PHONE_DOOR["ips"]) if on else []
+    return {"on": on, "fixed": fixed, "port": port if on else 0,
+            "addresses": ["http://%s:%d/" % (ip, port) for ip in ips],
+            "error": error}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "JinLocalBackend/" + SERVER_VERSION
     protocol_version = "HTTP/1.1"
+    phone_door = False                                  # 휴대폰 보기 문(PhoneHandler)만 True
 
     # 로그를 우리 형식으로 짧게
     def log_message(self, fmt, *args):                  # noqa: A003
@@ -1536,16 +1667,38 @@ class Handler(BaseHTTPRequestHandler):
     def _local_guard(self, method, path):
         """127.0.0.1 에 묶인 서버는 이 PC 의 Jin 화면에서 온 요청만 받습니다.
         막히면 (상태 코드, 오류 코드, 메시지) 를, 괜찮으면 None 을 돌려줍니다."""
+        if self.phone_door:
+            return self._phone_check(path)
         if self.server.server_address[0] != "127.0.0.1":
             return None
         return self._screen_check(method, path)
+
+    def _phone_check(self, path):
+        """휴대폰 보기 문으로 온 요청 확인 — 문이 열려 있고, 주소창에 넣은 주소가 이 PC 의 것이어야 합니다."""
+        if PHONE_DOOR["httpd"] is not self.server:
+            # 스위치를 끈 뒤에도 이어져 있던 연결(keep-alive)이 계속 읽지 못하게 합니다.
+            return 403, "phone_view_off", "휴대폰 보기가 꺼져 있습니다. PC의 Jin 화면에서 켜 주세요"
+        port = self.server.server_address[1]
+        hosts = self.headers.get_all("Host", [])
+        origins = self.headers.get_all("Origin", [])
+        fetch_sites = self.headers.get_all("Sec-Fetch-Site", [])
+        if (len(hosts) != 1
+                or not phone_host_ok(hosts[0], port)
+                or (origins and origins != ["http://" + hosts[0]])
+                or (path.startswith("/api/") and fetch_sites
+                    and fetch_sites not in (["same-origin"], ["none"]))):
+            return 403, "phone_origin_required", "PC의 Jin 화면이 알려 준 휴대폰 주소로 열어 주세요"
+        return None
 
     def _is_this_pc(self, method, path):
         """'이 PC 화면에서만' 인 API 가 보는 값 — 서버를 와이파이에 열어도(--host 0.0.0.0) 기준이 같습니다.
 
         보낸 곳이 이 PC 자신(루프백 주소)이고 _screen_check 를 통과해야 합니다.
         같은 와이파이의 다른 기기는 루프백으로 들어올 수 없으므로, 텔레그램 연결 코드 · 계정 사용량 ·
-        작업방과 설정 바꾸기는 와이파이에 열어도 이 PC 화면에서만 됩니다."""
+        작업방과 설정 바꾸기는 와이파이에 열어도 이 PC 화면에서만 됩니다.
+        휴대폰 보기 문으로 온 요청은 어디서 왔든 '다른 기기' 로 다룹니다(보기 전용)."""
+        if self.phone_door:
+            return False
         peer = getattr(self, "client_address", None) or ("",)
         return is_loopback_peer(peer[0]) and self._screen_check(method, path) is None
 
@@ -1612,7 +1765,13 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return self._err(*blocked)
         self._this_pc = self._is_this_pc(method, path)
+        if method == "POST" and not self._this_pc:
+            # 다른 기기(같은 와이파이의 휴대폰 등)는 보기만 됩니다 — 지시 · 승인 · 설정 · 동기화까지 전부.
+            return self._err(403, "local_only",
+                             "바꾸는 일은 이 PC의 Jin 화면에서만 할 수 있습니다. 다른 기기에서는 보기만 됩니다")
 
+        if path == "/api/phone-view":
+            return self._api_phone_view(method)
         if path == "/api/account-usage" and method == "GET":
             if not self._this_pc:
                 return self._err(403, "local_only", "계정 사용량은 이 PC의 Jin 화면에서만 볼 수 있습니다")
@@ -1664,14 +1823,45 @@ class Handler(BaseHTTPRequestHandler):
         return self._static(path)
 
     # ── API ──
+    def _api_phone_view(self, method):
+        """휴대폰 보기 스위치 — 보기도 바꾸기도 이 PC 의 Jin 화면에서만 됩니다."""
+        if not self._this_pc:
+            return self._err(403, "local_only", "휴대폰 보기는 이 PC의 Jin 화면에서만 켜고 끌 수 있습니다")
+        if method == "POST":
+            want = self._body().get("on")
+            if type(want) is not bool:
+                return self._err(400, "bad_setting", "on 값은 true 또는 false 여야 합니다")
+            if phone_fixed():
+                return self._err(409, "phone_view_fixed",
+                                 "서버를 와이파이에 열어 시작했습니다(--host). 휴대폰 보기는 서버를 끄기 전까지 켜져 있습니다",
+                                 phone_view_state())
+            opened = phone_door_open() if want else False
+            if not want:
+                phone_door_close()
+            with STATE_LOCK:
+                rt = load_runtime()
+                rt["settings"]["phoneView"] = opened
+                write_json(RUNTIME_FILE, rt)
+            doc = phone_view_doc()
+            if want and not opened:
+                add_log("settings", "대표 설정 · 휴대폰 보기를 켜지 못함", doc["error"], ok=False)
+                return self._err(503, "phone_door_failed", doc["error"], phone_view_state())
+            add_log("settings", "대표 설정 · 휴대폰 보기 " + ("켜짐" if opened else "꺼짐"),
+                    " · ".join(doc["addresses"]))
+            return self._json({"ok": True, **doc})
+        return self._json({"ok": True, **phone_view_doc()})
+
     def _api_health(self):
         rt = load_runtime()
         q = queue_doc()
         logs = read_json(LOGS_FILE, {"logs": []}).get("logs") or []
         meta = live_meta()
+        this_pc = getattr(self, "_this_pc", True)
         self._json({
             "ok": True,
             "mode": MODE,
+            "viewOnly": not this_pc,                    # 다른 기기(휴대폰)에서는 보기만 됩니다
+            "phoneView": phone_view_doc() if this_pc else None,
             "server": SERVER_NAME,
             "version": SERVER_VERSION,
             "python": sys.version.split()[0],
@@ -1703,7 +1893,7 @@ class Handler(BaseHTTPRequestHandler):
                           "intervalMin": (rt.get("scheduler") or {}).get("sync_interval_min")},
             "runtimeSavedAt": rt.get("savedAt", ""),
             "sources": sources_summary(),
-            "root": str(ROOT),
+            "root": str(ROOT) if this_pc else "",       # 이 PC 의 폴더 경로는 다른 기기에 알리지 않습니다
         })
 
     def _api_sync(self, query):
@@ -1866,8 +2056,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if method in ("GET", "HEAD"):
                 if parts == ["rooms"]:
-                    return self._json({"ok": True, **ROOMS.overview(), "auto": rooms_auto_view()})
+                    doc, auto = ROOMS.overview(), rooms_auto_view()
+                    if not self._this_pc:
+                        doc, auto = rooms_for_others(doc), rooms_auto_for_others(auto)
+                    return self._json({"ok": True, **doc, "auto": auto})
                 if len(parts) == 2 and parts[0] == "rooms":
+                    if not self._this_pc and ROOMS.pc_only(parts[1]):
+                        # 이 PC 에서만 다루는 방(손님 글이 든 답장 초안)은 다른 기기에는 없는 방처럼 둡니다.
+                        return self._err(404, "not_found", "없는 작업방입니다: %s" % parts[1])
                     return self._json({"ok": True, "room": ROOMS.detail(parts[1])})
                 return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
             if not self._this_pc:
@@ -1988,8 +2184,8 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("settings"), dict):
                 for k, v in body["settings"].items():
                     if k in ("phrases", "contact", "newPhotoAuto", "rules",
-                             "allowLiveCli", "cliTimeoutSec", "agentAccounts"):
-                        continue                    # AI 설정은 전용 API 로만 바꿉니다
+                             "allowLiveCli", "cliTimeoutSec", "agentAccounts", "phoneView"):
+                        continue                    # AI 설정 · 휴대폰 보기는 전용 API 로만 바꿉니다
                     if k == "limit" and isinstance(v, dict) and isinstance(rt["settings"].get("limit"), dict):
                         rt["settings"]["limit"].update(v)
                     else:
@@ -2292,9 +2488,27 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body, ctype)
 
 
+def phone_view_state():
+    """오류 응답에 붙이는 스위치 상태 — 'error' 자리는 오류 코드가 쓰므로 뺍니다."""
+    doc = phone_view_doc()
+    doc.pop("error", None)
+    return doc
+
+
+class PhoneHandler(Handler):
+    """휴대폰 보기 문으로 들어온 요청 — 언제나 '다른 기기' 로 다뤄 보기만 됩니다."""
+    phone_door = True
+
+
+class PhoneServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # 윈도우에서는 주소 재사용을 켜면 남이 쓰는 포트에도 겹쳐 열려 버려서, 빈 포트를 찾지 못합니다.
+    allow_reuse_address = os.name != "nt"
+
+
 # ── 시작 ────────────────────────────────────────────────────────────────────
 def main():
-    global BOUND_PORT, QUIET
+    global BOUND_PORT, BOUND_HOST, QUIET
     ap = argparse.ArgumentParser(description="만물인테리어 24시 AI 운영 허브 — 로컬 백엔드")
     ap.add_argument("--host", default="127.0.0.1", help="기본 127.0.0.1 (이 PC에서만). 와이파이 공개는 0.0.0.0")
     ap.add_argument("--port", type=int, default=8765)
@@ -2323,9 +2537,26 @@ def main():
 
     httpd.daemon_threads = True
     BOUND_PORT = httpd.server_address[1]
+    BOUND_HOST = args.host
     url = "http://%s:%d/" % ("127.0.0.1" if args.host in ("0.0.0.0", "") else args.host, BOUND_PORT)
 
     add_log("server", "서버 시작", "%s · Python %s" % (url, sys.version.split()[0]))
+
+    # 휴대폰 보기 — 화면 설정에서 켜 둔 PC 는 서버가 뜰 때 보기 전용 문도 같이 엽니다.
+    phone_note = "꺼짐 (화면 설정에서 켭니다)"
+    if phone_fixed():
+        phone_note = "서버를 와이파이에 열어 시작함(--host) · 다른 기기는 보기만 됩니다"
+        if args.host not in ("0.0.0.0", ""):
+            # 이 PC 의 화면인지는 127.0.0.1 로 들어온 요청으로만 알 수 있습니다.
+            phone_note += "\n            · 이 주소로만 열면 이 PC 에서도 보기만 됩니다. 바꾸는 일까지 하려면 --host 0.0.0.0 으로 켜세요"
+    elif load_runtime()["settings"].get("phoneView") is True:
+        if phone_door_open():
+            phone_doc = phone_view_doc()
+            phone_note = "켜짐 · 보기 전용 · " + (" ".join(phone_doc["addresses"]) or "포트 %d" % phone_doc["port"])
+            add_log("server", "휴대폰 보기 문 열림", " · ".join(phone_doc["addresses"]) or "포트 %d" % phone_doc["port"])
+        else:
+            phone_note = "켜지 못함 · " + PHONE_DOOR["error"]
+            add_log("server", "휴대폰 보기 문을 열지 못함", PHONE_DOOR["error"], ok=False)
 
     sch = normalize_scheduler(load_runtime().get("scheduler"))
     if not args.no_worker:
@@ -2384,6 +2615,7 @@ def main():
   주소      %s
   폴더      %s
   모드      %s
+  휴대폰 보기 %s
   24시 엔진  %s · 동기화 %d분 주기 · 다음 %s
   동기화    POST %sapi/sync
   큐        GET  %sapi/queue
@@ -2391,7 +2623,7 @@ def main():
   상태 확인 GET  %sapi/health
   ────────────────────────────────────────────────
   끄려면 이 창에서 Ctrl+C
-""" % (SERVER_VERSION, url, ROOT, MODE,
+""" % (SERVER_VERSION, url, ROOT, MODE, phone_note,
        (("켜짐" if sch["enabled"] else "꺼짐") if not args.no_worker else "--no-worker 로 꺼짐"),
        sch["sync_interval_min"], (sch.get("nextAt") or "")[11:16] or "—",
        url, url, url, url))
@@ -2406,6 +2638,7 @@ def main():
     finally:
         STOP.set()
         WAKE.set()
+        phone_door_close()
         httpd.server_close()
         add_log("server", "서버 종료", "Ctrl+C")
     return 0
