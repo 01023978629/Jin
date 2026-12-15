@@ -28,6 +28,7 @@ KST = timezone(timedelta(hours=9))
 MAX_TEXT = 200_000          # 요청 · 답 한 건 글자 수 상한
 MAX_TITLE = 120
 MAX_SHORT = 40
+PREVIEW = 600               # 승인 대기 · 완료 알림에 싣는 답 앞부분 길이
 MAX_ROOMS = 300
 MAX_CARDS = 500
 MAX_STEPS = 8
@@ -828,8 +829,66 @@ class RoomStore:
             last = outs[-1] if outs else {}
             out.append({"room": room["id"], "step": st["no"], "stepName": st["name"], "agent": st["agent"],
                         "agentName": AGENT_NAME.get(st["agent"], st["agent"]), "title": room["title"],
-                        "answerAt": last.get("at", ""), "preview": (last.get("text") or "")[:600],
+                        "answerAt": last.get("at", ""), "preview": (last.get("text") or "")[:PREVIEW],
+                        "length": len(last.get("text") or ""),
                         "last": st["no"] == len(room.get("steps", []))})
+        return out
+
+    # ── 받은 답 꺼내 보기 (텔레그램으로 결과를 보낼 때) ──
+    @staticmethod
+    def _answer_view(room, out):
+        agent = out.get("agent") or ""
+        return {"room": room["id"], "title": room["title"], "status": room.get("status"),
+                "statusLabel": RoomStore._room_label(room), "steps": len(room.get("steps", [])),
+                "step": out.get("step"), "stepName": out.get("stepName", ""), "agent": agent,
+                "agentName": AGENT_NAME.get(agent, agent), "answerAt": out.get("at", ""),
+                "via": out.get("via", ""), "text": out.get("text") or ""}
+
+    def answer(self, room_id, step_no=None):
+        """받은 답 하나를 통째로 돌려줍니다 — step_no 가 없으면 그 방에 가장 늦게 온 답(마친 방이면 마지막 단계의 답).
+
+        같은 단계에 답이 여러 번 왔으면(수정 요청) 가장 늦게 온 것입니다. 받은 답이 없으면 RoomError.
+        others 는 답이 있는 다른 단계 번호입니다."""
+        with self.lock:
+            doc = self._load()
+            room = self._room(doc, room_id)
+        every = [o for o in room.get("outputs") or [] if isinstance(o, dict)]
+        outs = every if step_no is None else [o for o in every if o.get("step") == step_no]
+        if not outs:
+            raise RoomError("no_answer", "그 단계는 아직 받은 답이 없어요" if step_no is not None
+                            else "그 작업방은 아직 받은 답이 없어요", 404)
+        view = self._answer_view(room, outs[-1])
+        view["others"] = sorted({o.get("step") for o in every if isinstance(o.get("step"), int)} - {view["step"]})
+        return view
+
+    def answered_rooms(self, limit=10):
+        """답을 하나라도 받은 작업방 — 가장 늦게 답이 온 방부터 (휴대폰의 /결과 목록)."""
+        with self.lock:
+            doc = self._load()
+        out = []
+        for room in doc["rooms"]:
+            outs = room.get("outputs") or []
+            if not outs:
+                continue
+            out.append({"room": room["id"], "title": room["title"], "status": room.get("status"),
+                        "statusLabel": self._room_label(room), "answerAt": outs[-1].get("at", "")})
+        out.sort(key=lambda r: r["answerAt"], reverse=True)
+        return out[:max(1, int(limit))]
+
+    def finished_rooms(self, since=""):
+        """모든 단계를 마친 작업방 — 마친 때가 since 이후인 것만, 마지막 답 미리보기 포함 (휴대폰 완료 알림)."""
+        with self.lock:
+            doc = self._load()
+        out = []
+        for room in doc["rooms"]:
+            done_at = room.get("doneAt") or ""
+            if room.get("status") != "done" or not done_at or done_at < since:
+                continue
+            outs = room.get("outputs") or []
+            view = self._answer_view(room, outs[-1] if outs else {})
+            text = view.pop("text")
+            view.update({"doneAt": done_at, "preview": text[:PREVIEW], "length": len(text)})
+            out.append(view)
         return out
 
     def write_answer_file(self, room_id, step_no, text, via="mcp"):

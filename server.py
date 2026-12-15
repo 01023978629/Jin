@@ -1747,7 +1747,10 @@ class Handler(BaseHTTPRequestHandler):
                 doc = TELEGRAM.start_pairing()
             elif act == "chat":
                 doc = TELEGRAM.update_chat(body.get("key"), body.get("agents"), body.get("approvals"), body.get("name"),
-                                           body.get("create"), body.get("createAuto"))
+                                           body.get("create"), body.get("createAuto"), body.get("results"))
+                if isinstance(body.get("results"), bool):
+                    add_log("telegram", "텔레그램 휴대폰 · 완료 알림 · 결과 받기 설정 바꿈",
+                            "켜짐" if body.get("results") is True else "꺼짐")
                 if "create" in body or "createAuto" in body:
                     add_log("telegram", "텔레그램 휴대폰 · 새 작업방 만들기 설정 바꿈",
                             "만들기 %s · 자동 실행으로 만들기 %s" % tuple(
