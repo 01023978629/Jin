@@ -1306,6 +1306,24 @@ def rooms_auto_view():
     return {"available": True, "allowed": allowed, **RUNNER.view()}
 
 
+def rooms_for_others(doc):
+    """다른 기기(휴대폰 보기 · 같은 와이파이)에 보낼 작업방 목록 — 이 PC 에서만 다루는 방(pcOnly)은 뺍니다.
+
+    휴대폰 공기계 답장 초안 방은 요청 글에 손님이 보낸 글이 들어 있어서, 텔레그램에서와 마찬가지로 없는 방처럼 둡니다."""
+    shown = [r for r in doc.get("rooms", []) if not r.get("pcOnly")]
+    return dict(doc, rooms=shown,
+                pendingApprovals=sum(1 for r in shown if r.get("needsApproval")),
+                waiting=sum(1 for r in shown if r.get("waiting")))
+
+
+def rooms_auto_for_others(auto):
+    """다른 기기에는 이 PC 에서만 다루는 방이 자동 실행 중인 것도 알리지 않습니다."""
+    busy = auto.get("busy")
+    if busy and ROOMS is not None and ROOMS.pc_only(busy.get("room")):
+        return dict(auto, busy=None)
+    return auto
+
+
 def rooms_wake():
     """작업방이 바뀌었을 때 자동 실행이 기다리지 않고 바로 보게 합니다."""
     if RUNNER is not None:
@@ -2038,8 +2056,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if method in ("GET", "HEAD"):
                 if parts == ["rooms"]:
-                    return self._json({"ok": True, **ROOMS.overview(), "auto": rooms_auto_view()})
+                    doc, auto = ROOMS.overview(), rooms_auto_view()
+                    if not self._this_pc:
+                        doc, auto = rooms_for_others(doc), rooms_auto_for_others(auto)
+                    return self._json({"ok": True, **doc, "auto": auto})
                 if len(parts) == 2 and parts[0] == "rooms":
+                    if not self._this_pc and ROOMS.pc_only(parts[1]):
+                        # 이 PC 에서만 다루는 방(손님 글이 든 답장 초안)은 다른 기기에는 없는 방처럼 둡니다.
+                        return self._err(404, "not_found", "없는 작업방입니다: %s" % parts[1])
                     return self._json({"ok": True, "room": ROOMS.detail(parts[1])})
                 return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
             if not self._this_pc:

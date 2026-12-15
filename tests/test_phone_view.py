@@ -13,6 +13,7 @@
 5. 스위치는 저장되어 Jin 을 다시 켜도 그대로이고, /api/runtime 으로는 바꿀 수 없습니다.
 6. 서버 전체를 와이파이에 열어도(--host 0.0.0.0) 다른 기기는 지시 · 승인 · 동기화 · 설정을 바꾸지 못합니다.
 7. 막아 둔 파일은 이름만 바꿔 불러도(대소문자 · 끝의 점 · 짧은 이름) 그 문으로 나오지 않습니다.
+8. 이 PC 에서만 다루는 작업방(휴대폰 공기계 답장 초안 — 손님 글이 든 방)은 그 문으로 목록에도 글에도 나오지 않습니다.
 """
 
 import http.client
@@ -31,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import rooms  # noqa: E402
 import server  # noqa: E402
 import test_api  # noqa: E402
 from test_static_guard import short_name  # noqa: E402
@@ -404,6 +406,87 @@ class PhoneDoorPrivateFilesTest(PhoneDoorCase):
         for path in ("/", "/app.js", "/styles.css", "/data/boot.js", "/data/live-state.json"):
             s, _ = self.phone(port, path, raw=True)
             self.assertEqual(s, 200, path)
+
+
+class PhoneDoorPcOnlyRoomsTest(PhoneDoorCase):
+    """이 PC 에서만 다루는 작업방(pcOnly)은 보기 전용 문으로 목록에도 글에도 나오지 않습니다.
+
+    휴대폰 공기계(DroidPod) 답장 초안 방은 요청 글에 손님이 보낸 글이 들어 있습니다.
+    텔레그램으로 안 보내는 것과 같이, 같은 와이파이의 다른 기기에도 없는 방처럼 둡니다.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="jin-phone-"))
+        cls.base = test_api.make_copy(cls.tmp)
+        store = rooms.RoomStore(cls.base / "data")              # 서버를 띄우기 전에 방 두 개를 넣어 둡니다
+        steps = [{"name": "답장 초안", "agent": "claude"}]
+        cls.private = store.create_room("휴대폰 답장 초안 · 가짜", MARK + "손님글", steps, "auto",
+                                        origin="휴대폰 공기계", pc_only=True)["id"]
+        cls.public = store.create_room("보여도 되는 방", "보여도 되는 요청", steps, "auto")["id"]
+        cls.srv = test_api.ServerProcess(cls.base, worker=False)
+
+    def test_this_pc_screen_still_sees_it(self):
+        s, doc = self.srv.json("/api/rooms")
+        self.assertEqual(s, 200, doc)
+        self.assertEqual({r["id"] for r in doc["rooms"]}, {self.private, self.public})
+        self.assertEqual(doc["waiting"], 2)
+        s, doc = self.srv.json("/api/rooms/" + self.private)
+        self.assertEqual(s, 200, doc)
+        self.assertTrue(doc["room"]["pcOnly"])
+        self.assertIn(MARK, doc["room"]["request"])
+
+    def test_door_list_leaves_it_out(self):
+        port = self.turn_on()
+        s, raw = self.phone(port, "/api/rooms", raw=True)
+        self.assertEqual(s, 200)
+        self.assertNotIn(MARK.encode("utf-8"), raw)
+        doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual([r["id"] for r in doc["rooms"]], [self.public])
+        self.assertEqual(doc["waiting"], 1)                      # 숨긴 방은 세는 수에도 안 들어갑니다
+
+    def test_door_cannot_open_it(self):
+        port = self.turn_on()
+        hosts = ("%s:%d" % (PHONE_HOST, port), "127.0.0.1:%d" % port, "localhost:%d" % port)
+        for host in hosts:                                       # 주소창을 PC 주소처럼 꾸며도 같습니다
+            s, raw = self.phone(port, "/api/rooms/" + self.private, host=host, raw=True)
+            self.assertEqual(s, 404, host)
+            self.assertNotIn(MARK.encode("utf-8"), raw)
+            self.assertEqual(json.loads(raw.decode("utf-8")).get("error"), "not_found")
+        s, missing = self.phone(port, "/api/rooms/r999")         # 정말 없는 방과 같은 답입니다
+        self.assertEqual((s, missing.get("error")), (404, "not_found"))
+        s, doc = self.phone(port, "/api/rooms/" + self.public)
+        self.assertEqual(s, 200, doc)
+        self.assertEqual(doc["room"]["request"], "보여도 되는 요청")
+
+
+class RoomsForOthersTest(unittest.TestCase):
+    """다른 기기에 보낼 작업방 목록 · 자동 실행 상태를 고르는 함수."""
+
+    def test_list_drops_pc_only_and_recounts(self):
+        doc = {"rooms": [{"id": "r1", "pcOnly": True, "needsApproval": True, "waiting": False},
+                         {"id": "r2", "pcOnly": False, "needsApproval": True, "waiting": False},
+                         {"id": "r3", "waiting": True}],
+               "cards": [{"id": "k1"}], "pendingApprovals": 2, "waiting": 1}
+        out = server.rooms_for_others(doc)
+        self.assertEqual([r["id"] for r in out["rooms"]], ["r2", "r3"])
+        self.assertEqual((out["pendingApprovals"], out["waiting"]), (1, 1))
+        self.assertEqual(out["cards"], [{"id": "k1"}])
+        self.assertEqual(len(doc["rooms"]), 3)                   # 받은 것은 바꾸지 않습니다
+
+    def test_busy_pc_only_room_is_not_told(self):
+        class Fake:
+            def pc_only(self, room_id):
+                return room_id == "r1"
+
+        with patch.object(server, "ROOMS", Fake()):
+            hidden = server.rooms_auto_for_others({"available": True, "busy": {"room": "r1", "step": 1}})
+            shown = server.rooms_auto_for_others({"available": True, "busy": {"room": "r2", "step": 1}})
+            idle = server.rooms_auto_for_others({"available": True, "busy": None})
+        self.assertIsNone(hidden["busy"])
+        self.assertTrue(hidden["available"])
+        self.assertEqual(shown["busy"]["room"], "r2")
+        self.assertIsNone(idle["busy"])
 
 
 class PhoneViewRestartTest(unittest.TestCase):
