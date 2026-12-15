@@ -29,7 +29,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from rooms import AGENT_IDS, AGENT_NAME, CLI_AGENTS, DEFAULT_STEPS, KST, MAX_SHORT, RoomError, now_iso
+from rooms import AGENT_IDS, AGENT_NAME, CLI_AGENTS, DEFAULT_STEPS, KST, MAX_SHORT, RoomError, josa, now_iso
 
 API_BASE = "https://api.telegram.org"
 TOKEN_RE = re.compile(r"^\d{5,12}:[A-Za-z0-9_-]{30,50}$")
@@ -757,7 +757,7 @@ class TelegramRelay:
             _mask(chat_id), " · 자동 실행" if auto else "")))
         first = view["steps"][0]
         if auto and first["agent"] in CLI_AGENTS:
-            then = "Jin 이 %s 을(를) 직접 불러요." % first["agentName"]
+            then = "Jin 이 %s 직접 불러요." % josa(first["agentName"], "을", "를")
         elif first["agent"] in chat.get("agents", []):
             then = "곧 이 휴대폰으로 요청 글이 와요."
         else:
