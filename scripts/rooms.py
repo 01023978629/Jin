@@ -94,6 +94,20 @@ def _stamp():
     return datetime.now(KST).strftime("%Y%m%d-%H%M%S")
 
 
+def josa(word, with_final, without_final):
+    """받침에 맞는 조사를 붙입니다 — josa("코덱스1", "을", "를") → "코덱스1을", josa("클로드", "이", "가") → "클로드가".
+    끝 글자가 한글 · 숫자가 아니면 전처럼 "을(를)" 꼴로 둡니다."""
+    word = str(word)
+    last = word.strip()[-1:]
+    if "가" <= last <= "힣":
+        final = (ord(last) - 0xAC00) % 28 != 0
+    elif last.isdigit() and last in "0123456789":
+        final = last in "013678"                         # 영 · 일 · 삼 · 육 · 칠 · 팔
+    else:
+        return "%s %s(%s)" % (word, with_final, without_final)
+    return word + (with_final if final else without_final)
+
+
 def _clean(text, limit, field, required=False):
     if text is None:
         text = ""
@@ -473,8 +487,8 @@ class RoomStore:
             if step is None or room.get("status") != "running" or (step.get("auto") or {}).get("state"):
                 return None
             step["auto"] = {"state": "running", "at": now_iso()}
-            self._activity(room, "%d단계 %s — Jin 이 %s 을(를) 직접 실행해요 (자동 실행)" % (
-                step["no"], step["name"], AGENT_NAME.get(step["agent"], step["agent"])))
+            self._activity(room, "%d단계 %s — Jin 이 %s 직접 실행해요 (자동 실행)" % (
+                step["no"], step["name"], josa(AGENT_NAME.get(step["agent"], step["agent"]), "을", "를")))
             try:
                 text = self.request_path(room, step).read_text(encoding="utf-8")
             except OSError:

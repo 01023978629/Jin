@@ -581,14 +581,14 @@ class ExecuteTest(unittest.TestCase):
         self.mode("fail")
         res = self.run_once()
         self.assertFalse(res["ok"])
-        self.assertIn("클로드 이(가) 종료코드 3 로 끝났습니다", res["reason"])
+        self.assertIn("클로드가 종료코드 3 로 끝났습니다", res["reason"])
         self.assertIn("로그인이 만료됐습니다", res["reason"])
         self.assertNotIn("/home/someone", res["reason"])           # 사용자 폴더 경로는 가립니다
 
     def test_empty_answer_is_a_failure(self):
         self.mode("empty")
         res = self.run_once()
-        self.assertEqual((res["ok"], res["reason"]), (False, "클로드 이(가) 빈 답을 돌려줬습니다"))
+        self.assertEqual((res["ok"], res["reason"]), (False, "클로드가 빈 답을 돌려줬습니다"))
 
     def test_time_limit(self):
         self.mode("slow")
