@@ -317,8 +317,11 @@ class RoomStore:
         return title, request, self._steps_from(steps)
 
     def create_room(self, title, request="", steps=None, approval="each", card_id=None, new_card=False,
-                    auto_run=False, origin=""):
-        """origin 은 화면이 아닌 곳에서 만들었을 때 활동 기록에 남길 짧은 글입니다(예: 텔레그램 휴대폰)."""
+                    auto_run=False, origin="", pc_only=False):
+        """origin 은 화면이 아닌 곳에서 만들었을 때 활동 기록에 남길 짧은 글입니다(예: 텔레그램 휴대폰).
+
+        pc_only 면 이 PC 에서만 다루는 방입니다 — 텔레그램 중계가 요청 · 승인 · 완료 알림 · 결과를 보내지 않습니다
+        (휴대폰 공기계 답장 초안처럼 손님이 보낸 글이 요청에 들어가는 방)."""
         title, request, step_list = self.check_room(title, request, steps, approval)
         origin = _short(origin, MAX_SHORT, "만든 곳")
         with self.lock:
@@ -336,10 +339,13 @@ class RoomStore:
                 "autoRun": auto_run is True,
                 "steps": step_list, "messages": [], "outputs": [], "activity": [],
             }
+            if pc_only is True:
+                room["pcOnly"] = True
             self._message(room, "관리자", step_list[0]["agent"], room["request"], "request")
-            self._activity(room, "작업방을 만들었어요 (%s%s)%s" % (
+            self._activity(room, "작업방을 만들었어요 (%s%s%s)%s" % (
                 "단계마다 승인" if approval == "each" else "자동 진행",
                 " · 클로드 · 코덱스 단계 자동 실행" if room["autoRun"] else "",
+                " · 이 PC 에서만 — 텔레그램으로 보내지 않음" if room.get("pcOnly") else "",
                 " — %s 에서" % origin if origin else ""))
             if new_card and card is None:
                 if len(doc["cards"]) >= MAX_CARDS:
@@ -357,6 +363,14 @@ class RoomStore:
 
     def _room(self, doc, room_id):
         return self._find(doc["rooms"], room_id, "작업방")
+
+    def pc_only(self, room_id):
+        """이 PC 에서만 다루는 방인지 — 없는 방 · 틀린 id 는 False (그 뒤의 일이 알맞은 오류를 냅니다)."""
+        if not isinstance(room_id, str) or not ID_RE.match(room_id):
+            return False
+        with self.lock:
+            doc = self._load()
+        return any(r.get("id") == room_id and r.get("pcOnly") is True for r in doc["rooms"])
 
     def submit_answer(self, room_id, text, step_no=None, via="manual"):
         text = _clean(text, MAX_TEXT, "답", required=True)
@@ -748,6 +762,7 @@ class RoomStore:
         view = {k: room.get(k) for k in ("id", "title", "status", "approval", "delivery", "createdAt", "doneAt", "cardId")}
         view["statusLabel"] = self._room_label(room)
         view["autoRun"] = room.get("autoRun") is True
+        view["pcOnly"] = room.get("pcOnly") is True
         view["steps"] = [dict(s, label=STEP_LABEL.get(s.get("status"), s.get("status")),
                               agentName=AGENT_NAME.get(s["agent"], s["agent"])) for s in room.get("steps", [])]
         view["current"] = st["no"] if st else None
@@ -802,6 +817,7 @@ class RoomStore:
             out.append({"room": room["id"], "step": st["no"], "stepName": st["name"], "agent": st["agent"],
                         "agentName": AGENT_NAME.get(st["agent"], st["agent"]), "title": room["title"],
                         "paused": room.get("status") == "paused", "startedAt": st.get("startedAt", ""),
+                        "pcOnly": room.get("pcOnly") is True,
                         "requestFile": "data/rooms-inbox/%s.request.md" % self._base(room, st)})
         return out
 
@@ -833,7 +849,7 @@ class RoomStore:
                         "agentName": AGENT_NAME.get(st["agent"], st["agent"]), "title": room["title"],
                         "answerAt": last.get("at", ""), "preview": (last.get("text") or "")[:PREVIEW],
                         "length": len(last.get("text") or ""),
-                        "last": st["no"] == len(room.get("steps", []))})
+                        "last": st["no"] == len(room.get("steps", [])), "pcOnly": room.get("pcOnly") is True})
         return out
 
     # ── 받은 답 꺼내 보기 (텔레그램으로 결과를 보낼 때) ──
@@ -844,7 +860,7 @@ class RoomStore:
                 "statusLabel": RoomStore._room_label(room), "steps": len(room.get("steps", [])),
                 "step": out.get("step"), "stepName": out.get("stepName", ""), "agent": agent,
                 "agentName": AGENT_NAME.get(agent, agent), "answerAt": out.get("at", ""),
-                "via": out.get("via", ""), "text": out.get("text") or ""}
+                "via": out.get("via", ""), "text": out.get("text") or "", "pcOnly": room.get("pcOnly") is True}
 
     def answer(self, room_id, step_no=None):
         """받은 답 하나를 통째로 돌려줍니다 — step_no 가 없으면 그 방에 가장 늦게 온 답(마친 방이면 마지막 단계의 답).
@@ -873,7 +889,8 @@ class RoomStore:
             if not outs:
                 continue
             out.append({"room": room["id"], "title": room["title"], "status": room.get("status"),
-                        "statusLabel": self._room_label(room), "answerAt": outs[-1].get("at", "")})
+                        "statusLabel": self._room_label(room), "answerAt": outs[-1].get("at", ""),
+                        "pcOnly": room.get("pcOnly") is True})
         out.sort(key=lambda r: r["answerAt"], reverse=True)
         return out[:max(1, int(limit))]
 
