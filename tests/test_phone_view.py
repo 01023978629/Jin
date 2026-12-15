@@ -12,6 +12,7 @@
 4. 남의 도메인 이름을 이 PC 로 돌린 요청(DNS 리바인딩)은 그 문에서 거절합니다.
 5. 스위치는 저장되어 Jin 을 다시 켜도 그대로이고, /api/runtime 으로는 바꿀 수 없습니다.
 6. 서버 전체를 와이파이에 열어도(--host 0.0.0.0) 다른 기기는 지시 · 승인 · 동기화 · 설정을 바꾸지 못합니다.
+7. 막아 둔 파일은 이름만 바꿔 불러도(대소문자 · 끝의 점 · 짧은 이름) 그 문으로 나오지 않습니다.
 """
 
 import http.client
@@ -32,6 +33,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import server  # noqa: E402
 import test_api  # noqa: E402
+from test_static_guard import short_name  # noqa: E402
 
 PHONE_HOST = "192.168.0.7"              # 휴대폰 주소창에 넣는 PC 주소 꼴 (실제로 붙는 곳은 127.0.0.1)
 
@@ -334,6 +336,74 @@ class PhoneDoorReadOnlyTest(PhoneDoorCase):
                 self.assertEqual((s, doc.get("error")), (403, "phone_origin_required"), doc)
         s, doc = self.phone(port, "/api/rooms", headers={"Sec-Fetch-Site": "same-origin"})
         self.assertEqual(s, 200, doc)
+
+
+MARK = "FAKE-SECRET-"
+# 사본에만 두는 가짜 비밀 파일 — 내용이 한 글자라도 새면 MARK 로 알아챕니다
+PRIVATE = {
+    "data/telegram.json": '{"token": "' + MARK + 'TELEGRAM"}',
+    "data/repo-paths.json": '{"note": "' + MARK + 'PATHS"}',
+    "data/rooms-inbox/request.md": MARK + "INBOX",
+    "sources/notes.txt": MARK + "SOURCES",
+}
+
+
+class PhoneDoorPrivateFilesTest(PhoneDoorCase):
+    """막아 둔 파일은 이름을 바꿔 불러도 보기 전용 문으로 나오지 않습니다 (12/15 PC 시험에서 찾은 문제).
+
+    윈도우는 대소문자 · 끝의 점과 공백 · 짧은 이름 · 숨은 스트림으로도 같은 파일을 엽니다.
+    리눅스에서는 바꾼 이름이 다른 파일이라 원래 404 지만, 윈도우 검사에서는 실제로 막는지 봅니다.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="jin-phone-"))
+        cls.base = test_api.make_copy(cls.tmp)
+        for rel, text in PRIVATE.items():
+            p = cls.base / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        cls.srv = test_api.ServerProcess(cls.base, worker=False)
+
+    def assert_hidden(self, port, path):
+        s, raw = self.phone(port, path, raw=True)
+        body = raw.decode("utf-8", "replace")
+        self.assertIn(s, (403, 404), "%s → %s %s" % (path, s, body[:80]))
+        self.assertNotIn(MARK, body, path)
+
+    def test_exact_names_stay_closed(self):
+        port = self.turn_on()
+        for rel in PRIVATE:
+            self.assert_hidden(port, "/" + rel)
+
+    def test_renamed_requests_stay_closed(self):
+        port = self.turn_on()
+        for path in ("/data/Telegram.json", "/DATA/TELEGRAM.JSON", "/data/Repo-Paths.json",
+                     "/data/Rooms-Inbox/request.md", "/Sources/notes.txt", "/SOURCES/notes.txt",
+                     "/data/telegram.json.", "/data/telegram.json%20", "/data/telegram.json.%20.",
+                     "/sources./notes.txt", "/sources%20/notes.txt",
+                     "/data/telegram.json::$DATA", "/data/telegram.json:x"):
+            self.assert_hidden(port, path)
+
+    def test_windows_short_names_stay_closed(self):
+        names = [(self.base / "data" / "telegram.json", "/data/%s"),
+                 (self.base / "data" / "repo-paths.json", "/data/%s"),
+                 (self.base / "data" / "rooms-inbox", "/data/%s/request.md")]
+        port = self.turn_on()
+        tried = 0
+        for target, pattern in names:
+            short = short_name(target)
+            if short:
+                tried += 1
+                self.assert_hidden(port, pattern % short)
+        if not tried:
+            self.skipTest("이 폴더에는 윈도우 짧은 이름(8.3)이 없습니다")
+
+    def test_screen_files_still_open(self):
+        port = self.turn_on()
+        for path in ("/", "/app.js", "/styles.css", "/data/boot.js", "/data/live-state.json"):
+            s, _ = self.phone(port, path, raw=True)
+            self.assertEqual(s, 200, path)
 
 
 class PhoneViewRestartTest(unittest.TestCase):
