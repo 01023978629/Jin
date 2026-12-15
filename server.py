@@ -69,6 +69,7 @@ v5.4 — 24시 자율 실행 엔진
 
 원칙
   · sources/ 에는 동·호수·고객 이름이 들어갈 수 있어 **절대 서빙하지 않습니다.**
+    (윈도우에서 이름의 대소문자 · 끝의 점 · 짧은 이름(SOURCE~1)으로 바꿔 불러도 막습니다 — static_blocked)
   · 런타임 파일(runtime-state.json · command-queue.json · server-logs.json)은 Git에 올리지 않습니다.
     (.gitignore 참고 — 서버가 없으면 화면은 지금처럼 localStorage 로 계속 동작합니다.)
   · 서버는 기본으로 127.0.0.1 에만 열립니다. 휴대폰에서 보려면 화면 설정의 '휴대폰에서 Jin 화면 보기' 를 켜세요
@@ -199,6 +200,24 @@ DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox")
              ("data", "rooms-work")}                                                    # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "repo-paths.json", "rooms.json", "telegram.json"}                                  # 이 PC 의 절대 경로가 들어 있음
+
+
+def static_blocked(parts):
+    """정적 파일로 내보내지 않는 경로인지 — 막히면 (상태 코드, 오류 코드, 메시지), 괜찮으면 None.
+
+    윈도우(와 맥)는 이름의 대소문자를 가리지 않고, 끝에 붙은 점 · 공백도 떼고 엽니다
+    ('Sources/' · 'telegram.json.' 도 막아 둔 파일이 열립니다). 그래서 이름은 소문자로,
+    끝의 점 · 공백은 떼고 견줍니다. 짧은 이름(TELEGR~1.JSO)은 _static 이 실제 경로로 한 번 더 봅니다."""
+    names = [p.lower() for p in parts]
+    bare = [n.rstrip(". ") for n in names]
+    if bare and bare[0] in DENY_TOP:
+        return 403, "forbidden", "원천 자료(sources/)는 서버가 내보내지 않습니다"
+    if len(bare) >= 2 and (bare[0], bare[1]) in DENY_DIRS:
+        return 403, "forbidden", "실행 상세는 API(/api/runs)로만 읽습니다"
+    if any(n.startswith(".") for n in names) or (bare and bare[-1] in DENY_NAMES):
+        return 404, "not_found", "없는 파일입니다"
+    return None
+
 
 STATE_LOCK = threading.RLock()          # 파일 읽기/쓰기 직렬화
 SYNC_LOCK = threading.Lock()            # 동기화는 한 번에 하나
@@ -2327,23 +2346,28 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", ""):
             path = "/index.html"
         rel = path.lstrip("/")
-        if ".." in Path(rel).parts:
+        # ':' 는 윈도우에서 드라이브 이름 · NTFS 숨은 스트림(telegram.json::$DATA)으로 읽혀 막아 둔 파일을 비켜 갑니다.
+        if ".." in Path(rel).parts or ":" in rel or "\x00" in rel:
             return self._err(403, "forbidden", "허용되지 않은 경로입니다")
-        parts = Path(rel).parts
-        if parts and parts[0] in DENY_TOP:
-            return self._err(403, "forbidden", "원천 자료(sources/)는 서버가 내보내지 않습니다")
-        if len(parts) >= 2 and (parts[0], parts[1]) in DENY_DIRS:
-            return self._err(403, "forbidden", "실행 상세는 API(/api/runs)로만 읽습니다")
-        if any(p.startswith(".") for p in parts) or (parts and parts[-1] in DENY_NAMES):
-            return self._err(404, "not_found", "없는 파일입니다")
+        blocked = static_blocked(Path(rel).parts)
+        if blocked:
+            return self._err(*blocked)
 
-        target = (ROOT / rel).resolve()
+        try:
+            target = (ROOT / rel).resolve()
+        except (OSError, ValueError):                   # 윈도우가 받지 않는 이름(a<b 등)
+            return self._err(404, "not_found", "없는 파일입니다")
         if rel == "data/live-state.json" and LIVE_LOCAL.is_file():
             target = LIVE_LOCAL.resolve()              # 이 PC 에서 동기화한 최신 상태
         try:
-            target.relative_to(ROOT)
+            real = target.relative_to(ROOT)
         except ValueError:
             return self._err(403, "forbidden", "허용되지 않은 경로입니다")
+        # 실제로 열릴 경로로 한 번 더 봅니다 — 윈도우는 'Telegram.json' · 'telegram.json.' · 'TELEGR~1.JSO' 를
+        # 모두 telegram.json 으로 열고, resolve() 는 그 진짜 이름을 돌려줍니다.
+        blocked = static_blocked(real.parts)
+        if blocked:
+            return self._err(*blocked)
         if target.is_dir():
             target = target / "index.html"
         if not target.is_file():
