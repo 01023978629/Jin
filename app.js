@@ -617,6 +617,11 @@
     return (S.approvals || []).filter(function (a) { return a.date === dateKey && a.status === 'pending'; });
   }
   function teamLimitPct() { return (S.settings.limit && S.settings.limit.threshold) || 70; }
+  /* 설정의 '한도에 닿으면 다음 모델로 교대' 스위치 — 꺼 두면 서버도 한도를 보지 않고 요청한 팀에 그대로 맡깁니다. */
+  function limitAuto() { return !(S.settings.limit && S.settings.limit.autoSwitch === false); }
+  function limitRuleText() {
+    return limitAuto() ? teamLimitPct() + '%에서 다음 모델로 교대' : '한도 교대 꺼짐 · ' + teamLimitPct() + '%를 넘어도 그대로 맡음';
+  }
 
   function teamStateLabel(state) {
     return state === 'working' ? '가동' : state === 'limit' ? '한도 대기' : '대기';
@@ -746,11 +751,13 @@
       kicker = '<i class="hero-dot past"></i>지난 루프 · ' + esc(mdLabel(dateKey)) + ' ' + dayLabel(dateKey);
       title = '<em>' + done + '/5</em>단계 마감';
       var errs = allTasks(dateKey).filter(function (x) { return x.task.status === '오류'; }).length;
-      timeLine = esc(loopNote(dateKey)) + (errs ? ' · <span class="hero-time-wait">오류 ' + errs + '건</span>' : '');
+      var pastNote = loopNote(dateKey) || (allTasks(dateKey).length ? '' : '이 날은 남은 기록이 없습니다');
+      timeLine = esc(pastNote) + (errs ? ' · <span class="hero-time-wait">오류 ' + errs + '건</span>' : '');
     } else {
       kicker = '<i class="hero-dot future"></i>예정 루프 · ' + esc(mdLabel(dateKey)) + ' ' + dayLabel(dateKey);
       title = '<em>' + allTasks(dateKey).length + '개</em>태스크 예약';
-      timeLine = esc(loopNote(dateKey)) + ' · 첫 단계 <b>' + esc(stepRange(1).start) + '</b> 시작';
+      var nextNote = loopNote(dateKey) || (allTasks(dateKey).length ? '' : '아직 잡힌 일이 없습니다');
+      timeLine = (nextNote ? esc(nextNote) + ' · ' : '') + '첫 단계 <b>' + esc(stepRange(1).start) + '</b> 시작';
     }
 
     var segs = [1, 2, 3, 4, 5].map(function (n) {
@@ -1008,7 +1015,8 @@
     return '' +
       '<section class="card shift-card" aria-label="24시간 AI 팀 교대 타임라인">' +
         '<div class="card-head"><h2>' + icon('shift') + '24시 교대 타임라인</h2>' +
-          '<span class="sub">지금 <b>' + nowHM() + '</b> · 70%에서 바통 · 교대 기록 ' + (S.shifts || []).length + '건</span></div>' +
+          '<span class="sub">지금 <b>' + nowHM() + '</b> · ' + (limitAuto() ? teamLimitPct() + '%에서 바통' : '한도 교대 꺼짐') +
+            ' · 교대 기록 ' + (S.shifts || []).length + '건</span></div>' +
         '<div class="shift-axis"><span></span><div class="shift-axis-track">' +
           ['00', '06', '12', '18', '24'].map(function (h) { return '<em>' + h + '시</em>'; }).join('') +
         '</div></div>' +
@@ -1120,7 +1128,7 @@
         '<div class="meter"><i class="' + (pct >= limit ? 'hot' : '') + '" style="width:' + Math.max(2, Math.min(100, pct)) + '%"></i>' +
           '<span class="meter-mark" style="left:' + limit + '%" title="교대 기준 ' + limit + '%"></span></div>' +
         '<p class="meter-note">' + (real ? '일일 목표 ' + w.target + (w.unit || '건') + ' · ' : '') +
-          limit + '%에서 다음 모델로 교대 · ' + esc((S.settings.limit && S.settings.limit.reset) || '매일 00:00') + ' 리셋</p>' +
+          esc(limitRuleText()) + ' · ' + esc((S.settings.limit && S.settings.limit.reset) || '매일 00:00') + ' 리셋</p>' +
       '</div>';
   }
 
@@ -1503,15 +1511,15 @@
         '</div>';
     }).join('');
 
+    /* 연결 상태는 동기화가 확인해 온 값을 보여 주기만 합니다.
+       전에는 스위치였지만 눌러도 이 화면의 표시만 바뀌고 실제 연결은 그대로여서, 상태 표시로 바꿨습니다. */
     function connRow(c) {
       var key = c.state === 'off' ? 'off' : c.state === 'check' ? 'check' : c.state === 'limit' ? 'limit' : 'on';
-      var checked = key === 'off' ? 'false' : 'true';
-      var tag = key === 'check' ? '<span class="state-tag check">확인 필요</span>'
-        : key === 'limit' ? '<span class="state-tag limit">한도</span>' : '';
+      var label = key === 'off' ? '꺼짐' : key === 'check' ? '확인 필요' : key === 'limit' ? '한도' : '연결됨';
       return '' +
         '<div class="set-row">' +
-          '<span class="set-body"><strong>' + esc(c.name) + '</strong><small>' + esc(c.detail) + '</small></span>' + tag +
-          '<button class="switch" role="switch" aria-checked="' + checked + '" aria-label="' + esc(c.name) + ' 연결" data-act="conn-toggle" data-id="' + esc(c.id) + '"></button>' +
+          '<span class="set-body"><strong>' + esc(c.name) + '</strong><small>' + esc(c.detail) + '</small></span>' +
+          '<span class="state-tag ' + key + '">' + label + '</span>' +
         '</div>';
     }
     var connections = st.connections || [];
@@ -1598,6 +1606,10 @@
             '<div class="card-head"><h2>' + icon('link') + '연결 상태</h2><span class="sub">' +
               st.connections.filter(function (c) { return c.state !== 'off'; }).length + '개 연결</span></div>' +
             groups +
+            (MODE === 'live'
+              ? '<p class="order-hint">연결 상태는 동기화할 때 다시 확인합니다 · 마지막 확인 <b>' + esc(META.generatedLabel || '—') + '</b></p>' +
+                '<button class="btn btn-sm" data-act="sync-now">' + icon('refresh') + '지금 다시 확인</button>'
+              : '<p class="order-hint">데모 데이터의 예시입니다.</p>') +
           '</section>' +
           '<section class="card">' +
             '<div class="card-head"><h2>' + icon('bell') + '화면 · 알림</h2><span class="sub">이 브라우저에만 저장</span></div>' +
@@ -1608,14 +1620,15 @@
             '</div>' +
             '<div class="rule-row">' +
               '<span class="rule-ico">' + icon('bell') + '</span>' +
-              '<span class="set-body"><strong>루프 시작 알림</strong><small>단계가 시작되면 폰으로 알려 줍니다</small></span>' +
+              '<span class="set-body"><strong>루프 시작 알림</strong><small>지금 단계가 바뀌면 열어 둔 이 화면에 알려 줍니다</small></span>' +
               '<button class="switch" role="switch" aria-checked="' + (st.notify && st.notify.start ? 'true' : 'false') + '" aria-label="루프 시작 알림" data-act="notify-toggle" data-id="start"></button>' +
             '</div>' +
             '<div class="rule-row">' +
               '<span class="rule-ico">' + icon('approve') + '</span>' +
-              '<span class="set-body"><strong>승인 요청 알림</strong><small>대표님 결정이 필요할 때만 울립니다</small></span>' +
+              '<span class="set-body"><strong>승인 요청 알림</strong><small>승인할 일이 새로 들어오면 열어 둔 이 화면에 알려 줍니다</small></span>' +
               '<button class="switch" role="switch" aria-checked="' + (st.notify && st.notify.approve ? 'true' : 'false') + '" aria-label="승인 요청 알림" data-act="notify-toggle" data-id="approve"></button>' +
             '</div>' +
+            '<p class="order-hint">알림은 Jin 화면을 열어 둔 동안 그 화면에만 뜹니다.</p>' +
             '<p class="order-hint">키보드 · <b>ESC</b> 시트 닫기 · <b>1~4</b> 화면 이동</p>' +
           '</section>' +
         '</div>' +
@@ -1656,16 +1669,24 @@
             '<p class="order-hint">바꾼 권한은 승인함의 <b>자동 실행</b> 표시에 바로 반영됩니다.</p>' +
           '</section>' +
           '<section class="card">' +
-            '<div class="card-head"><h2>' + icon('bolt') + '70% 한도 교대 규칙</h2><span class="sub">' + limit + '% 기준</span></div>' +
+            '<div class="card-head"><h2>' + icon('bolt') + '한도 교대 규칙</h2><span class="sub">' +
+              (limitAuto() ? limit + '% 기준' : '꺼짐 · 기준 ' + limit + '%') + '</span></div>' +
             '<div class="limit-row">' +
               '<div class="limit-gauge">' + gauge + '</div>' +
               '<label class="limit-input"><span>교대 기준</span><input class="input num-input" type="number" min="40" max="95" step="5" id="limit-threshold" value="' + limit + '" data-act="limit-threshold" /><em>%</em></label>' +
             '</div>' +
             '<div class="rule-row">' +
               '<span class="rule-ico">' + icon('shift') + '</span>' +
-              '<span class="set-body"><strong>한도에 닿으면 다음 모델로 교대</strong><small>클로드 → 코덱스1 → 코덱스2 → 피클 순서로 넘깁니다' + (st.limit.reset ? ' · ' + esc(st.limit.reset) + ' 리셋' : '') + '</small></span>' +
-              '<button class="switch" role="switch" aria-checked="' + (st.limit.autoSwitch ? 'true' : 'false') + '" aria-label="70% 한도 교대 규칙" data-act="limit-toggle"></button>' +
+              '<span class="set-body"><strong>한도에 닿으면 다음 모델로 교대</strong><small>' +
+                (limitAuto()
+                  ? '클로드 → 코덱스1 → 코덱스2 → 피클 순서로 넘깁니다'
+                  : '꺼 둬서 한도를 넘어도 지시한 팀이 그대로 맡습니다 · 일시정지한 팀은 그대로 비켜 갑니다') +
+                (st.limit.reset ? ' · ' + esc(st.limit.reset) + ' 리셋' : '') + '</small></span>' +
+              '<button class="switch" role="switch" aria-checked="' + (limitAuto() ? 'true' : 'false') + '" aria-label="한도 교대 규칙" data-act="limit-toggle"></button>' +
             '</div>' +
+            '<p class="order-hint">' + (BK.state === 'server'
+              ? '기준과 스위치는 PC 서버에 저장되고, 서버가 새 지시를 맡길 팀을 고를 때 그대로 따릅니다.'
+              : '서버가 없어 이 브라우저에만 남습니다.') + '</p>' +
             '<div class="limit-grid">' + todayTeam + '</div>' +
           '</section>' +
           '<section class="card sched-card" id="sched-card">' +
@@ -1674,7 +1695,11 @@
           '</section>' +
           '<section class="card">' +
             '<div class="save-bar">' +
-              '<span class="hint">바꾼 설정은 이 브라우저에만 저장됩니다.</span>' +
+              '<span class="hint">' + (viewOnly()
+                ? '휴대폰에서는 화면 · 알림 설정만 바꿀 수 있고, 이 휴대폰에만 남습니다.'
+                : BK.state === 'server'
+                  ? '바꾼 설정은 바로 저장됩니다 · 시간표 · 권한 · 한도 교대 · 팀 일시정지는 PC 서버에도 남습니다.'
+                  : '서버가 없어 바꾼 설정은 이 브라우저에만 남습니다.') + '</span>' +
               '<span class="save-actions">' +
                 '<button class="btn btn-ghost btn-sm" data-act="reset-demo">' + icon('refresh') + (ui.resetArmed ? '한 번 더 누르면 되돌립니다' : (MODE === 'live' ? 'LIVE 값으로 되돌리기' : '데모 초기화')) + '</button>' +
                 '<button class="btn btn-primary btn-sm" data-act="save-settings">' + icon('check') + '저장</button>' +
@@ -1927,7 +1952,8 @@
           return '<span class="spark-col"><em>' + v + '</em><i class="spark-bar' + (v >= limit ? ' hot' : '') + '" style="height:' + Math.max(8, h) + '%" title="' + v + u + '"></i></span>';
         }).join('') + '</div>' +
         '<div class="spark-labs">' + ['월', '화', '수', '목', '금', '토', '일'].map(function (d) { return '<span>' + d + '</span>'; }).join('') + '</div>' +
-        '<p class="meter-note">교대 기준 ' + limit + '% · ' + esc((S.settings.limit && S.settings.limit.reset) || '매일 00:00') + ' 리셋</p>' +
+        '<p class="meter-note">교대 기준 ' + limit + '%' + (limitAuto() ? '' : ' · 한도 교대 꺼짐') + ' · ' +
+          esc((S.settings.limit && S.settings.limit.reset) || '매일 00:00') + ' 리셋</p>' +
       '</div>' +
       '<div class="ts-block"><p class="ts-label">' + icon('shift') + '교대 규칙</p><p class="ts-text">' + esc(t.shift || '') + '</p>' +
         '<p class="ts-sub">가동 시작 ' + esc(t.since || '—') + ' · 오늘 처리 ' + teamDoneCount(ANCHOR, t.id) + '건</p></div>';
@@ -2179,7 +2205,7 @@
     var loopCfg = { enabled: !!ui.loop.enabled, maxRounds: ui.loop.rounds };
     var pool = (!teamPref || teamPref === 'auto') ? autoTeamFor(kindId) : teamPref;
     var team = pickTeam(pool);
-    var limited = team.usage >= teamLimitPct();
+    var limited = limitAuto() && team.usage >= teamLimitPct();
     var orderId = 'q' + Date.now();
     var repoId = repo || 'Jin';
     S.queue.unshift({
@@ -2223,7 +2249,8 @@
     if (!r) return;
     var kindBit = r.kind && r.kind !== 'auto' ? (KIND_LABEL[r.kind] || r.kind) + ' · ' : '';
     toast(kindBit + r.team.name + '에 지시했어요 · ' + r.n + '단계 루프와 작업 큐에 추가' +
-      (r.limited ? ' (한도 대기 — 재개 후 실행)' : '') + ' · ' + r.stored, r.limited ? 'alert' : '');
+      (r.limited ? (BK.state === 'server' ? ' (한도에 닿음 — 서버가 여유 있는 팀에 넘겨요)' : ' (한도 대기 — 재개 후 실행)') : '') +
+      ' · ' + r.stored, r.limited ? 'alert' : '');
   }
 
   function addOrder() {
@@ -2650,7 +2677,8 @@
     'palette-open': 1, 'palette-close': 1, 'palette-go': 1, 'tab-open': 1, 'go': 1, 'go-close': 1, 'date': 1,
     'step-scroll': 1, 'step-view': 1, 'step-approve': 1, 'task-open': 1, 'team-open': 1, 'team-filter': 1, 'out-filter': 1,
     'out-copy': 1, 'out-edit': 1, 'pr-open': 1, 'bulk-open': 1, 'handoff-open': 1, 'doctor-run': 1,
-    'fab-toggle': 1, 'fab-approve': 1
+    'fab-toggle': 1, 'fab-approve': 1,
+    'week-toggle': 1, 'notify-toggle': 1      /* 이 휴대폰 화면의 표시 · 알림만 바꿉니다 (테마처럼 서버에는 아무것도 보내지 않음) */
   };
   var VIEW_RACTS = { 'mode': 1, 'pane': 1, 'sheet-close': 1, 'room-open': 1, 'card-open': 1, 'copy-open': 1 };
   var VIEW_PC_ONLY = { 'account-usage-open': 1, 'account-usage-refresh': 1, 'tg-open': 1 };
@@ -2791,11 +2819,14 @@
 
       case 'date': {
         var d = t.getAttribute('data-date');
-        if (!S.loops[d]) { toast('이 날짜 루프는 아직 없어요', 'alert'); break; }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '')) break;
+        /* 기록이 없는 날(주간 스트립 밖의 내일 · 어제)도 엽니다 — 전에는 '아직 없어요' 만 뜨고 열리지 않았습니다 */
+        ensureLoop(d);
         ui.date = d;
         persist(); render();
         window.scrollTo(0, 0);
-        toast(mdLabel(d) + ' ' + dayLabel(d) + '요일 루프를 열었어요');
+        toast(mdLabel(d) + ' ' + dayLabel(d) + '요일 루프를 열었어요' +
+          (allTasks(d).length ? '' : (d > ANCHOR ? ' · 아직 잡힌 일이 없어요' : ' · 남은 기록이 없어요')));
         break;
       }
 
@@ -2969,9 +3000,11 @@
       }
 
       case 'limit-toggle':
-        S.settings.limit.autoSwitch = !S.settings.limit.autoSwitch;
+        S.settings.limit.autoSwitch = !limitAuto();
         persist(); render();
-        toast('한도 교대 규칙 ' + (S.settings.limit.autoSwitch ? '켜짐' : '꺼짐'));
+        toast(S.settings.limit.autoSwitch
+          ? '한도 교대를 켰어요 · ' + teamLimitPct() + '%에 닿으면 다음 팀에 넘겨요'
+          : '한도 교대를 껐어요 · 한도를 넘어도 지시한 팀이 그대로 맡아요');
         break;
 
       case 'week-toggle':
@@ -2986,17 +3019,6 @@
         S.settings.notify[nid] = !S.settings.notify[nid];
         persist(); render();
         toast((nid === 'start' ? '루프 시작 알림' : '승인 요청 알림') + ' ' + (S.settings.notify[nid] ? '켜짐' : '꺼짐'));
-        break;
-      }
-
-      case 'conn-toggle': {
-        var cid = t.getAttribute('data-id');
-        var conn = S.settings.connections.filter(function (x) { return x.id === cid; })[0];
-        if (!conn) break;
-        if (conn.state === 'off') { conn.state = 'on'; toast(conn.name + ' 연결 표시를 켰어요 — 실제 연결은 Jin 설정에서 바뀝니다'); }
-        else if (conn.state === 'check' || conn.state === 'limit') { toast(josa(conn.name, '은', '는') + ' 확인이 필요해 연결을 유지했어요', 'alert'); break; }
-        else { conn.state = 'off'; toast(conn.name + ' 연결 표시를 껐어요 — 실제 연결은 Jin 설정에서 바뀝니다'); }
-        persist(); render();
         break;
       }
 
@@ -3375,6 +3397,11 @@
       S.settings.limit.threshold = s.limit.threshold;
       changed = true;
     }
+    /* 교대 스위치도 서버에 남은 값을 따릅니다 — 전에는 기준(%)만 되살아나고 스위치는 브라우저마다 따로였습니다 */
+    if (s.limit && typeof s.limit.autoSwitch === 'boolean' && S.settings.limit && S.settings.limit.autoSwitch !== s.limit.autoSwitch) {
+      S.settings.limit.autoSwitch = s.limit.autoSwitch;
+      changed = true;
+    }
     if (Array.isArray(s.schedule)) {
       s.schedule.forEach(function (row) {
         var t = ((S.settings.schedule) || []).filter(function (x) { return x.n === row.n; })[0];
@@ -3520,6 +3547,7 @@
     if (it.handoff && it.handoff.from && it.handoff.from !== it.handoff.to) {
       sub.push((it.handoff.paused ? '일시정지 교대 ' : '한도 교대 ') + it.handoff.fromWho + '→' + it.handoff.toWho);
     }
+    if (it.handoff && it.handoff.switchOff) sub.push('한도 넘김 · 교대 꺼짐');
     if (it.run_kind && it.run_kind !== 'auto') sub.push(KIND_LABEL[it.run_kind] || it.run_kind);
     if (it.repo && it.run_kind === 'coding') sub.push(it.repo);
     if (it.loop && it.loop.enabled) {
@@ -4546,6 +4574,12 @@
       btns.forEach(function (b) { b.classList.remove('is-loading'); b.removeAttribute('aria-busy'); });
     }
 
+    if (BK.state !== 'server' && MODE !== 'live') {
+      /* 데모 데이터를 보는 중에는 LIVE 파일로 화면을 갈아 끼우지 않습니다 */
+      done();
+      toast('데모 데이터를 보고 있어요 — 동기화는 LIVE 데이터로 바꾼 뒤에 눌러 주세요', 'alert');
+      return;
+    }
     if (BK.state !== 'server') {
       bkLog('static', '정적 미리보기 — 파일만 다시 읽어요', 'data/live-state.json');
       toast('정적 미리보기 — 서버가 없어 파일만 다시 읽었어요', 'alert');
@@ -4566,15 +4600,21 @@
       if (settled) return;
       settled = true;
       var sec = ((Date.now() - t0) / 1000).toFixed(1);
-      bkReloadLive().then(function () {
-        if (BK.runtime) bkApplyRuntime(BK.runtime);
-        persist();          /* 새 LIVE 를 브라우저 저장값에도 남겨, 페이지를 다시 열어도 예전 값이 덮지 않게 */
+      /* 데모 데이터를 보는 중이면 서버의 LIVE 파일만 새로 만들고 화면은 그대로 둡니다 —
+         전에는 표시는 DEMO 인 채 내용만 LIVE 로 바뀌어, 무엇을 보고 있는지 알 수 없었습니다. */
+      var live = MODE === 'live';
+      (live ? bkReloadLive() : Promise.resolve()).then(function () {
+        if (live) {
+          if (BK.runtime) bkApplyRuntime(BK.runtime);
+          persist();        /* 새 LIVE 를 브라우저 저장값에도 남겨, 페이지를 다시 열어도 예전 값이 덮지 않게 */
+        }
         done();
         render();
         bkLoadLogs();
         if (doc && doc.ok && !doc.fallback) {
           bkLog('sync', '동기화 완료 · ' + ((doc.live && doc.live.generatedLabel) || '') + ' (' + sec + '초)');
-          toast('최신 데이터로 동기화했어요 · ' + ((doc.live && doc.live.generatedLabel) || ''));
+          toast(live ? '최신 데이터로 동기화했어요 · ' + ((doc.live && doc.live.generatedLabel) || '')
+            : '동기화했어요 · 지금은 데모 데이터를 보고 있어 화면은 그대로예요');
         } else if (doc) {
           bkLog('sync', doc.ok ? '동기화 건너뜀 · 안전 폴백' : '동기화 실패 · 안전 폴백', doc.message || '');
           toast((doc.message || '동기화하지 못했어요') + ' — 기존 데이터를 그대로 뒀어요', 'alert');
@@ -5549,6 +5589,86 @@
     rmPost('/api/cards/' + encodeURIComponent(cid), { column: to }, '');
   });
 
+  /* ── 9z. 화면 알림 ────────────────────────────────────────────────
+     설정 › 화면 · 알림 의 두 스위치가 실제로 하는 일입니다. Jin 화면을 열어 둔 동안 그 화면에만 뜹니다.
+     · 루프 시작 알림 — 시각이 흘러 '지금 단계' 가 바뀌면 알려 줍니다. 스위치와 상관없이 일별 루프의 지금 단계 표시는
+       따라갑니다 (전에는 화면을 열어 둔 채 단계 시각을 넘기면 무언가 누르기 전까지 예전 단계가 그대로 보였습니다).
+     · 승인 요청 알림 — 승인할 일(승인함의 대기 건 · 검수 대기 결과 · T3 '통과 · 승인 대기')이 새로 생기면 알려 줍니다.
+       화면을 열 때 이미 있던 건, 한 번 알린 건, 대표님이 보류했다가 되돌린 건은 다시 알리지 않습니다. */
+  var NOTE = { step: undefined, sig: '', seenA: null, seenQ: null, timer: 0, every: 15000 };
+
+  function noteSchedSig() {
+    return (S.settings.schedule || []).map(function (s) { return s.n + (s.on ? '+' : '-') + s.start; }).join('|');
+  }
+
+  function noteStepCheck() {
+    var cur = currentStepN();
+    var sig = noteSchedSig();
+    /* 처음이거나 시간표를 직접 바꾼 경우 — 알릴 일이 아니라 기준만 새로 잡습니다 */
+    if (NOTE.step === undefined || sig !== NOTE.sig) { NOTE.step = cur; NOTE.sig = sig; return; }
+    if (cur === NOTE.step) return;
+    if (!sheet.hidden || bkTyping()) return;            /* 창이 떠 있거나 글을 쓰는 중이면 다음 번에 */
+    NOTE.step = cur;
+    render();
+    if (cur && S.settings.notify && S.settings.notify.start) {
+      toast(cur + '단계 · ' + stepMeta(cur).title + ' 시작 · ' + stepRange(cur).start);
+    }
+  }
+
+  /* rows = [{ k, pending }] — 처음 본 k 가운데 pending 인 것의 수. 첫 호출은 기준만 잡고 0 을 돌려줍니다. */
+  function noteFresh(slot, rows) {
+    var first = !NOTE[slot];
+    if (first) NOTE[slot] = {};
+    var n = 0;
+    rows.forEach(function (r) {
+      if (NOTE[slot][r.k]) return;
+      NOTE[slot][r.k] = 1;
+      if (!first && r.pending) n++;
+    });
+    return n;
+  }
+
+  function noteWaitRows() {
+    var linked = {};
+    var rows = [];
+    (S.approvals || []).forEach(function (a) {
+      if (!a || !a.id) return;
+      rows.push({ k: 'a:' + a.id, pending: a.status === 'pending' });
+      if (a.outputId) linked[a.outputId] = 1;
+    });
+    (S.outputs || []).forEach(function (o) {
+      if (!o || !o.id) return;
+      rows.push({ k: 'o:' + o.id, pending: o.status === 'pending' && !linked[o.id] });   /* 승인 건에 딸린 결과는 한 번만 셉니다 */
+    });
+    return rows;
+  }
+
+  function noteQueueRows() {
+    return ((BK.queue && BK.queue.items) || []).filter(function (it) {
+      return it && it.id && it.loop && it.loop.status === 'pending_approval';
+    }).map(function (it) { return { k: 'q:' + it.id, pending: true }; });
+  }
+
+  function noteWaitCheck() {
+    var fresh = noteFresh('seenA', noteWaitRows());
+    if (BK.state === 'server' && BK.queue && BK.queue.at) fresh += noteFresh('seenQ', noteQueueRows());
+    if (!fresh || !(S.settings.notify && S.settings.notify.approve)) return;
+    toast('승인할 일이 ' + fresh + '건 새로 들어왔어요 · 팀 결과 · 승인함에서 볼 수 있어요', 'alert');
+  }
+
+  function noteTick() {
+    if (document.hidden) return;                        /* 안 보이는 탭에서는 미뤘다가 돌아오면 바로 봅니다 */
+    noteStepCheck();
+    noteWaitCheck();
+  }
+
+  function noteStart() {
+    if (NOTE.timer) return;
+    noteStepCheck();                                    /* 지금 단계를 기준으로 잡아 둡니다 */
+    NOTE.timer = window.setInterval(noteTick, NOTE.every);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) noteTick(); });
+  }
+
   /* ── 10. 시작 ────────────────────────────────────────────────────── */
   var hash = (window.location.hash || '').replace('#', '').replace('/', '');
   if (TABS.indexOf(hash) >= 0) ui.tab = hash;
@@ -5558,6 +5678,7 @@
   applyTheme(ui.theme, { keep: true });
   render();
   persist();
+  noteStart();
 
   /* 백엔드 확인 — server.py 가 있으면 서버 저장·실시간 로그로 바뀌고,
      없으면( GitHub Pages · file:// ) 조용히 정적 미리보기로 남습니다. */
