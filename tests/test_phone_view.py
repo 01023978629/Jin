@@ -18,6 +18,7 @@
 
 import http.client
 import json
+import os
 import re
 import shutil
 import socket
@@ -221,6 +222,10 @@ class PhoneViewSwitchTest(PhoneDoorCase):
         try:
             for port in range(self.srv.port + 1, self.srv.port + 11):    # 문이 쓸 번호를 먼저 다 차지해 둡니다
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                if os.name != "nt":
+                    # 서버의 문과 같은 방식으로 잡습니다. 방금 닫힌 연결이 남은 번호는 이 옵션 없이는
+                    # 못 잡는데 서버는 잡을 수 있어서, 비워 둔 줄 안 그 번호로 문이 열려 버립니다.
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try:
                     sock.bind(("0.0.0.0", port))
                     sock.listen(1)
