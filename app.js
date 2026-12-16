@@ -25,6 +25,7 @@
   var META = window.JIN_META || {};
   var BOOT = window.JIN_BOOT || { error: '' };
   var DEMO = JSON.parse(JSON.stringify(window.MOCK_STATE || {}));
+  var BASE_SIG = baseSig(DEMO);                /* 지금 화면이 바탕으로 삼은 데이터 파일의 도장 */
   var ANCHOR = DEMO.demoDate || '2026-12-12';
   var DOW = ['일', '월', '화', '수', '목', '금', '토'];
   var DOW_FULL = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
@@ -130,6 +131,10 @@
       if (saved.mode && saved.mode !== MODE) return base;
       if (!saved.state.loops || !saved.state.teams) return base;
       var st = saved.state;
+      /* LIVE 파일이 저장해 둔 것과 달라졌으면(서버가 그사이 새로 모았을 때) 새 파일을 씁니다.
+         전에는 저장본이 늘 먼저라, 머리글의 동기화 시각만 새것이고 본문은 예전 데이터로 남았습니다.
+         대표님이 이 화면에서 바꿔 둔 것(시간표 · 알림 · 일시정지 · 내린 지시)은 이어 붙입니다. */
+      if (MODE === 'live' && saved.base !== BASE_SIG) st = carryOwn(st, base);
       if (saved.ui) {
         if (TABS.indexOf(saved.ui.tab) >= 0) ui.tab = saved.ui.tab;
         if (st.loops[saved.ui.date]) ui.date = saved.ui.date;
@@ -138,11 +143,66 @@
     } catch (e) { return base; }
   }
 
+  /* 데이터 파일의 도장 — 길이와 간단한 해시. 저장본이 어느 파일을 바탕으로 했는지 가려냅니다
+     (generatedAt 은 분 단위라 같은 분에 두 번 만든 파일을 구분하지 못합니다). */
+  function baseSig(obj) {
+    var s = '';
+    try { s = JSON.stringify(obj) || ''; } catch (e) { s = ''; }
+    var h = 5381;
+    for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return s.length + '.' + (h >>> 0).toString(36);
+  }
+
+  /* LIVE 를 새 파일로 바꿀 때 이어 붙이는 것 — 대표님이 이 화면에서 직접 바꾼 값과 내린 지시.
+     새 파일에는 기본값만 들어 있어, 그냥 덮으면 시간표 · 알림 · 일시정지가 처음으로 돌아가고 내린 지시가 사라집니다.
+     루프 · 팀 · 결과물은 새 파일 것을 그대로 씁니다. (서버가 붙어 있으면 서버에 남은 값이 이 위에 한 번 더 덮입니다) */
+  function carryOwn(prev, next) {
+    if (!prev || !next) return next;
+    var ps = prev.settings || {};
+    var ns = next.settings || (next.settings = {});
+    if (typeof ps.weekStrip === 'boolean') ns.weekStrip = ps.weekStrip;
+    if (ps.notify) ns.notify = { start: !!ps.notify.start, approve: !!ps.notify.approve };
+    if (ps.loop) ns.loop = { enabled: ps.loop.enabled !== false, rounds: ps.loop.rounds };
+    if (ps.loopRules) ns.loopRules = JSON.parse(JSON.stringify(ps.loopRules));
+    (ps.schedule || []).forEach(function (row) {
+      var t = (ns.schedule || []).filter(function (x) { return x.n === row.n; })[0];
+      if (!t || !row) return;
+      if (row.start) t.start = row.start;
+      if (typeof row.on === 'boolean') t.on = row.on;
+    });
+    (ps.autonomy || []).forEach(function (row) {
+      var t = (ns.autonomy || []).filter(function (x) { return x.id === row.id; })[0];
+      if (t && row.mode) t.mode = row.mode;
+    });
+    if (ps.limit && ns.limit) {
+      if (typeof ps.limit.threshold === 'number') ns.limit.threshold = ps.limit.threshold;
+      if (typeof ps.limit.autoSwitch === 'boolean') ns.limit.autoSwitch = ps.limit.autoSwitch;
+    }
+    if (Array.isArray(ps.pausedTeams)) {
+      var known = (next.teams || []).map(function (x) { return x.id; });
+      ns.pausedTeams = ps.pausedTeams.filter(function (x) { return known.indexOf(x) >= 0; });
+    }
+    var have = {};
+    (next.queue || []).forEach(function (q) { if (q) have[q.id] = 1; });
+    var mine = (prev.queue || []).filter(function (q) { return q && q.origin === 'rep' && !have[q.id]; });
+    next.queue = mine.concat(next.queue || []);
+    var seen = {};
+    next.shifts = (prev.shifts || []).concat(next.shifts || []).filter(function (s) {
+      if (!s) return false;
+      var k = s.at + '|' + s.text;
+      if (seen[k]) return false;
+      seen[k] = 1;
+      return true;
+    }).slice(0, 14);
+    return next;
+  }
+
   function persist() {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
         v: 6,
         mode: MODE,
+        base: BASE_SIG,
         state: S,
         ui: { tab: ui.tab, date: ui.date }
       }));
@@ -846,8 +906,18 @@
     }).join('') : '<li class="task-empty">아직 태스크가 없습니다</li>';
 
     var actions = '';
+    var live = stepLive(n);
     if (sc && sc.on === false) {
       actions = '<span class="step-hint">' + icon('pause') + '설정에서 꺼진 단계입니다</span>';
+    } else if (live) {
+      /* LIVE — 표시만 바꾸는 버튼 대신, 오늘 날짜에서 그 단계의 진짜 동작 하나를 겁니다 */
+      var doneHint = st === '완료' ? '<span class="step-hint done">' + icon('check') + '완료된 단계입니다</span>' : '';
+      if (isToday) {
+        actions = doneHint + stepLiveButton(n, 'btn-sm ' + (st === '완료' ? 'btn-ghost' : 'btn-primary'));
+      } else {
+        actions = doneHint || '<span class="step-hint">' + icon('clock') +
+          (dateKey < ANCHOR ? '지난 날짜의 기록입니다' : '아직 오지 않은 날짜입니다') + '</span>';
+      }
     } else if (st === '오류') {
       actions = '<button class="btn btn-warn btn-sm" data-act="step-retry" data-n="' + n + '">' + icon('refresh') + '재시도</button>' +
         '<button class="btn btn-ghost btn-sm" data-act="step-run" data-n="' + n + '">' + icon('play') + '지금 실행</button>';
@@ -1807,13 +1877,19 @@
             '<small>' + esc(ap.detail) + '</small>' +
             '<button class="btn btn-sm btn-primary" data-act="go-close" data-tab="outputs" data-filter="pending">승인함에서 보기' + icon('chevron') + '</button>' +
           '</div>'
-        : '<div class="ts-approval none"><b>승인 없이 실행되는 태스크</b><small>대표님 결정이 필요한 지점이 아닙니다. 결과만 승인함에 쌓입니다.</small></div>') +
+        : stepLive(n)
+          ? '<div class="ts-approval none"><b>기록을 요약한 줄</b><small>깃허브 · PC 기록에서 모은 요약이라 이 줄만 따로 다시 돌릴 수는 없습니다.' +
+              (dateKey === ANCHOR ? ' 아래 버튼으로 이 단계의 일을 바로 할 수 있어요.' : '') + '</small></div>'
+          : '<div class="ts-approval none"><b>승인 없이 실행되는 태스크</b><small>대표님 결정이 필요한 지점이 아닙니다. 결과만 승인함에 쌓입니다.</small></div>') +
       '';
 
+    /* LIVE 에서는 '다시 실행' 이 표시만 바꾸던 자리 — 그 단계의 진짜 동작으로 바꿉니다 (오늘 날짜에서만) */
     var foot = '' +
       '<button class="btn" data-act="sheet-close">닫기</button>' +
-      '<button class="btn btn-primary" data-act="task-rerun" data-date="' + esc(dateKey) + '" data-n="' + n + '" data-i="' + i + '">' +
-        icon('refresh') + (d.task.status === '완료' ? '다시 실행' : '재실행') + '</button>';
+      (stepLive(n)
+        ? (dateKey === ANCHOR ? stepLiveButton(n, 'btn-primary') : '')
+        : '<button class="btn btn-primary" data-act="task-rerun" data-date="' + esc(dateKey) + '" data-n="' + n + '" data-i="' + i + '">' +
+            icon('refresh') + (d.task.status === '완료' ? '다시 실행' : '재실행') + '</button>');
 
     openSheet('태스크 상세', body, foot, { kicker: fullLabel(dateKey) + ' · ' + n + '단계' });
   }
@@ -1988,7 +2064,58 @@
   }
 
   /* ── 7. 동작 ─────────────────────────────────────────────────────── */
+  /* LIVE 에서 단계 버튼이 하는 일.
+     LIVE 태스크는 깃허브 · PC 기록을 요약한 줄이라, 데모처럼 표시만 '진행 중' 으로 바꾸면 아무 일도 일어나지 않습니다.
+     그래서 단계마다 이미 있는 진짜 동작 하나에 잇습니다.
+     view: true 는 보기 · 이동뿐이라 휴대폰 보기(보기 전용)에서도 됩니다. 나머지는 PC 에서만 됩니다. */
+  var STEP_LIVE = {
+    1: { label: '지금 동기화', icon: 'refresh', view: false },
+    2: { label: 'PC 진단 보기', icon: 'shield', view: true },
+    3: { label: '지시 내리기', icon: 'bolt', view: false },
+    4: { label: '결과 검수하기', icon: 'approve', view: true },
+    5: { label: '루프 1회 돌리기', icon: 'loop', view: false }
+  };
+  function stepLive(n) { return MODE === 'live' ? (STEP_LIVE[n] || null) : null; }
+  function stepLiveButton(n, cls) {
+    var a = STEP_LIVE[n];
+    return '<button class="btn ' + cls + '" data-act="' + (a.view ? 'step-view' : 'step-run') + '" data-n="' + n + '">' +
+      icon(a.icon) + a.label + '</button>';
+  }
+
+  function stepLiveRun(n) {
+    if (!sheet.hidden) closeSheet();
+    if (n === 1) {
+      /* 동기화가 이미 돌고 있으면 bkSync 는 조용히 돌아옵니다 — 눌렀는데 아무 반응이 없는 것처럼 보이지 않게 알려 줍니다 */
+      if (BK.busy) { toast('동기화가 이미 돌고 있어요 — 끝나면 화면이 바뀝니다'); return; }
+      bkSync();
+      return;
+    }
+    if (n === 2) { bkDoctorOpen(); return; }
+    if (n === 3) {
+      go('team');
+      window.setTimeout(function () {
+        var card = el('order-card');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        var inp = el('order-input');
+        if (inp) inp.focus();
+      }, 180);
+      toast('낮 작업으로 시킬 일을 적어 주세요 · 보내면 작업 큐에 쌓여요');
+      return;
+    }
+    if (n === 4) {
+      var pend = S.outputs.filter(function (o) { return o.status === 'pending'; }).length;
+      var work = S.outputs.filter(function (o) { return o.status === 'working'; }).length;
+      go('outputs', { filter: pend ? 'pending' : work ? 'working' : 'all' });
+      toast(pend ? '승인을 기다리는 결과 ' + pend + '건이에요'
+        : work ? '검토를 기다리는 결과 ' + work + '건이에요 · 병합은 깃허브에서 합니다'
+        : '지금 검수를 기다리는 결과가 없어요');
+      return;
+    }
+    if (n === 5) { bkSchedRun(); return; }
+  }
+
   function runStep(n) {
+    if (stepLive(n)) { stepLiveRun(n); return; }
     var loop = ensureLoop(ui.date);
     var tasks = loop.steps[n - 1].tasks;
     var started = 0;
@@ -2488,11 +2615,13 @@
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (state) {
         if (!state || !state.loops || !state.teams) throw new Error('LIVE 상태 형식이 아닙니다');
+        var prev = S;
         DEMO = JSON.parse(JSON.stringify(state));
+        BASE_SIG = baseSig(DEMO);
         ANCHOR = DEMO.demoDate || ANCHOR;
         META = state.live || {};
         window.JIN_META = META;
-        S = JSON.parse(JSON.stringify(DEMO));
+        S = carryOwn(prev, JSON.parse(JSON.stringify(DEMO)));   /* 다시 읽어도 바꿔 둔 설정 · 내린 지시는 그대로 */
         ui.date = ANCHOR;
         ui.teamFilter = 'all';
         ui.outFilter = 'all';
@@ -2519,7 +2648,7 @@
   var VIEW_ACTS = {
     'sheet-close': 1, 'log-open': 1, 'log-close': 1, 'theme-toggle': 1, 'run-round': 1, 'run-open': 1,
     'palette-open': 1, 'palette-close': 1, 'palette-go': 1, 'tab-open': 1, 'go': 1, 'go-close': 1, 'date': 1,
-    'step-scroll': 1, 'step-approve': 1, 'task-open': 1, 'team-open': 1, 'team-filter': 1, 'out-filter': 1,
+    'step-scroll': 1, 'step-view': 1, 'step-approve': 1, 'task-open': 1, 'team-open': 1, 'team-filter': 1, 'out-filter': 1,
     'out-copy': 1, 'out-edit': 1, 'pr-open': 1, 'bulk-open': 1, 'handoff-open': 1, 'doctor-run': 1,
     'fab-toggle': 1, 'fab-approve': 1
   };
@@ -2677,6 +2806,13 @@
       }
 
       case 'step-run': runStep(Number(t.getAttribute('data-n'))); break;
+      case 'step-view': {
+        /* 보기 · 이동뿐인 단계 동작 — 휴대폰 보기에서도 통과하므로 view 로 표시된 것만 합니다 */
+        var vn = Number(t.getAttribute('data-n'));
+        var va = stepLive(vn);
+        if (va && va.view) stepLiveRun(vn);
+        break;
+      }
       case 'step-finish': finishStep(Number(t.getAttribute('data-n'))); break;
       case 'step-retry': retryStep(Number(t.getAttribute('data-n'))); break;
       case 'step-approve': openApprovalSheet(Number(t.getAttribute('data-n'))); break;
@@ -3030,7 +3166,11 @@
     schedBusy: false,
     agentSettingsBusy: false,
     viewOnly: false,        /* 휴대폰 보기(보기 전용) — /api/health 의 viewOnly */
-    phoneBusy: false
+    phoneBusy: false,
+    liveAt: '',             /* /api/queue 가 알려 준 LIVE 파일 도장 — 바뀌면 화면이 새 데이터를 다시 읽습니다 */
+    livePending: false,
+    liveBusy: false,
+    liveFails: 0
   };
   var BK_TIMEOUT = 4500;
 
@@ -3480,6 +3620,7 @@
       if (doc.scheduler) BK.sched = doc.scheduler;
       bkRenderQueue();
       bkRenderSched();
+      bkLiveCatchUp(doc.liveAt);
       if (Date.now() - (BK.runsAt || 0) > 5000) bkLoadRuns();
     }).catch(function () { BK.pollBusy = false; });
   }
@@ -4330,14 +4471,68 @@
       return r.json();
     }).then(function (state) {
       if (!state || !state.loops || !state.teams || !state.settings) throw new Error('LIVE 상태 형식이 아닙니다');
-      var keepDate = ui.date;
-      DEMO = JSON.parse(JSON.stringify(state));
-      ANCHOR = DEMO.demoDate || ANCHOR;
-      META = state.live || {};
-      window.JIN_META = META;
-      S = JSON.parse(JSON.stringify(DEMO));
-      ui.date = S.loops[keepDate] ? keepDate : ANCHOR;
+      bkUseLive(state);
       return state;
+    });
+  }
+
+  /* 읽어 온 LIVE 파일을 화면의 바탕으로 삼습니다.
+     대표님이 바꿔 둔 설정 · 내린 지시는 이어 붙이고(carryOwn), '오늘' 을 보고 있었으면 새 파일의 오늘로 따라갑니다. */
+  function bkUseLive(state) {
+    var keepDate = ui.date;
+    var wasToday = ui.date === ANCHOR;
+    var prev = S;
+    DEMO = JSON.parse(JSON.stringify(state));
+    BASE_SIG = baseSig(DEMO);
+    ANCHOR = DEMO.demoDate || ANCHOR;
+    META = state.live || {};
+    window.JIN_META = META;
+    S = carryOwn(prev, JSON.parse(JSON.stringify(DEMO)));
+    ui.date = (!wasToday && S.loops[keepDate]) ? keepDate : ANCHOR;
+  }
+
+  /* 글을 쓰는 중인지 — 쓰는 중에 화면을 갈아엎으면 적던 글이 사라지므로 새 데이터 반영을 잠깐 미룹니다. */
+  function bkTyping() {
+    var oi = el('order-input');
+    if (oi && oi.value) return true;
+    if (rmTyping()) return true;
+    var a = document.activeElement;
+    if (!a || !a.tagName || !/INPUT|TEXTAREA|SELECT/.test(a.tagName)) return false;
+    return a.type !== 'checkbox' && a.type !== 'radio';
+  }
+
+  /* 서버가 LIVE 파일을 새로 만들면(24시 자동 루프 · 루프 1회 · 큐의 동기화 지시) 열려 있는 화면도 따라갑니다.
+     전에는 [동기화] 를 직접 눌러야만 새 데이터가 보였습니다.
+     2.5초마다 오는 /api/queue 응답의 liveAt(파일 도장)이 바뀌면 파일을 다시 읽고, 내용이 정말 다를 때만 화면을 바꿉니다.
+     시트가 열려 있거나 글을 쓰는 중이면 미뤘다가 다음 폴링에서 다시 봅니다. */
+  function bkLiveCatchUp(stamp) {
+    if (MODE !== 'live' || !stamp) return;
+    if (!BK.liveAt) { BK.liveAt = stamp; return; }
+    if (stamp !== BK.liveAt) { BK.liveAt = stamp; BK.livePending = true; }
+    if (!BK.livePending || BK.busy || BK.liveBusy) return;      /* 수동 동기화 중이면 그쪽이 읽습니다 */
+    if (!sheet.hidden || bkTyping()) return;
+    BK.liveBusy = true;
+    fetch('data/live-state.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (state) {
+      BK.liveBusy = false;
+      BK.liveFails = 0;
+      if (!state || !state.loops || !state.teams || !state.settings) { BK.livePending = false; return; }
+      if (baseSig(state) === BASE_SIG) { BK.livePending = false; return; }   /* 이미 보고 있는 데이터 */
+      if (BK.busy || !sheet.hidden || bkTyping()) return;                    /* 읽는 사이 쓰기 시작했으면 다음에 */
+      BK.livePending = false;
+      bkUseLive(state);
+      if (BK.runtime) bkApplyRuntime(BK.runtime);
+      persist();
+      render();
+      bkLog('sync', '서버가 새로 모은 데이터로 화면을 맞췄어요', META.generatedLabel || '');
+      toast('새로 모은 데이터로 화면을 맞췄어요 · ' + (META.generatedLabel || ''));
+    }).catch(function () {
+      /* 파일을 못 읽으면 다음 폴링에서 다시 보되, 세 번 연달아 안 되면 다음에 파일이 바뀔 때까지 쉽니다 */
+      BK.liveBusy = false;
+      BK.liveFails += 1;
+      if (BK.liveFails >= 3) { BK.liveFails = 0; BK.livePending = false; }
     });
   }
 

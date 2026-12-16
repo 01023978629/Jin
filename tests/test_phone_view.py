@@ -636,7 +636,7 @@ class ScreenViewOnlyListTest(unittest.TestCase):
 
     SAFE_ACTS = {"sheet-close", "log-open", "log-close", "theme-toggle", "run-round", "run-open",
                  "palette-open", "palette-close", "palette-go", "tab-open", "go", "go-close", "date",
-                 "step-scroll", "step-approve", "task-open", "team-open", "team-filter", "out-filter",
+                 "step-scroll", "step-view", "step-approve", "task-open", "team-open", "team-filter", "out-filter",
                  "out-copy", "out-edit", "pr-open", "bulk-open", "handoff-open", "doctor-run",
                  "fab-toggle", "fab-approve"}
     SAFE_RACTS = {"mode", "pane", "sheet-close", "room-open", "card-open", "copy-open"}

@@ -420,6 +420,16 @@ def queue_doc():
         return doc
 
 
+def live_stamp():
+    """LIVE 파일의 도장(바뀐 시각 · 크기) — 파일을 읽지 않고 stat 만 봅니다.
+    화면이 2.5초마다 받아 보고, 도장이 바뀌면 새 데이터를 다시 읽습니다. 파일이 없으면 빈 글."""
+    try:
+        st = live_file().stat()
+    except OSError:
+        return ""
+    return "%d-%d" % (st.st_mtime_ns, st.st_size)
+
+
 def live_meta():
     """지금 화면이 읽는 LIVE 파일의 live 블록과 파일 시각."""
     path = live_file()
@@ -2379,6 +2389,7 @@ class Handler(BaseHTTPRequestHandler):
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
                        "current": WORKER.current, "pollSec": WORKER_POLL},
             "scheduler": scheduler_state(),
+            "liveAt": live_stamp(),
             "updatedAt": doc.get("updatedAt", ""),
             "at": now_iso(),
         })
