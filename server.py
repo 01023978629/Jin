@@ -562,18 +562,41 @@ def team_usage(rt=None):
     return out
 
 
+def _limit_setting(key, rt=None):
+    """한도 설정 한 칸 — 화면 설정(runtime) 값과 LIVE 파일 값을 (화면, LIVE) 로 돌려줍니다.
+
+    설정이 사전(dict)이 아니면 없는 것으로 봅니다 — 화면이 이상한 값을 보내도 서버가 넘어지지 않게."""
+    rt = rt if isinstance(rt, dict) else load_runtime()
+    st = rt.get("settings")
+    lim = st.get("limit") if isinstance(st, dict) else None
+    mine = lim.get(key) if isinstance(lim, dict) else None
+    live = read_json(live_file(), {}) or {}
+    lst = live.get("settings") if isinstance(live, dict) else None
+    llim = lst.get("limit") if isinstance(lst, dict) else None
+    theirs = llim.get(key) if isinstance(llim, dict) else None
+    return mine, theirs
+
+
 def limit_threshold():
     """교대 기준 % — 화면 설정(runtime) → LIVE 설정 → 기본 70."""
-    rt = load_runtime()
-    v = ((rt.get("settings") or {}).get("limit") or {}).get("threshold")
-    if not isinstance(v, (int, float)):
-        live = read_json(live_file(), {}) or {}
-        v = ((live.get("settings") or {}).get("limit") or {}).get("threshold")
+    v, live_v = _limit_setting("threshold")
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        v = live_v
     try:
-        n = int(v)
-    except (TypeError, ValueError):
+        n = DEFAULT_THRESHOLD if isinstance(v, bool) else int(v)
+    except (TypeError, ValueError, OverflowError):
         n = DEFAULT_THRESHOLD
     return max(10, min(100, n))
+
+
+def limit_auto_switch():
+    """한도 교대 스위치 — 화면 설정(runtime) → LIVE 설정 → 기본 켜짐.
+
+    꺼 두면 한도(%)에 닿아도 요청한 팀이 그대로 맡습니다. 일시정지한 팀을 비켜 가는 것은 스위치와 상관없이 그대로입니다."""
+    v, live_v = _limit_setting("autoSwitch")
+    if not isinstance(v, bool):
+        v = live_v
+    return v if isinstance(v, bool) else True
 
 
 def bump_team(tid):
@@ -609,10 +632,13 @@ def paused_teams():
 def pick_executor(requested):
     """요청 팀이 한도(기본 70%)에 닿았거나 일시정지면 체인 순서로 다음 가용 팀에 넘깁니다.
 
-    모든 팀이 일시정지면 일을 멈춰 둘 곳이 없으므로 일시정지는 없는 것으로 보고 고릅니다."""
+    모든 팀이 일시정지면 일을 멈춰 둘 곳이 없으므로 일시정지는 없는 것으로 보고 고릅니다.
+    설정에서 '한도에 닿으면 다음 모델로 교대' 를 꺼 두면 한도는 보지 않습니다 —
+    요청한 팀이 그대로 맡고(일시정지면 멈추지 않은 다음 팀), 한도를 넘긴 채 맡았다는 것만 기록합니다."""
     usage = team_usage()
     order = [u["id"] for u in usage]
     thr = limit_threshold()
+    auto = limit_auto_switch()
     paused = set(paused_teams())
     if paused >= set(order):
         paused = set()
@@ -621,7 +647,7 @@ def pick_executor(requested):
         u = usage[(start + k) % len(order)]
         if u["id"] in paused:
             continue
-        if u["pct"] < thr:
+        if u["pct"] < thr or not auto:
             handoff = None
             if k:
                 handoff = {"from": order[start], "fromWho": usage[start]["who"],
@@ -629,6 +655,12 @@ def pick_executor(requested):
                            "threshold": thr}
                 if order[start] in paused:
                     handoff["paused"] = True
+            if not auto and u["pct"] >= thr:
+                # 교대를 꺼 둬서 한도를 넘긴 팀이 그대로 맡음 — 왜 안 넘겼는지 로그 · 화면에 남깁니다
+                handoff = dict(handoff or {"from": u["id"], "fromWho": u["who"], "fromPct": u["pct"],
+                                           "to": u["id"], "toWho": u["who"], "threshold": thr})
+                handoff["switchOff"] = True
+                handoff["toPct"] = u["pct"]
             return u, handoff
     if order[start] in paused:
         # 요청 팀은 멈춰 있고 나머지는 모두 한도 — 멈추지 않은 팀 중 체인 순서로 첫 팀이 맡습니다
@@ -1085,6 +1117,10 @@ def finish_item(item):
     elif isinstance(handoff, dict) and handoff.get("allCapped"):
         add_log("shift", "모든 팀이 한도 — %s 가 그대로 맡습니다" % handoff.get("fromWho"),
                 "%s%% ≥ %s%% 기준" % (handoff.get("fromPct", 0), handoff.get("threshold", DEFAULT_THRESHOLD)))
+    if isinstance(handoff, dict) and handoff.get("switchOff"):
+        add_log("shift", "한도 교대 꺼짐 — %s 가 한도를 넘긴 채 맡습니다" % handoff.get("toWho"),
+                "%s%% ≥ %s%% 기준 · 설정에서 교대를 꺼 둠" % (
+                    handoff.get("toPct", 0), handoff.get("threshold", DEFAULT_THRESHOLD)))
 
     add_log("command", "작업 실행 · " + (item.get("executor_who") or ""),
             "%s · %s" % (item.get("run_kind") or classify_command(item.get("text")), tail(item.get("text"), 80)))
@@ -1220,6 +1256,7 @@ def scheduler_state():
         "last": SCHED_STATE["last"],
         "teams": team_usage(rt),
         "threshold": limit_threshold(),
+        "autoSwitch": limit_auto_switch(),
         "at": now_iso(),
     }
 
@@ -2276,6 +2313,8 @@ class Handler(BaseHTTPRequestHandler):
                     if k in ("phrases", "contact", "newPhotoAuto", "rules",
                              "allowLiveCli", "cliTimeoutSec", "agentAccounts", "phoneView"):
                         continue                    # AI 설정 · 휴대폰 보기는 전용 API 로만 바꿉니다
+                    if k == "limit" and not isinstance(v, dict):
+                        continue                    # 한도 설정은 {threshold, autoSwitch, …} 꼴만 받습니다
                     if k == "limit" and isinstance(v, dict) and isinstance(rt["settings"].get("limit"), dict):
                         rt["settings"]["limit"].update(v)
                     else:
@@ -2296,7 +2335,7 @@ class Handler(BaseHTTPRequestHandler):
         st = rt.get("settings") or {}
         sig = (len(rt["orders"]), len(rt["decisions"]),
                repr([(a.get("id"), a.get("mode")) for a in (st.get("autonomy") or [])]),
-               (st.get("limit") or {}).get("threshold"),
+               repr(st.get("limit")),
                repr(sorted((rt.get("loop_rules") or {}).items())))
         if sig != RUNTIME_SIG["sig"]:
             RUNTIME_SIG["sig"] = sig

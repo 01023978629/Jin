@@ -655,6 +655,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .state-tag{font-size:11px;font-weight:700;padding:3px 8px;border-radius:7px;flex:none}
 .state-tag.check{background:var(--blue-soft);color:var(--blue)}
 .state-tag.limit{background:var(--amber-soft);color:var(--amber)}
+.state-tag.on{background:var(--green-soft);color:var(--green)}
+.state-tag.off{background:var(--line-2);color:var(--ink-3)}
 .rule-row{display:flex;align-items:flex-start;gap:12px;padding:11px 2px;border-top:1px solid var(--line-2)}
 .rule-row:first-of-type{border-top:0}
 .rule-ico{width:30px;height:30px;border-radius:9px;background:var(--brand-soft);color:var(--brand);display:grid;place-items:center;flex:none}
