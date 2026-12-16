@@ -561,6 +561,17 @@
   function teamStateLabel(state) {
     return state === 'working' ? '가동' : state === 'limit' ? '한도 대기' : '대기';
   }
+  /* 화면에서 일시정지한 팀 — 서버는 이 팀을 건너뛰고 새 지시를 다음 팀에 맡깁니다. */
+  function pausedTeams() {
+    var v = S.settings && S.settings.pausedTeams;
+    return Array.isArray(v) ? v : [];
+  }
+  function teamPaused(id) { return pausedTeams().indexOf(id) >= 0; }
+  function teamLabel(t) { return teamPaused(t.id) ? '일시정지' : teamStateLabel(t.state); }
+  function teamTone(t) {
+    if (teamPaused(t.id)) return 'wait';
+    return t.state === 'working' ? 'live' : t.state === 'limit' ? 'wait' : 'idle';
+  }
 
   function teamCurrentTask(teamId) {
     var cur = currentStepN() || 1;
@@ -993,7 +1004,7 @@
           '<span class="org-role">' + esc(role) + '</span>' +
           '<strong>' + esc(t.who) + '</strong>' +
           '<small>' + esc(t.area) + '</small>' +
-          '<span class="org-state ' + esc(t.state) + '">' + esc(teamStateLabel(t.state)) + ' · ' + esc(usageText(t)) + '</span>' +
+          '<span class="org-state ' + esc(t.state) + '">' + esc(teamLabel(t)) + ' · ' + esc(usageText(t)) + '</span>' +
         '</button>';
     }
 
@@ -1049,8 +1060,8 @@
       '<article class="team-card ' + esc(t.state) + '" data-act="team-open" data-id="' + esc(t.id) + '" tabindex="0" role="button" aria-label="' + esc(t.name + ' 상세') + '">' +
         '<div class="team-head">' +
           '<span class="light ' + esc(t.state) + '"></span>' +
-          '<div><strong>' + esc(t.name) + '</strong><small>' + esc(t.who) + ' · ' + esc(teamStateLabel(t.state)) + '</small></div>' +
-          '<span class="badge status ' + (t.state === 'working' ? 'live' : t.state === 'limit' ? 'wait' : 'idle') + '">' + esc(teamStateLabel(t.state)) + '</span>' +
+          '<div><strong>' + esc(t.name) + '</strong><small>' + esc(t.who) + ' · ' + esc(teamLabel(t)) + '</small></div>' +
+          '<span class="badge status ' + teamTone(t) + '">' + esc(teamLabel(t)) + '</span>' +
         '</div>' +
         '<p class="team-area">' + esc(t.area) + '</p>' +
         meter(t) +
@@ -1510,7 +1521,8 @@
             '<div class="card-head"><h2>' + icon('clock') + '5단계 일별 루프 시간표</h2><span class="sub">' +
               st.schedule.filter(function (s) { return s.on; }).length + ' / 5 켜짐</span></div>' +
             '<div class="sch-list">' + scheduleRows + '</div>' +
-            '<p class="order-hint">시작 시각을 바꾸면 루프 바와 현재 단계가 바로 따라갑니다. 끈 단계는 루프에서 건너뜁니다.</p>' +
+            '<p class="order-hint">시작 시각을 바꾸면 루프 바와 현재 단계가 바로 따라갑니다. 끈 단계는 루프에서 건너뜁니다.' +
+              (BK.state === 'server' ? ' PC 서버의 24시 자동 루프도 이 시간표로 단계를 셉니다.' : ' 서버가 없어 이 브라우저에만 남습니다.') + '</p>' +
           '</section>' +
           '<section class="card">' +
             '<div class="card-head"><h2>' + icon('link') + '연결 상태</h2><span class="sub">' +
@@ -1817,7 +1829,7 @@
 
     var body = '' +
       '<div class="ts-top">' +
-        '<span class="badge status ' + (t.state === 'working' ? 'live' : t.state === 'limit' ? 'wait' : 'idle') + '"><i class="badge-dot"></i>' + esc(teamStateLabel(t.state)) + '</span>' +
+        '<span class="badge status ' + teamTone(t) + '"><i class="badge-dot"></i>' + esc(teamLabel(t)) + '</span>' +
         '<span class="ts-step">' + esc(t.area) + '</span>' +
       '</div>' +
       '<h3 class="ts-title">' + esc(t.name) + ' · ' + esc(t.who) + '</h3>' +
@@ -1847,8 +1859,9 @@
     var foot = '' +
       '<button class="btn" data-act="sheet-close">닫기</button>' +
       '<button class="btn btn-ghost" data-act="team-jump" data-id="' + esc(t.id) + '">' + icon('bolt') + '이 팀에 지시</button>' +
-      '<button class="btn ' + (t.state === 'idle' ? 'btn-primary' : 'btn-warn') + '" data-act="team-state" data-id="' + esc(t.id) + '">' +
-        icon(t.state === 'idle' ? 'play' : 'pause') + (t.state === 'idle' ? '재개' : '일시정지') + '</button>';
+      '<button class="btn ' + (teamPaused(t.id) ? 'btn-primary' : 'btn-warn') + '" data-act="team-state" data-id="' + esc(t.id) + '" ' +
+        'title="' + esc(teamPaused(t.id) ? '다시 맡기면 새 지시를 이 팀도 받습니다' : '일시정지하면 새 지시는 다음 팀이 맡습니다 · 이미 도는 일은 그대로 끝납니다') + '">' +
+        icon(teamPaused(t.id) ? 'play' : 'pause') + (teamPaused(t.id) ? '다시 맡기기' : '일시정지') + '</button>';
 
     openSheet(t.name + ' 상세', body, foot, { kicker: 'AI 팀 체계 · ' + t.who });
   }
@@ -1881,7 +1894,7 @@
       '</div>' +
       '<div class="ts-block"><p class="ts-label">' + icon('users') + '팀 가동 상태</p>' +
         '<div class="rep-teams">' + S.teams.map(function (t) {
-          return '<button class="rep-team" data-act="team-open" data-id="' + esc(t.id) + '"><i class="dot ' + (t.state === 'working' ? 'done' : t.state === 'limit' ? 'wait' : 'idle') + '"></i><b>' + esc(t.who) + '</b><small>' + esc(teamStateLabel(t.state)) + ' · ' + esc(usageText(t)) + '</small></button>';
+          return '<button class="rep-team" data-act="team-open" data-id="' + esc(t.id) + '"><i class="dot ' + (teamPaused(t.id) ? 'wait' : t.state === 'working' ? 'done' : t.state === 'limit' ? 'wait' : 'idle') + '"></i><b>' + esc(t.who) + '</b><small>' + esc(teamLabel(t)) + ' · ' + esc(usageText(t)) + '</small></button>';
         }).join('') + '</div></div>';
 
     openSheet('대표 결정', body,
@@ -2019,7 +2032,7 @@
       var named = teamById(pref);
       if (named && named.id) return named;
     }
-    var live = S.teams.filter(function (t) { return t.state !== 'limit' && t.id !== 'lead'; });
+    var live = S.teams.filter(function (t) { return t.state !== 'limit' && t.id !== 'lead' && !teamPaused(t.id); });
     if (!live.length) live = S.teams.slice();
     live.sort(function (a, b) { return a.usage - b.usage; });
     return live[0] || teamById('lead');
@@ -2365,7 +2378,7 @@
     });
     (S.teams || []).forEach(function (t) {
       items.push({
-        kind: '팀원', icon: 'users', label: t.who + ' · ' + t.name, meta: t.area + ' · ' + teamStateLabel(t.state) + ' · ' + usageText(t),
+        kind: '팀원', icon: 'users', label: t.who + ' · ' + t.name, meta: t.area + ' · ' + teamLabel(t) + ' · ' + usageText(t),
         keys: t.who + ' ' + t.name + ' ' + t.area,
         run: function () { openTeamSheet(t.id); }
       });
@@ -2464,7 +2477,8 @@
   function saveSettings() {
     persist();
     render();
-    toast('설정을 저장했어요');
+    /* 설정은 바꿀 때마다 저장됩니다 — 이 버튼은 한 번 더 확실히 남길 뿐이라 어디에 남았는지를 알려 줍니다. */
+    toast(BK.state === 'server' ? '설정을 저장했어요 · 서버에 기록됐어요' : '설정을 저장했어요 · 서버가 없어 이 브라우저에만 남아요');
   }
 
   function refreshLive() {
@@ -2689,10 +2703,20 @@
         var tid = t.getAttribute('data-id');
         var team = teamById(tid);
         if (!team.id) break;
-        team.state = team.state === 'idle' ? 'working' : 'idle';
-        pushShift((team.state === 'working' ? '재개' : '일시정지') + ' · ' + team.who);
+        var paused = pausedTeams().slice();
+        var wasPaused = paused.indexOf(tid) >= 0;
+        if (!wasPaused && paused.length + 1 >= S.teams.length) {
+          toast('적어도 한 팀은 지시를 맡아야 해서 일시정지할 수 없어요', 'alert');
+          break;
+        }
+        S.settings.pausedTeams = wasPaused
+          ? paused.filter(function (x) { return x !== tid; })
+          : paused.concat([tid]);
+        pushShift((wasPaused ? '다시 맡기기' : '일시정지') + ' · ' + team.who);
         persist(); render(); openTeamSheet(tid);
-        toast(team.who + ' ' + (team.state === 'working' ? '가동을 재개했어요' : '일시정지했어요'));
+        toast(wasPaused
+          ? team.who + '에게 다시 새 지시를 맡겨요'
+          : team.who + ' 일시정지 · 새 지시는 다음 팀이 맡고, 이미 도는 일은 그대로 끝나요');
         break;
       }
 
@@ -2917,6 +2941,7 @@
         return;
       }
       var hh = String(Number(m[1]) % 24).padStart(2, '0');
+      if (sc.start === hh + ':' + m[2]) { t.value = sc.start; return; }      /* 그대로면 저장 · 알림 없이 둡니다 */
       sc.start = hh + ':' + m[2];
       persist(); render();
       toast(n2 + '단계 시작을 ' + sc.start + '로 바꿨어요');
@@ -3165,7 +3190,8 @@
       settings: {
         autonomy: st.autonomy || [],
         limit: st.limit || {},
-        schedule: st.schedule || []
+        schedule: st.schedule || [],
+        pausedTeams: pausedTeams()
       },
       ui: { tab: ui.tab, date: ui.date }
     };
@@ -3187,6 +3213,7 @@
         BK.savedAt = doc.savedAt || BK.savedAt;
         BK.runtime = doc.runtime || BK.runtime;
         bkUpdateBadges();
+        bkLoadQueue();      /* 바꾼 시간표 · 일시정지가 서버의 '지금 단계' 에 바로 보이도록 */
       }
     }).catch(function () { /* 조용히 — 다음 상태 변화에서 다시 시도합니다 */ });
   }
@@ -3212,7 +3239,13 @@
       s.schedule.forEach(function (row) {
         var t = ((S.settings.schedule) || []).filter(function (x) { return x.n === row.n; })[0];
         if (t && row.start && t.start !== row.start) { t.start = row.start; changed = true; }
+        if (t && typeof row.on === 'boolean' && t.on !== row.on) { t.on = row.on; changed = true; }
       });
+    }
+    if (Array.isArray(s.pausedTeams)) {
+      var known = (S.teams || []).map(function (x) { return x.id; });
+      var pt = s.pausedTeams.filter(function (x) { return known.indexOf(x) >= 0; });
+      if (pt.join(',') !== pausedTeams().join(',')) { S.settings.pausedTeams = pt; changed = true; }
     }
 
     (rt.orders || []).forEach(function (o) {
@@ -3345,7 +3378,7 @@
     var sub = [];
     if (it.executor_who) sub.push(it.executor_who);
     if (it.handoff && it.handoff.from && it.handoff.from !== it.handoff.to) {
-      sub.push('한도 교대 ' + it.handoff.fromWho + '→' + it.handoff.toWho);
+      sub.push((it.handoff.paused ? '일시정지 교대 ' : '한도 교대 ') + it.handoff.fromWho + '→' + it.handoff.toWho);
     }
     if (it.run_kind && it.run_kind !== 'auto') sub.push(KIND_LABEL[it.run_kind] || it.run_kind);
     if (it.repo && it.run_kind === 'coding') sub.push(it.repo);
@@ -3549,7 +3582,7 @@
     var s = bkSchedDoc() || {};
     var stage = bkSchedStage();
     var nextTxt = s.nextAt ? String(s.nextAt).slice(11, 16) : '—';
-    var stageTxt = stage && stage.n ? (stage.n + '단계 ' + (stage.title || '')) : '단계 확인 중';
+    var stageTxt = stage && stage.n ? (stage.n + '단계 ' + (stage.title || '')) : (stage && stage.allOff ? '켜진 단계 없음' : '단계 확인 중');
     var iv = s.sync_interval_min || 30;
 
     host.innerHTML =
@@ -3596,7 +3629,7 @@
         '<label class="sc-field"><span>동기화 주기</span><select class="sb-select" data-act="sched-interval" aria-label="동기화 주기">' +
           [15, 30, 60, 120].map(function (m) { return '<option value="' + m + '"' + ((s.sync_interval_min || 30) === m ? ' selected' : '') + '>' + m + '분</option>'; }).join('') +
         '</select></label>' +
-        '<div class="sc-field"><span>지금 단계</span><b>' + esc((stage.n ? stage.n + '단계 ' : '—') + (stage.title || '')) + '</b></div>' +
+        '<div class="sc-field"><span>지금 단계</span><b>' + esc(stage.n ? stage.n + '단계 ' + (stage.title || '') : (stage.allOff ? '켜진 단계 없음' : '—')) + '</b></div>' +
         '<div class="sc-field"><span>다음 실행</span><b>' + esc(String(s.nextAt || '').slice(11, 16) || '—') + '</b></div>' +
         '<div class="sc-field"><span>사이클</span><b>' + (s.cycles || 0) + '회' + (s.lastCycleAt ? ' · 최근 ' + esc(String(s.lastCycleAt).slice(11, 16)) : '') + '</b></div>' +
       '</div>' +

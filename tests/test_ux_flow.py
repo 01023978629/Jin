@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Jin — 화면에서 바꾼 것이 서버의 실제 동작으로 이어지는지 확인합니다.
+
+1) 설정 화면의 5단계 시간표(시작 시각 · 켜기/끄기)를 서버의 24시 루프가 그대로 따릅니다.
+2) AI 팀 상세의 [일시정지] 는 서버가 새 지시를 그 팀에 맡기지 않게 합니다.
+"""
+
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import server  # noqa: E402
+import test_api  # noqa: E402
+
+LIVE_SCHEDULE = [
+    {"n": 1, "on": True, "start": "00:00"},
+    {"n": 2, "on": True, "start": "06:00"},
+    {"n": 3, "on": True, "start": "09:00"},
+    {"n": 4, "on": True, "start": "18:00"},
+    {"n": 5, "on": True, "start": "21:00"},
+]
+
+
+def at(hhmm):
+    h, m = hhmm.split(":")
+    return datetime(2026, 12, 16, int(h), int(m), tzinfo=server.KST)
+
+
+class UnitBase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        base = Path(self._tmp.name)
+        self._orig = (server.QUEUE_FILE, server.RUNTIME_FILE, server.LOGS_FILE, server.live_file)
+        server.QUEUE_FILE = base / "command-queue.json"
+        server.RUNTIME_FILE = base / "runtime-state.json"
+        server.LOGS_FILE = base / "server-logs.json"
+        live = base / "live-state.json"
+        server.write_json(live, {
+            "settings": {"schedule": LIVE_SCHEDULE},
+            "teams": [{"id": "lead", "usage": 10}, {"id": "promo", "usage": 10},
+                      {"id": "field", "usage": 10}, {"id": "publish", "usage": 10}],
+        })
+        server.live_file = lambda: live
+        server.write_json(server.RUNTIME_FILE, server.runtime_default())
+
+    def tearDown(self):
+        server.QUEUE_FILE, server.RUNTIME_FILE, server.LOGS_FILE, server.live_file = self._orig
+        self._tmp.cleanup()
+
+    def set_settings(self, **kw):
+        rt = server.load_runtime()
+        rt["settings"].update(kw)
+        server.write_json(server.RUNTIME_FILE, rt)
+
+
+class ScheduleTest(UnitBase):
+    def test_without_screen_changes_live_schedule_is_used(self):
+        st = server.compute_stage(at("10:30"))
+        self.assertEqual((st["n"], st["start"], st["nextN"], st["nextAt"]), (3, "09:00", 4, "18:00"))
+        self.assertEqual(st["off"], [])
+
+    def test_start_time_changed_on_screen_moves_the_stage(self):
+        sched = [dict(s) for s in LIVE_SCHEDULE]
+        sched[2]["start"] = "11:00"                      # 3단계를 11시로 미룸
+        self.set_settings(schedule=sched)
+        st = server.compute_stage(at("10:30"))
+        self.assertEqual((st["n"], st["nextN"], st["nextAt"]), (2, 3, "11:00"))
+
+    def test_step_turned_off_on_screen_is_skipped(self):
+        sched = [dict(s) for s in LIVE_SCHEDULE]
+        sched[2]["on"] = False                           # 3단계 끔
+        self.set_settings(schedule=sched)
+        st = server.compute_stage(at("10:30"))
+        self.assertEqual((st["n"], st["nextN"], st["nextAt"]), (2, 4, "18:00"))
+        self.assertEqual(st["off"], [3])
+
+    def test_all_steps_off_reports_no_stage(self):
+        self.set_settings(schedule=[dict(s, on=False) for s in LIVE_SCHEDULE])
+        st = server.compute_stage(at("10:30"))
+        self.assertEqual(st["n"], 0)
+        self.assertTrue(st["allOff"])
+        self.assertEqual(st["off"], [1, 2, 3, 4, 5])
+
+    def test_bad_time_from_screen_falls_back_to_live(self):
+        self.set_settings(schedule=[{"n": 3, "start": "25:99", "on": True},
+                                    {"n": 4, "start": "abc"}, "x", {"n": "?"}])
+        rows = {r["n"]: r for r in server.effective_schedule()}
+        self.assertEqual(rows[3]["start"], "09:00")
+        self.assertEqual(rows[4]["start"], "18:00")
+        self.assertTrue(rows[4]["on"])
+
+    def test_24_00_is_read_as_midnight(self):
+        self.set_settings(schedule=[{"n": 5, "start": "24:00", "on": True}])
+        rows = {r["n"]: r for r in server.effective_schedule()}
+        self.assertEqual(rows[5]["start"], "00:00")
+
+    def test_before_first_step_wraps_to_last_on_step(self):
+        sched = [dict(s) for s in LIVE_SCHEDULE]
+        sched[0]["start"] = "02:00"
+        sched[4]["on"] = False
+        self.set_settings(schedule=sched)
+        st = server.compute_stage(at("01:00"))
+        self.assertEqual((st["n"], st["nextN"], st["nextAt"]), (4, 1, "02:00"))
+
+
+class PausedTeamTest(UnitBase):
+    def test_unknown_or_bad_entries_are_dropped(self):
+        self.set_settings(pausedTeams=["promo", "nobody", 3, "promo"])
+        self.assertEqual(server.paused_teams(), ["promo"])
+        self.set_settings(pausedTeams="promo")
+        self.assertEqual(server.paused_teams(), [])
+
+    def test_no_pause_keeps_requested_team(self):
+        pick, handoff = server.pick_executor("lead")
+        self.assertEqual(pick["id"], "lead")
+        self.assertIsNone(handoff)
+
+    def test_paused_team_hands_new_work_to_next_team(self):
+        self.set_settings(pausedTeams=["lead"])
+        pick, handoff = server.pick_executor("lead")
+        self.assertEqual(pick["id"], "promo")
+        self.assertTrue(handoff["paused"])
+        self.assertEqual((handoff["from"], handoff["to"]), ("lead", "promo"))
+
+    def test_paused_team_is_skipped_when_it_is_the_next_in_chain(self):
+        self.set_settings(pausedTeams=["promo"])
+        server.write_json(server.live_file(), {
+            "settings": {"schedule": LIVE_SCHEDULE},
+            "teams": [{"id": "lead", "usage": 90}, {"id": "promo", "usage": 10},
+                      {"id": "field", "usage": 10}, {"id": "publish", "usage": 10}]})
+        pick, handoff = server.pick_executor("lead")
+        self.assertEqual(pick["id"], "field")             # 한도 교대지만 멈춘 코덱스1 은 건너뜀
+        self.assertFalse(handoff.get("paused"))
+
+    def test_all_teams_paused_means_nobody_is_skipped(self):
+        self.set_settings(pausedTeams=list(server.TEAM_CHAIN))
+        pick, handoff = server.pick_executor("field")
+        self.assertEqual(pick["id"], "field")
+        self.assertIsNone(handoff)
+
+    def test_paused_and_others_capped_still_goes_to_a_running_team(self):
+        self.set_settings(pausedTeams=["lead"])
+        server.write_json(server.live_file(), {
+            "settings": {"schedule": LIVE_SCHEDULE},
+            "teams": [{"id": "lead", "usage": 10}, {"id": "promo", "usage": 95},
+                      {"id": "field", "usage": 95}, {"id": "publish", "usage": 95}]})
+        pick, handoff = server.pick_executor("lead")
+        self.assertEqual(pick["id"], "promo")
+        self.assertTrue(handoff["paused"])
+        self.assertTrue(handoff["allCapped"])
+
+    def test_paused_handoff_is_logged_as_pause(self):
+        item = {"id": "c1", "text": "기록만", "executor_who": "코덱스1",
+                "handoff": {"from": "lead", "fromWho": "클로드", "to": "promo", "toWho": "코덱스1",
+                            "paused": True, "fromPct": 10, "threshold": 70}}
+        server.write_json(server.QUEUE_FILE, {"schema": "jin-command-queue/1", "items": [dict(item, status="running")]})
+        try:
+            server.finish_item(item)
+        except Exception:                                 # noqa: BLE001 — 실행기는 이 시험의 대상이 아닙니다
+            pass
+        logs = server.read_json(server.LOGS_FILE, {"logs": []}).get("logs") or []
+        titles = [str(x.get("message") or "") for x in logs]
+        self.assertTrue(any("일시정지 교대" in t for t in titles), titles)
+        self.assertFalse(any("한도 교대" in t for t in titles), titles)
+
+
+class ApiTest(unittest.TestCase):
+    """실제 서버에 화면과 같은 꼴로 저장하면 /api/scheduler 의 '지금 단계' 가 따라옵니다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.base = Path(cls._tmp.name)
+        test_api.make_copy(cls.base)
+        cls.srv = test_api.ServerProcess(cls.base, worker=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+        cls._tmp.cleanup()
+
+    def test_screen_schedule_and_pause_are_kept_and_used(self):
+        status, doc = self.srv.json("/api/scheduler")
+        self.assertEqual(status, 200)
+        sched = [{"n": n, "start": "00:00" if n == 1 else "23:5%d" % n, "on": n != 1} for n in range(1, 6)]
+        status, doc = self.srv.json("/api/runtime", "POST",
+                                    {"settings": {"schedule": sched, "pausedTeams": ["promo"]}})
+        self.assertEqual(status, 200)
+        self.assertEqual(doc["runtime"]["settings"]["pausedTeams"], ["promo"])
+        status, doc = self.srv.json("/api/scheduler")
+        stage = doc["stage"]
+        self.assertIn(1, stage["off"])
+        self.assertNotEqual(stage["n"], 1)               # 끈 1단계는 '지금 단계' 가 되지 않습니다
+
+        sched_off = [dict(s, on=False) for s in sched]
+        self.srv.json("/api/runtime", "POST", {"settings": {"schedule": sched_off}})
+        status, doc = self.srv.json("/api/scheduler")
+        self.assertEqual(doc["stage"]["n"], 0)
+        self.assertTrue(doc["stage"]["allOff"])
+
+
+if __name__ == "__main__":
+    unittest.main()

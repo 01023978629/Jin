@@ -583,21 +583,51 @@ def bump_team(tid):
         return c["calls"]
 
 
+def paused_teams():
+    """화면에서 일시정지한 팀 id 목록(runtime settings.pausedTeams). 모르는 id 는 버립니다."""
+    v = (load_runtime().get("settings") or {}).get("pausedTeams")
+    if not isinstance(v, list):
+        return []
+    known = set(TEAM_CHAIN)
+    out = []
+    for x in v:
+        if isinstance(x, str) and x in known and x not in out:
+            out.append(x)
+    return out
+
+
 def pick_executor(requested):
-    """요청 팀이 한도(기본 70%)에 닿았으면 체인 순서로 다음 가용 팀에 넘깁니다."""
+    """요청 팀이 한도(기본 70%)에 닿았거나 일시정지면 체인 순서로 다음 가용 팀에 넘깁니다.
+
+    모든 팀이 일시정지면 일을 멈춰 둘 곳이 없으므로 일시정지는 없는 것으로 보고 고릅니다."""
     usage = team_usage()
     order = [u["id"] for u in usage]
     thr = limit_threshold()
+    paused = set(paused_teams())
+    if paused >= set(order):
+        paused = set()
     start = order.index(requested) if requested in order else 0
     for k in range(len(order)):
         u = usage[(start + k) % len(order)]
+        if u["id"] in paused:
+            continue
         if u["pct"] < thr:
             handoff = None
             if k:
                 handoff = {"from": order[start], "fromWho": usage[start]["who"],
                            "fromPct": usage[start]["pct"], "to": u["id"], "toWho": u["who"],
                            "threshold": thr}
+                if order[start] in paused:
+                    handoff["paused"] = True
             return u, handoff
+    if order[start] in paused:
+        # 요청 팀은 멈춰 있고 나머지는 모두 한도 — 멈추지 않은 팀 중 체인 순서로 첫 팀이 맡습니다
+        for k in range(1, len(order)):
+            u = usage[(start + k) % len(order)]
+            if u["id"] not in paused:
+                return u, {"from": order[start], "fromWho": usage[start]["who"],
+                           "fromPct": usage[start]["pct"], "to": u["id"], "toWho": u["who"],
+                           "paused": True, "allCapped": True, "threshold": thr}
     return usage[start], {"from": order[start], "fromWho": usage[start]["who"],
                           "to": order[start], "toWho": usage[start]["who"],
                           "fromPct": usage[start]["pct"], "allCapped": True, "threshold": thr}
@@ -635,8 +665,61 @@ def privacy_scan(text):
     return hits
 
 
+def _hhmm_to_min(v):
+    try:
+        hh, mm = str(v).split(":")[:2]
+        h, m = int(hh), int(mm)
+    except (ValueError, TypeError):
+        return None
+    if not (0 <= h <= 24 and 0 <= m <= 59):
+        return None
+    return (h % 24) * 60 + m
+
+
+def effective_schedule(live=None):
+    """24시 루프 시간표 — LIVE 시간표 위에 화면에서 바꾼 시각 · 켜기/끄기(runtime)를 얹습니다.
+
+    돌려주는 값은 [{"n", "start", "on"}] (n 순). 화면에서 고친 시각이 틀린 꼴이면 LIVE 값을 씁니다."""
+    if live is None:
+        live = read_json(live_file(), {}) or {}
+    rows = {}
+    for s in ((live.get("settings") or {}).get("schedule") or []):
+        if not isinstance(s, dict):
+            continue
+        try:
+            n = int(s.get("n") or 0)
+        except (TypeError, ValueError):
+            continue
+        if n <= 0 or _hhmm_to_min(s.get("start")) is None:
+            continue
+        rows[n] = {"n": n, "start": str(s["start"]), "on": s.get("on") is not False}
+    custom = (load_runtime().get("settings") or {}).get("schedule")
+    for s in (custom if isinstance(custom, list) else []):
+        if not isinstance(s, dict):
+            continue
+        try:
+            n = int(s.get("n") or 0)
+        except (TypeError, ValueError):
+            continue
+        if n <= 0:
+            continue
+        row = rows.get(n)
+        mins = _hhmm_to_min(s.get("start"))
+        if row is None:
+            if mins is None:
+                continue
+            row = rows[n] = {"n": n, "start": "", "on": True}
+        if mins is not None:
+            row["start"] = "%02d:%02d" % (mins // 60, mins % 60)
+        if isinstance(s.get("on"), bool):
+            row["on"] = s["on"]
+    return [rows[k] for k in sorted(rows)]
+
+
 def compute_stage(now=None):
-    """LIVE 의 5단계 시간표로 지금 몇 단계인지, 다음 단계는 언제인지 계산합니다."""
+    """5단계 시간표(화면에서 바꾼 값 포함)로 지금 몇 단계인지, 다음 단계는 언제인지 계산합니다.
+
+    화면에서 끈 단계는 건너뜁니다. 모두 꺼져 있으면 n=0 · allOff=True 입니다."""
     now = now or datetime.now(KST)
     live = read_json(live_file(), {}) or {}
     titles = {}
@@ -646,20 +729,13 @@ def compute_stage(now=None):
                 titles[int(s["n"])] = s.get("title") or s.get("short") or ""
             except (TypeError, ValueError):
                 pass
-    rows = []
-    for s in ((live.get("settings") or {}).get("schedule") or []):
-        if not isinstance(s, dict) or not s.get("start"):
-            continue
-        try:
-            hh, mm = str(s["start"]).split(":")[:2]
-            mins = (int(hh) % 24) * 60 + int(mm)
-            n = int(s.get("n") or 0)
-        except (ValueError, TypeError):
-            continue
-        rows.append((mins, n))
+    sched = effective_schedule(live)
+    off = [s["n"] for s in sched if not s["on"]]
+    rows = [(_hhmm_to_min(s["start"]), s["n"]) for s in sched if s["on"]]
     cur_min = now.hour * 60 + now.minute
     if not rows:
-        return {"n": 0, "title": "", "start": "", "at": now.strftime("%H:%M"), "nextAt": ""}
+        return {"n": 0, "title": "", "start": "", "at": now.strftime("%H:%M"), "nextAt": "",
+                "off": off, "allOff": bool(sched)}
     rows.sort()
     pick = rows[-1]
     for r in rows:
@@ -679,6 +755,7 @@ def compute_stage(now=None):
         "at": now.strftime("%H:%M"),
         "nextN": nxt[1],
         "nextAt": "%02d:%02d" % ((nxt[0] % 1440) // 60, nxt[0] % 60),
+        "off": off,
     }
 
 
@@ -988,7 +1065,10 @@ def run_command_action(item):
 def finish_item(item):
     """워커가 집어 온 항목을 실행하고 결과를 큐 파일에 확정합니다."""
     handoff = item.get("handoff") or None
-    if isinstance(handoff, dict) and handoff.get("from") and handoff.get("from") != handoff.get("to"):
+    if isinstance(handoff, dict) and handoff.get("paused") and handoff.get("from") != handoff.get("to"):
+        add_log("shift", "일시정지 교대 · %s → %s" % (handoff.get("fromWho"), handoff.get("toWho")),
+                "%s 일시정지 중 · 새 지시는 %s 담당" % (handoff.get("fromWho"), handoff.get("toWho")))
+    elif isinstance(handoff, dict) and handoff.get("from") and handoff.get("from") != handoff.get("to"):
         add_log("shift", "한도 교대 · %s → %s" % (handoff.get("fromWho"), handoff.get("toWho")),
                 "%s %s%% ≥ %s%% 기준" % (handoff.get("fromWho"), handoff.get("fromPct", 0),
                                          handoff.get("threshold", DEFAULT_THRESHOLD)))
