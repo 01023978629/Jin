@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""작업방 ↔ 구글 드라이브 다리 — 피클1 몫 요청 · 답만 드라이브 폴더로 오갑니다.
+
+피클 앱은 이 PC 의 Jin(127.0.0.1)에 직접 붙지 못합니다. 지금은 사람이 요청 글을 피클 채팅에
+붙이고 답을 '답변 등록' 으로 넣습니다. 이 모듈은 그 사이를 구글 드라이브 동기화 폴더
+(Drive for desktop 의 `G:\\내 드라이브\\Jin_피클`)로 잇습니다.
+
+- 켜져 있으면 30초마다(설정에서 바꿀 수 있음) 한 번씩 봅니다.
+- **피클1 몫으로 지금 답을 기다리는 단계만** 요청 글을 `<폴더>\\요청\\rN-k.request.md` 로 복사합니다
+  (내용이 같으면 건너뜁니다). 복사본에서는 전화번호 · 계좌번호 · 동·호수 꼴을 가립니다
+  (Jin 의 기존 가림 함수 `ai_runner.mask_text` 를 그대로 쓰고 계좌번호 · 전화번호를 더 가립니다).
+- `<폴더>\\답\\rN-k.answer.md` 가 있으면 수신함(data/rooms-inbox/)으로 넘겨 **기존 수신 길**로 반영합니다.
+  카톡 알림(#29) · 승인 · 다음 단계는 예전 그대로입니다. 넘긴 원본은 `<폴더>\\_처리함\\` 으로 옮기고 지우지 않습니다.
+- 단계가 끝나거나 중단되면 요청 폴더의 그 요청도 `_처리함` 으로 옮깁니다.
+- 답은 이름이 `rN-k.answer.md` 꼴이고, 지금 피클1 몫으로 기다리는 단계 것만, 20KB(20480바이트) 이하만 받습니다.
+  나머지는 그대로 두고 실행 로그에 한 줄만 남깁니다(같은 파일로 다시 시끄럽지 않게 한 번만).
+- 드라이브 폴더가 없거나 못 쓰면 로그 한 줄 + 화면 상태만 바뀌고, 서버는 그대로 돕니다.
+- 클로드 · 코덱스 · 다츠 · 피클2~4 방은 드라이브로 보내지 않습니다.
+
+표준 라이브러리만 씁니다.
+"""
+
+import json
+import os
+import re
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:         # 같은 폴더 모듈(ai_runner) — 서버 말고 불러도 되게
+    sys.path.insert(0, str(SCRIPTS))
+
+try:
+    import ai_runner                     # 기존 개인정보 가림 함수(mask_text)를 그대로 씁니다
+except Exception:                        # noqa: BLE001 — 없어도 이 모듈은 돌아야 합니다
+    ai_runner = None
+
+KST = timezone(timedelta(hours=9))
+
+AGENT = "pickle1"                                    # 이 다리는 피클1 몫만 오갑니다
+AGENT_NAME = "피클1"
+DEFAULT_FOLDER = "G:\\내 드라이브\\Jin_피클"          # Drive for desktop 기본 경로
+POLL_DEFAULT = 30                                    # 확인 주기(초) — 설정에서 바꿀 수 있습니다
+POLL_MIN = 5
+POLL_MAX = 3600
+ANSWER_MAX_BYTES = 20 * 1024                         # 답 파일 크기 상한 (20480바이트)
+PROBE_TTL = 10.0                                     # 폴더 확인 결과를 기억하는 시간(초) — 끊긴 드라이브를 계속 찌르지 않게
+
+REQUEST_DIR = "요청"
+ANSWER_DIR = "답"
+DONE_DIR = "_처리함"
+
+# 수신함 이름 규칙(rooms.py 의 ANSWER_RE 와 같습니다) — 방 id 는 영소문자로 시작, 단계는 1~9
+ANSWER_NAME_RE = re.compile(r"^(?P<base>[a-z][a-z0-9]{0,15}-[1-9])\.answer\.md$")
+REQUEST_NAME_RE = re.compile(r"^(?P<base>[a-z][a-z0-9]{0,15}-[1-9])\.request\.md$")
+
+# 계좌번호 · (하이픈 없는) 전화번호 꼴 — 가린 뒤에는 '***-***-****'
+ACCOUNT_RE = re.compile(r"(?<![\d-])\d{2,6}[-\s]?\d{2,6}[-\s]?\d{4,7}(?:[-\s]?\d{2,3})?(?![\d-])")
+LONG_DIGITS_RE = re.compile(r"(?<![\d-])\d{10,16}(?![\d-])")
+
+MASKED = "***-***-****"
+
+
+class DriveError(ValueError):
+    """화면 · API 로 그대로 돌려줄 오류."""
+
+    def __init__(self, code, message, status=400):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+def now_iso():
+    return datetime.now(KST).isoformat(timespec="seconds")
+
+
+def mask_copy(text):
+    """드라이브로 나가는 복사본에서 개인정보를 가립니다.
+
+    Jin 이 실행 기록에 쓰는 `ai_runner.mask_text`(주민번호 · 동·호수 · 이메일 · 토큰 · 절대 경로)를
+    그대로 쓰고, 거기에 전화번호와 계좌번호 꼴을 더 가립니다. 여기서는 대표님 사업 연락처도 가립니다 —
+    이 복사본은 작업방 요청을 피클이 읽는 자리로 나가므로 번호가 남을 이유가 없습니다."""
+    t = str(text or "")
+    if ai_runner is not None:
+        t = ai_runner.mask_text(t)
+    else:                                # 가림 모듈이 없어도 기본 꼴은 가립니다
+        t = re.sub(r"\b\d{6}\s*-\s*\d{7}\b", "######-#######", t)
+        t = re.sub(r"\b\d{1,4}\s*동\s*\d{1,4}\s*호", "OO동 OO호", t)
+        t = re.sub(r"\b01\d[- ]?\d{3,4}[- ]?\d{4}\b", "010-****-****", t)
+    t = ACCOUNT_RE.sub(MASKED, t)
+    t = LONG_DIGITS_RE.sub(MASKED, t)
+    return t
+
+
+def _abs_path(text):
+    """전체 경로인지 — 윈도우 드라이브 꼴(G:\\… · \\\\서버\공유)은 다른 OS 에서도 전체 경로로 봅니다."""
+    t = str(text or "")
+    if re.match(r"^[A-Za-z]:[\\/]", t) or t.startswith("\\\\"):
+        return True
+    return Path(t).is_absolute()
+
+
+def _int(value, default, low, high):
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, n))
+
+
+class PickleDrive:
+    """설정 · 상태 · 한 번 확인(tick) · 백그라운드 스레드(run_forever)."""
+
+    def __init__(self, data_dir, rooms, store=None):
+        self.data = Path(data_dir)
+        self.rooms = rooms
+        self.file = Path(store) if store else self.data / "pickle-drive.json"
+        self.lock = threading.RLock()
+        self._probe = (0.0, False, "", ())        # (시각, 켜도 되는지, 이유, (요청, 답, _처리함))
+        self._seen = {}                            # 이미 로그에 남긴 파일 이름 → 남긴 글
+        self.events = []                           # 실행 로그로 넘길 한 줄들
+        self.last_result = {"at": "", "copied": 0, "answers": 0, "moved": 0, "ignored": 0, "error": ""}
+        self.last_at = ""
+        self.last_ok_at = ""
+        self.last_error = ""
+
+    # ── 설정 파일 ──
+    @staticmethod
+    def _defaults():
+        return {"schema": "jin-pickle-drive/1", "enabled": False, "folder": DEFAULT_FOLDER,
+                "pollSec": POLL_DEFAULT, "savedAt": ""}
+
+    def _load(self):
+        doc = None
+        try:
+            with open(self.file, encoding="utf-8") as f:
+                doc = json.load(f)
+        except FileNotFoundError:
+            doc = None
+        except (OSError, ValueError):
+            doc = None                       # 깨진 설정은 기본값으로 — 서버는 그대로 돕니다
+        out = self._defaults()
+        if isinstance(doc, dict):
+            if doc.get("enabled") is True:
+                out["enabled"] = True
+            folder = doc.get("folder")
+            if isinstance(folder, str) and folder.strip():
+                out["folder"] = folder.strip()
+            out["pollSec"] = _int(doc.get("pollSec"), POLL_DEFAULT, POLL_MIN, POLL_MAX)
+            if isinstance(doc.get("savedAt"), str):
+                out["savedAt"] = doc["savedAt"]
+        return out
+
+    def _save(self, doc):
+        doc = dict(doc)
+        doc["schema"] = "jin-pickle-drive/1"
+        doc["savedAt"] = now_iso()
+        self.data.mkdir(parents=True, exist_ok=True)
+        tmp = self.file.with_name(self.file.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        os.replace(tmp, self.file)
+
+    def settings(self):
+        with self.lock:
+            return self._load()
+
+    # ── 폴더 확인 ──
+    def probe(self, root, write=False):
+        """폴더가 있고(있으면 만들 수 있고) 쓸 수 있는지. 결과를 잠깐 기억해 끊긴 드라이브를 계속 찌르지 않습니다."""
+        root = Path(root) if root else None
+        fresh = time.time() - self._probe[0] < PROBE_TTL
+        if root is None:
+            return False, "드라이브 폴더가 설정되어 있지 않습니다", ()
+        if not write and fresh and self._probe[3] and Path(self._probe[3][0]).parent == root:
+            return self._probe[1], self._probe[2], self._probe[3]
+        if not _abs_path(str(root)):
+            why = "드라이브 폴더는 전체 경로(G:\\… 처럼)로 적어 주세요"
+            self._probe = (time.time(), False, why, ())
+            return False, why, ()
+        dirs = []
+        try:
+            if not root.is_dir():
+                why = "드라이브 폴더를 찾지 못했습니다 — Drive for desktop 이 켜져 있는지, 폴더 이름이 맞는지 확인해 주세요"
+                self._probe = (time.time(), False, why, ())
+                return False, why, ()
+            for name in (REQUEST_DIR, ANSWER_DIR, DONE_DIR):
+                d = root / name
+                d.mkdir(parents=True, exist_ok=True)
+                if not d.is_dir():
+                    raise OSError("%s 폴더를 만들지 못했습니다" % name)
+                dirs.append(d)
+            if write:
+                probe = dirs[2] / ".pickle-probe.tmp"
+                with open(probe, "wb") as f:
+                    f.write(b"jin")
+                probe.unlink()
+        except OSError as e:
+            why = "드라이브 폴더를 쓰지 못했습니다 (%s)" % (getattr(e, "strerror", None) or type(e).__name__)
+            self._probe = (time.time(), False, why, ())
+            return False, why, ()
+        self._probe = (time.time(), True, "", tuple(dirs))
+        return True, "", tuple(dirs)
+
+    # ── 설정 바꾸기 ──
+    def update_settings(self, enabled=None, folder=None, poll_sec=None):
+        """켜기 · 폴더 · 주기를 바꿉니다. 켜는 순간 폴더에 실제로 써 보고, 안 되면 켜지 않습니다."""
+        with self.lock:
+            doc = self._load()
+            want_folder = doc["folder"]
+            if folder is not None:
+                if not isinstance(folder, str) or not folder.strip():
+                    raise DriveError("bad_folder", "드라이브 폴더 경로를 적어 주세요")
+                want_folder = folder.strip()
+                if len(want_folder) > 400:
+                    raise DriveError("bad_folder", "드라이브 폴더 경로가 너무 깁니다")
+            if poll_sec is not None:
+                if type(poll_sec) is not int or not POLL_MIN <= poll_sec <= POLL_MAX:
+                    raise DriveError("bad_poll", "확인 주기는 %d~%d초 사이의 정수여야 합니다" % (POLL_MIN, POLL_MAX))
+                doc["pollSec"] = poll_sec
+            want_on = doc["enabled"] if enabled is None else (enabled is True)
+            if enabled is not None and type(enabled) is not bool:
+                raise DriveError("bad_setting", "켜기 값은 true 또는 false 여야 합니다")
+            folder_changed = want_folder != doc["folder"]
+            if want_on or (folder_changed and doc["enabled"]):
+                ok, why, _ = self.probe(want_folder, write=True)
+                if not ok:
+                    raise DriveError("folder_missing", why, 409)
+            doc["folder"] = want_folder
+            doc["enabled"] = want_on
+            self._save(doc)
+            self._probe = (0.0, False, "", ())       # 폴더가 바뀌었을 수 있으니 다시 확인합니다
+            return self.status()
+
+    # ── 상태 ──
+    def status(self, show_folder=True):
+        with self.lock:
+            doc = self._load()
+        ready, why = False, "드라이브 폴더가 설정되어 있지 않습니다"
+        if doc["folder"]:
+            ready, why, _ = self.probe(doc["folder"], write=False)
+        out = {
+            "agent": AGENT, "agentName": AGENT_NAME,
+            "enabled": doc["enabled"] is True,
+            "pollSec": doc["pollSec"], "pollMin": POLL_MIN, "pollMax": POLL_MAX,
+            "ready": ready, "folderError": "" if ready else why,
+            "answerMaxBytes": ANSWER_MAX_BYTES,
+            "lastAt": self.last_at, "lastOkAt": self.last_ok_at, "lastError": self.last_error,
+            "last": dict(self.last_result),
+        }
+        if show_folder:
+            out["folder"] = doc["folder"]
+        return out
+
+    # ── 한 번 확인 ──
+    def tick(self):
+        """요청 복사 → 답 넘기기 → 끝난 요청 정리. 다음 확인까지 기다릴 초를 돌려줍니다."""
+        doc = self.settings()
+        result = {"at": now_iso(), "copied": 0, "answers": 0, "moved": 0, "ignored": 0, "error": ""}
+        self.last_result = result
+        if not doc["enabled"]:
+            return float(doc["pollSec"])
+        if self.rooms is None:
+            self._fail("작업방(rooms)을 불러오지 못해 드라이브로 보내지 못합니다")
+            result["error"] = self.last_error
+            return float(doc["pollSec"])
+        ok, why, dirs = self.probe(doc["folder"], write=False)
+        if not ok:
+            result["error"] = why
+            self._fail(why)
+            return float(doc["pollSec"])
+        req_dir, ans_dir, done_dir = dirs
+        try:
+            waiting = self._waiting()
+            result["copied"] = self._copy_requests(waiting, req_dir)
+            result["answers"] = self._take_answers(waiting, ans_dir, done_dir, result)
+            result["moved"] = self._sweep_requests(waiting, req_dir, done_dir)
+        except OSError as e:
+            why = "드라이브 폴더를 읽거나 쓰지 못했습니다 (%s)" % (getattr(e, "strerror", None) or type(e).__name__)
+            result["error"] = why
+            self._probe = (0.0, False, "", ())       # 다음 확인 때 폴더부터 다시 봅니다
+            self._fail(why)
+            return float(doc["pollSec"])
+        except Exception as e:                       # noqa: BLE001 — 작업방 파일이 깨져도 서버는 그대로 돕니다
+            why = "작업방 상태를 읽지 못했습니다 (%s)" % type(e).__name__
+            result["error"] = why
+            self._fail(why)
+            return float(doc["pollSec"])
+        self.last_at = result["at"]
+        self.last_ok_at = result["at"]
+        if self.last_error:
+            self.last_error = ""
+            self._note("피클 드라이브 다시 연결됨", "요청 · 답을 다시 주고받습니다")
+        if result["copied"] or result["answers"] or result["moved"]:
+            self._note("피클 드라이브", "요청 %d건 보냄 · 답 %d건 받음 · 정리 %d건" %
+                       (result["copied"], result["answers"], result["moved"]))
+        return float(doc["pollSec"])
+
+    def _waiting(self):
+        """지금 피클1 몫으로 답을 기다리는 단계 — 일시 정지한 방은 빼고 봅니다."""
+        out = {}
+        for item in self.rooms.open_requests(AGENT):
+            if item.get("paused"):
+                continue
+            out["%s-%d" % (item["room"], item["step"])] = item
+        return out
+
+    def _request_text(self, base, item):
+        path = self.rooms.inbox / (base + ".request.md")
+        try:
+            with open(path, encoding="utf-8", newline="") as f:
+                return f.read()
+        except OSError:
+            return self.rooms.request_text(item["room"], item["step"])
+
+    def _copy_requests(self, waiting, req_dir):
+        copied = 0
+        for base, item in waiting.items():
+            try:
+                text = self._request_text(base, item)
+            except Exception:                       # noqa: BLE001 — 사이에 답이 와서 단계가 넘어갔을 수 있습니다
+                continue
+            text = mask_copy(text)
+            if not text.endswith("\n"):
+                text += "\n"
+            dest = req_dir / (base + ".request.md")
+            if self._same(dest, text):
+                continue                            # 내용이 같으면 건너뜁니다
+            self._write_text(dest, text)
+            copied += 1
+        return copied
+
+    def _take_answers(self, waiting, ans_dir, done_dir, result):
+        taken = 0
+        names = []
+        for path in sorted(ans_dir.iterdir(), key=lambda p: p.name):
+            if not path.is_file():
+                continue
+            name = path.name
+            if name.startswith(".") or name.endswith(".tmp"):
+                continue                            # 드라이브가 아직 올리는 중인 파일
+            names.append(name)
+            m = ANSWER_NAME_RE.match(name)
+            if not m:
+                result["ignored"] += 1
+                self._note_once(name, "답 폴더에 이름 규칙(rN-k.answer.md)과 다른 파일이 있어 무시했습니다")
+                continue
+            base = m.group("base")
+            if base not in waiting:
+                result["ignored"] += 1
+                self._note_once(name, "답 폴더에 지금 피클1 몫으로 기다리는 단계가 아닌 답이 있어 무시했습니다")
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size > ANSWER_MAX_BYTES:
+                result["ignored"] += 1
+                self._note_once(name, "답 파일이 20KB(%d바이트)를 넘어 무시했습니다" % ANSWER_MAX_BYTES)
+                continue
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read(ANSWER_MAX_BYTES + 1)
+            except OSError:
+                continue
+            if not raw.strip():
+                continue                            # 아직 올리는 중일 수 있습니다 — 다음 확인 때 다시
+            self.rooms.inbox.mkdir(parents=True, exist_ok=True)
+            self._write_bytes(self.rooms.inbox / (base + ".answer.md"), raw)
+            taken += 1
+            self._move(path, done_dir)              # 원본은 지우지 않고 _처리함 으로
+        self._forget(names)
+        return taken
+
+    def _sweep_requests(self, waiting, req_dir, done_dir):
+        moved = 0
+        for path in sorted(req_dir.iterdir(), key=lambda p: p.name):
+            if not path.is_file():
+                continue
+            name = path.name
+            if name.startswith(".") or name.endswith(".tmp"):
+                continue
+            m = REQUEST_NAME_RE.match(name)
+            if not m:
+                self._note_once("req:" + name, "요청 폴더에 이름 규칙(rN-k.request.md)과 다른 파일이 있어 그대로 두었습니다")
+                continue
+            if m.group("base") in waiting:
+                continue
+            self._move(path, done_dir)              # 단계가 끝났거나 중단됐습니다
+            moved += 1
+        return moved
+
+    # ── 파일 도우미 ──
+    @staticmethod
+    def _same(path, text):
+        try:
+            with open(path, encoding="utf-8", newline="") as f:
+                return f.read() == text
+        except OSError:
+            return False
+
+    @staticmethod
+    def _write_text(path, text):
+        tmp = path.with_name(path.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _write_bytes(path, raw):
+        tmp = path.with_name(path.name + ".tmp")
+        with open(tmp, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _move(path, dest_dir):
+        """지우지 않고 _처리함 으로 옮깁니다 — 같은 이름이 있으면 시각 · 번호를 붙여 겹치지 않게."""
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(KST).strftime("%Y%m%d-%H%M%S")
+        dest = dest_dir / ("%s__%s" % (stamp, path.name))
+        n = 1
+        while dest.exists():
+            n += 1
+            dest = dest_dir / ("%s_%d__%s" % (stamp, n, path.name))
+        os.replace(path, dest)
+
+    # ── 로그 ──
+    def _note(self, title, detail=""):
+        self.events.append({"title": title, "detail": detail, "ok": True})
+
+    def _fail(self, why):
+        if why and why != self.last_error:
+            self.last_error = why
+            self.events.append({"title": "피클 드라이브 연결 안 됨", "detail": why, "ok": False})
+
+    def _note_once(self, key, text):
+        """같은 파일로 30초마다 시끄럽지 않게 — 처음 본 것만 로그에 남깁니다."""
+        if self._seen.get(key) == text:
+            return
+        self._seen[key] = text
+        self.events.append({"title": text, "detail": "", "ok": True})
+
+    def _forget(self, names):
+        keep = set(names)
+        for key in list(self._seen):
+            if not key.startswith("req:") and key not in keep:
+                self._seen.pop(key, None)
+
+    def take_events(self):
+        out = self.events
+        self.events = []
+        return out
+
+    # ── 서버 백그라운드 스레드 ──
+    def wait(self, seconds, stop_event):
+        try:
+            stop_event.wait(max(0.2, float(seconds)))
+        except Exception:                              # noqa: BLE001
+            pass
+
+
+def run_forever(drive, stop_event, log=None, info=None):
+    """서버 백그라운드 스레드 — 드라이브 폴더가 없어도 죽지 않고 상태만 남깁니다.
+
+    log(글) 은 오류를, info(제목, 덧붙임, ok) 는 실행 로그 한 줄을 남길 때 부릅니다.
+    요청 · 답의 글 자체는 어느 쪽에도 넘기지 않습니다."""
+    while not stop_event.is_set():
+        try:
+            wait = drive.tick()
+        except Exception as e:                          # noqa: BLE001 — 스레드가 죽지 않게
+            wait = float(POLL_DEFAULT)
+            if log:
+                log(getattr(e, "message", None) or type(e).__name__)
+        for ev in drive.take_events():
+            if info:
+                info(ev["title"], ev["detail"], ev["ok"])
+            elif log and not ev.get("ok", True):
+                log(ev["title"])
+        drive.wait(wait, stop_event)

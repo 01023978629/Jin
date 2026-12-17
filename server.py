@@ -189,6 +189,14 @@ except Exception as _droidpod_err:                          # noqa: BLE001
     DROIDPOD = None
     say("[droidpod] 불러오지 못했습니다: %s" % _droidpod_err)
 
+try:
+    import rooms_drive                                    # noqa: E402 — 작업방 요청 · 답을 구글 드라이브 폴더로(피클1 몫)
+    PICKLE_DRIVE = rooms_drive.PickleDrive(DATA, ROOMS) if ROOMS is not None else None
+except Exception as _drive_err:                            # noqa: BLE001
+    rooms_drive = None
+    PICKLE_DRIVE = None
+    say("[rooms_drive] 불러오지 못했습니다: %s" % _drive_err)
+
 ROOMS_INBOX_POLL = 6.0              # 작업방 수신함의 답 파일을 확인하는 주기(초) — 화면이 읽는 주기와 같습니다
 ROOMS_RUN_POLL = 3.0                # 자동 실행할 단계가 생겼는지 보는 주기(초)
 ROOMS_WORK = DATA / "rooms-work"    # 자동 실행이 CLI 를 부르는 빈 작업 폴더 (저장소 파일을 건드리지 않게)
@@ -211,7 +219,8 @@ DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox")
              ("data", "rooms-work")}                                                    # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
-              "droidpod.json", "droidpod-inbox.json"}                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
+              "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
+              "pickle-drive.json"}                                      # 드라이브 폴더 경로(이 PC 의 절대 경로)
 
 
 def static_blocked(parts):
@@ -1971,6 +1980,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_telegram(method)
         if path == "/api/droidpod":
             return self._api_droidpod(method)
+        if path == "/api/pickle-drive":
+            return self._api_pickle_drive(method)
         if path == "/api/rooms" or path.startswith("/api/rooms/") or path == "/api/cards" or path.startswith("/api/cards/"):
             return self._api_rooms(method, path)
         if path.startswith("/api/"):
@@ -2043,6 +2054,7 @@ class Handler(BaseHTTPRequestHandler):
                     "allowLiveCli": rt["settings"].get("allowLiveCli") is True,
                     "runs": len(list(AI_RUNS_DIR.glob("*.json"))) if AI_RUNS_DIR.is_dir() else 0,
                     **agent_settings_view(rt["settings"])},
+            "pickleDrive": (PICKLE_DRIVE.status(show_folder=this_pc) if PICKLE_DRIVE is not None else None),
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
                        "current": WORKER.current, "pollSec": WORKER_POLL},
             "scheduler": {"enabled": bool((rt.get("scheduler") or {}).get("enabled")),
@@ -2101,6 +2113,28 @@ class Handler(BaseHTTPRequestHandler):
         add_log("settings", "대표 설정 · 실제 AI 실행 " + ("켜짐" if enabled else "꺼짐"))
         rooms_wake()                                    # 켜기를 기다리던 작업방 자동 실행이 바로 시작합니다
         return self._json({"ok": True, "allowLiveCli": enabled})
+
+    def _api_pickle_drive(self, method):
+        """피클1 작업방 요청 · 답을 구글 드라이브 폴더로 주고받기 — 보기도 바꾸기도 이 PC 화면에서만."""
+        this_pc = getattr(self, "_this_pc", True)
+        if PICKLE_DRIVE is None:
+            return self._err(503, "drive_off", "피클 드라이브를 쓸 수 없습니다 — 작업방 모듈을 불러오지 못했습니다")
+        if method != "POST":
+            return self._json({"ok": True, "status": PICKLE_DRIVE.status(show_folder=this_pc)})
+        if not this_pc:
+            return self._err(403, "local_only", "피클 드라이브 설정은 이 PC 의 Jin 화면에서만 바꿀 수 있습니다")
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "bad_json", "본문을 JSON 으로 보내 주세요")
+        try:
+            status = PICKLE_DRIVE.update_settings(body.get("enabled"), body.get("folder"), body.get("pollSec"))
+        except rooms_drive.DriveError as e:
+            add_log("drive", "피클 드라이브 설정을 바꾸지 못함", e.message, ok=False)
+            return self._err(e.status, e.code, e.message, {"status": PICKLE_DRIVE.status()})
+        add_log("drive", "피클 드라이브 설정 바꿈", "%s · %d초마다 · %s" % (
+            "켜짐" if status["enabled"] else "꺼짐", status["pollSec"], status.get("folder", "")))
+        return self._json({"ok": True, "status": status})
 
     def _api_telegram(self, method):
         """작업방 텔레그램 중계 설정 — 토큰은 받기만 하고 돌려주지 않습니다."""
@@ -2760,6 +2794,17 @@ def main():
 
         threading.Thread(target=droidpod_link.run_forever, args=(DROIDPOD, STOP, _dp_log, _dp_info),
                          name="jin-droidpod", daemon=True).start()
+
+    if PICKLE_DRIVE is not None and not args.no_worker and not os.environ.get("JIN_PICKLE_DRIVE_OFF"):
+        # 피클1 몫 작업방 요청 · 답 — 화면 없이도 드라이브 폴더를 30초(설정)마다 봅니다. 꺼 두면 폴더만 보지 않습니다.
+        def _pd_log(msg):
+            add_log("drive", "피클 드라이브 오류", msg, ok=False)
+
+        def _pd_info(title, detail, ok=True):
+            add_log("drive", title, detail, ok=ok)
+
+        threading.Thread(target=rooms_drive.run_forever, args=(PICKLE_DRIVE, STOP, _pd_log, _pd_info),
+                         name="jin-pickle-drive", daemon=True).start()
 
     if ROOMS is not None and not args.no_worker:
         # 화면을 열어 두지 않아도 수신함의 답 파일을 반영합니다(휴대폰으로 승인 알림이 가려면 필요).

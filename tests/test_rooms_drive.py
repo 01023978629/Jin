@@ -1,0 +1,519 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Jin ↔ 구글 드라이브 다리(scripts/rooms_drive.py) 검사 — 실제 G:\\ 는 쓰지 않고 임시 폴더로만 봅니다.
+
+1) 설정 기본값은 꺼짐 · 폴더 G:\\내 드라이브\\Jin_피클 · 30초.
+2) 폴더가 없으면 켜지 않고, 켤 때는 폴더에 실제로 써 봅니다.
+3) 피클1 몫으로 답을 기다리는 단계만 요청을 복사하고, 전화번호 · 계좌번호 · 동·호수를 가립니다.
+4) 같은 요청은 다시 쓰지 않습니다.
+5) 답은 이름 · 지금 기다리는 단계 · 20KB 세 가지를 보고 받아 수신함(기존 길)으로 넘깁니다.
+6) 끝나거나 중단된 단계의 요청은 _처리함 으로 옮기고, 지우지 않습니다.
+7) 드라이브 폴더가 사라져도 서버(tick)는 멈추지 않습니다.
+8) 설정 화면의 '피클 드라이브' 카드가 켜짐 · 꺼짐 · 폴더 없음에 맞게 그려집니다(node).
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import rooms          # noqa: E402
+import rooms_drive    # noqa: E402
+import test_api       # noqa: E402
+
+NODE = shutil.which("node")
+APP = (ROOT / "app.js").read_text(encoding="utf-8")
+
+
+def make_store(tmp):
+    data = Path(tmp) / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    return rooms.RoomStore(data)
+
+
+class DriveBase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="jin-drive-")
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.store = make_store(self.tmp)
+        self.folder = self.tmp / "G_drive" / "Jin_피클"
+        self.drive = rooms_drive.PickleDrive(self.store.data, self.store)
+
+    # ── 도우미 ──
+    def enable(self, folder=None):
+        folder = str(folder or self.folder)
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        return self.drive.update_settings(enabled=True, folder=folder)
+
+    def pickle_room(self, agent="pickle1", request="요청 글", approval="each"):
+        return self.store.create_room("드라이브 시험", request, [{"name": "작업", "agent": agent}],
+                                      approval=approval)
+
+    def req_dir(self):
+        return self.folder / rooms_drive.REQUEST_DIR
+
+    def ans_dir(self):
+        return self.folder / rooms_drive.ANSWER_DIR
+
+    def done_dir(self):
+        return self.folder / rooms_drive.DONE_DIR
+
+
+class DefaultsTest(DriveBase):
+    def test_defaults_are_off_with_the_drive_folder(self):
+        st = self.drive.status()
+        self.assertIs(st["enabled"], False)
+        self.assertEqual(st["folder"], "G:\\내 드라이브\\Jin_피클")
+        self.assertEqual(st["pollSec"], 30)
+        self.assertIs(st["ready"], False)
+        self.assertIn("찾지 못했습니다", st["folderError"])
+
+    def test_settings_file_is_written_only_when_changed(self):
+        self.assertFalse((self.store.data / "pickle-drive.json").exists())
+        self.drive.update_settings(poll_sec=60)
+        doc = (self.store.data / "pickle-drive.json").read_text(encoding="utf-8")
+        self.assertIn('"pollSec": 60', doc)
+
+    def test_off_tick_touches_nothing(self):
+        room = self.pickle_room()
+        wait = self.drive.tick()
+        self.assertEqual(wait, 30.0)
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(self.drive.last_result["copied"], 0)
+        self.assertEqual(room["steps"][0]["status"], "waiting")
+
+
+class EnableTest(DriveBase):
+    def test_missing_folder_cannot_be_enabled(self):
+        with self.assertRaises(rooms_drive.DriveError) as ctx:
+            self.drive.update_settings(enabled=True, folder=str(self.tmp / "없는폴더"))
+        self.assertEqual(ctx.exception.code, "folder_missing")
+        self.assertIs(self.drive.settings()["enabled"], False)
+
+    def test_folder_that_is_a_file_cannot_be_enabled(self):
+        bad = self.tmp / "파일입니다"
+        bad.write_text("x", encoding="utf-8")
+        with self.assertRaises(rooms_drive.DriveError):
+            self.drive.update_settings(enabled=True, folder=str(bad))
+        self.assertIs(self.drive.settings()["enabled"], False)
+
+    def test_enable_creates_the_three_folders(self):
+        st = self.enable()
+        self.assertIs(st["enabled"], True)
+        self.assertIs(st["ready"], True)
+        for d in (self.req_dir(), self.ans_dir(), self.done_dir()):
+            self.assertTrue(d.is_dir(), d)
+
+    def test_poll_bounds(self):
+        for bad in (2, 0, 4000, "60", 30.0):
+            with self.subTest(bad=bad):
+                with self.assertRaises(rooms_drive.DriveError):
+                    self.drive.update_settings(poll_sec=bad)
+        self.assertEqual(self.drive.update_settings(poll_sec=120)["pollSec"], 120)
+
+    def test_enabled_must_be_bool(self):
+        self.enable()
+        with self.assertRaises(rooms_drive.DriveError):
+            self.drive.update_settings(enabled="yes")
+        self.assertIs(self.drive.settings()["enabled"], True)
+
+    def test_relative_folder_is_refused(self):
+        with self.assertRaises(rooms_drive.DriveError) as ctx:
+            self.drive.update_settings(enabled=True, folder="Jin_피클")
+        self.assertEqual(ctx.exception.code, "folder_missing")
+
+
+class CopyRequestTest(DriveBase):
+    def test_pickle1_request_is_copied(self):
+        room = self.pickle_room(request="이번 주 날씨를 정리해 주세요")
+        self.enable()
+        self.drive.tick()
+        path = self.req_dir() / ("%s-1.request.md" % room["id"])
+        self.assertTrue(path.is_file())
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("이번 주 날씨를 정리해 주세요", text)
+        self.assertIn("지킬 것", text)
+
+    def test_same_request_is_not_rewritten(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        path = self.req_dir() / ("%s-1.request.md" % room["id"])
+        before = path.stat().st_mtime_ns
+        self.assertEqual(self.drive.tick(), 30.0)
+        self.assertEqual(self.drive.last_result["copied"], 0)
+        self.assertEqual(path.stat().st_mtime_ns, before)
+
+    def test_changed_request_is_rewritten(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        src = self.store.inbox / ("%s-1.request.md" % room["id"])
+        src.write_text(src.read_text(encoding="utf-8") + "\n덧붙임\n", encoding="utf-8")
+        self.drive.tick()
+        self.assertEqual(self.drive.last_result["copied"], 1)
+        self.assertIn("덧붙임", (self.req_dir() / ("%s-1.request.md" % room["id"])).read_text(encoding="utf-8"))
+
+    def test_customer_details_are_masked(self):
+        self.pickle_room(request="연락 010-1234-5678 · 101동 1001호 · 계좌 110-123-456789 · 주민 900101-1234567")
+        self.enable()
+        self.drive.tick()
+        text = "".join(p.read_text(encoding="utf-8") for p in self.req_dir().glob("*.md"))
+        for raw in ("010-1234-5678", "101동 1001호", "110-123-456789", "900101-1234567"):
+            self.assertNotIn(raw, text)
+        self.assertIn("OO동 OO호", text)
+
+    def test_business_contact_is_masked_in_the_copy_too(self):
+        self.pickle_room(request="대표 연락 010-2397-8629 로 문자 주세요")
+        self.enable()
+        self.drive.tick()
+        text = "".join(p.read_text(encoding="utf-8") for p in self.req_dir().glob("*.md"))
+        self.assertNotIn("010-2397-8629", text)
+
+    def test_mask_copy_keeps_dates(self):
+        text = rooms_drive.mask_copy("2026-12-17 오후 3시 · 2026.12.18 마감 · 12/19 현장")
+        self.assertIn("2026-12-17", text)
+        self.assertIn("2026.12.18", text)
+        self.assertIn("12/19", text)
+
+    def test_other_agents_are_not_sent(self):
+        for agent in ("claude", "codex", "dots1", "pickle2", "pickle3", "pickle4"):
+            with self.subTest(agent=agent):
+                room = self.pickle_room(agent=agent)
+                self.enable()
+                self.drive.tick()
+                self.assertEqual(list(self.req_dir().glob("*.md")), [],
+                                 "%s 방이 드라이브로 나갔습니다 (%s)" % (agent, room["id"]))
+
+    def test_paused_room_is_not_sent(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        self.store.set_state(room["id"], "pause")
+        self.drive.tick()
+        self.assertEqual(list(self.req_dir().glob("*.request.md")), [])
+        done = list(self.done_dir().glob("*.request.md"))
+        self.assertEqual(len(done), 1, "일시 정지한 단계의 요청은 _처리함 으로 가야 합니다")
+
+    def test_resumed_room_is_sent_again(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        self.store.set_state(room["id"], "pause")
+        self.drive.tick()
+        self.store.set_state(room["id"], "resume")
+        self.drive.tick()
+        self.assertTrue((self.req_dir() / ("%s-1.request.md" % room["id"])).is_file())
+
+
+class AnswerTest(DriveBase):
+    def drop(self, name, text, encoding="utf-8"):
+        self.ans_dir().mkdir(parents=True, exist_ok=True)
+        (self.ans_dir() / name).write_text(text, encoding=encoding)
+
+    def test_answer_reaches_the_room_through_the_inbox(self):
+        room = self.pickle_room(request="날씨 정리")
+        self.enable()
+        self.drive.tick()
+        self.drop("%s-1.answer.md" % room["id"], "이번 주는 맑음입니다")
+        self.drive.tick()
+        self.assertEqual(self.drive.last_result["answers"], 1)
+        inbox = self.store.inbox / ("%s-1.answer.md" % room["id"])
+        self.assertTrue(inbox.is_file(), "수신함으로 답이 넘어가지 않았습니다")
+        self.assertEqual(list(self.ans_dir().glob("*.answer.md")), [])       # 원본은 _처리함 으로
+        self.assertEqual(len(list(self.done_dir().glob("*.answer.md"))), 1)
+        self.assertEqual(self.store.ingest(), 1)
+        view = self.store.detail(room["id"])
+        self.assertEqual(view["outputs"][-1]["text"], "이번 주는 맑음입니다")
+        self.assertIn(view["outputs"][-1]["via"], ("file", "mcp", "api", "manual"))
+
+    def test_answer_completes_auto_step_and_closes_request(self):
+        room = self.pickle_room(request="날씨 정리", approval="auto")
+        self.enable()
+        self.drive.tick()
+        self.drop("%s-1.answer.md" % room["id"], "맑음")
+        self.drive.tick()
+        self.store.ingest()
+        self.assertEqual(self.store.detail(room["id"])["status"], "done")
+        self.drive.tick()
+        self.assertEqual(list(self.req_dir().glob("*.request.md")), [])
+        self.assertEqual(len(list(self.done_dir().glob("*.request.md"))), 1)
+
+    def test_too_big_answer_is_ignored_and_left_in_place(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        big = "가" * (rooms_drive.ANSWER_MAX_BYTES + 10)
+        self.drop("%s-1.answer.md" % room["id"], big)
+        self.drive.tick()
+        self.assertEqual(self.drive.last_result["answers"], 0)
+        self.assertEqual(self.drive.last_result["ignored"], 1)
+        self.assertEqual(len(list(self.ans_dir().glob("*.answer.md"))), 1)
+        events = self.drive.take_events()
+        self.assertTrue(any("20KB" in e["title"] for e in events), events)
+        self.drive.tick()
+        again = self.drive.take_events()
+        self.assertFalse(any("20KB" in e["title"] for e in again), "같은 파일로 로그가 또 남았습니다")
+
+    def test_answer_at_the_20kb_limit_is_accepted(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        self.drop("%s-1.answer.md" % room["id"], "a" * 20480)
+        self.drive.tick()
+        self.assertEqual(self.drive.last_result["answers"], 1)
+
+    def test_answer_for_another_step_is_ignored(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        self.drop("%s-2.answer.md" % room["id"], "다른 단계 답")
+        self.drive.tick()
+        self.assertEqual(self.drive.last_result["answers"], 0)
+        self.assertEqual(len(list(self.ans_dir().glob("*.answer.md"))), 1)
+
+    def test_answer_with_wrong_name_is_ignored_and_kept(self):
+        self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        self.drop("날씨정리.md", "이름이 규칙과 다름")
+        self.drive.tick()
+        self.assertEqual(self.drive.last_result["ignored"], 1)
+        self.assertTrue((self.ans_dir() / "날씨정리.md").is_file())
+
+    def test_empty_answer_waits_for_the_next_check(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        self.drop("%s-1.answer.md" % room["id"], "")
+        self.drive.tick()
+        self.assertEqual(self.drive.last_result["answers"], 0)
+        self.assertTrue((self.ans_dir() / ("%s-1.answer.md" % room["id"])).is_file())
+        (self.ans_dir() / ("%s-1.answer.md" % room["id"])).write_text("이제 다 씀", encoding="utf-8")
+        self.drive.tick()
+        self.assertEqual(self.drive.last_result["answers"], 1)
+
+    def test_jin_via_header_survives_the_trip(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        self.drop("%s-1.answer.md" % room["id"], "<!-- jin-via: api -->\n본문")
+        self.drive.tick()
+        self.store.ingest()
+        self.assertEqual(self.store.detail(room["id"])["outputs"][-1]["via"], "api")
+
+    def test_two_answers_with_the_same_time_do_not_overwrite(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        self.drop("%s-1.answer.md" % room["id"], "첫 답")
+        self.drive.tick()
+        self.store.ingest()
+        self.store.revise(room["id"], "고쳐 주세요")          # 같은 단계를 다시 기다립니다
+        self.drive.tick()
+        self.drop("%s-1.answer.md" % room["id"], "고친 답")
+        self.drive.tick()
+        kept = list(self.done_dir().glob("*.answer.md"))
+        self.assertEqual(len(kept), 2, "같은 이름의 옛 답을 덮어썼습니다: %s" % [p.name for p in kept])
+
+
+class FailureTest(DriveBase):
+    def test_folder_gone_keeps_the_server_alive(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        shutil.rmtree(self.folder, ignore_errors=True)
+        wait = self.drive.tick()                     # 예외 없이 돌아와야 합니다
+        self.assertEqual(wait, 30.0)
+        self.assertTrue(self.drive.last_result["error"])
+        events = self.drive.take_events()
+        self.assertTrue(any(e["ok"] is False for e in events), events)
+        self.assertIs(self.drive.status()["ready"], False)
+
+    def test_write_failure_is_reported_not_raised(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        src = self.store.inbox / ("%s-1.request.md" % room["id"])
+        src.write_text(src.read_text(encoding="utf-8") + "\n덧붙임\n", encoding="utf-8")
+        with patch.object(rooms_drive.os, "replace", side_effect=OSError(28, "no space")):
+            self.drive.tick()
+        self.assertIn("쓰지 못했습니다", self.drive.last_result["error"])
+        self.assertTrue(any(e["ok"] is False for e in self.drive.take_events()))
+
+    def test_run_forever_stops_on_signal(self):
+        import threading
+        stop = threading.Event()
+        stop.set()
+        rooms_drive.run_forever(self.drive, stop, log=lambda m: None, info=lambda a, b, c: None)
+        self.assertEqual(self.drive.last_result["copied"], 0)
+
+
+
+class ApiTest(unittest.TestCase):
+    """서버를 실제로 띄워 /api/pickle-drive · /api/health 모양을 봅니다 (worker 없이)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix="jin-drive-api-")
+        base = Path(cls._tmp.name) / "repo"
+        base.mkdir()
+        cls.base = test_api.make_copy(base)
+        cls.srv = test_api.ServerProcess(cls.base, worker=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+        cls._tmp.cleanup()
+
+    def setUp(self):
+        self.folder = Path(self._tmp.name) / "drive"
+        self.folder.mkdir(exist_ok=True)
+        status, doc = self.post({"enabled": False})
+        self.assertEqual(status, 200, doc)
+        status, doc = self.post({"folder": rooms_drive.DEFAULT_FOLDER, "pollSec": 30})
+        self.assertEqual(status, 200, doc)          # 검사마다 기본값(꺼짐 · G:\… · 30초)에서 시작합니다
+
+    def post(self, body):
+        return self.srv.json("/api/pickle-drive", method="POST", body=body)
+
+    def test_status_starts_off_with_the_default_folder(self):
+        status, doc = self.srv.json("/api/pickle-drive")
+        self.assertEqual(status, 200)
+        self.assertIs(doc["ok"], True)
+        self.assertIs(doc["status"]["enabled"], False)
+        self.assertEqual(doc["status"]["folder"], "G:\\내 드라이브\\Jin_피클")
+        self.assertEqual(doc["status"]["agent"], "pickle1")
+
+    def test_health_carries_the_drive_status(self):
+        status, doc = self.srv.json("/api/health")
+        self.assertEqual(status, 200)
+        self.assertIn("pickleDrive", doc)
+        self.assertEqual(doc["pickleDrive"]["folder"], "G:\\내 드라이브\\Jin_피클")
+
+    def test_missing_folder_is_refused_and_stays_off(self):
+        status, doc = self.post({"enabled": True, "folder": str(Path(self._tmp.name) / "없는폴더")})
+        self.assertEqual(status, 409)
+        self.assertEqual(doc["error"], "folder_missing")
+        self.assertIs(doc["status"]["enabled"], False)
+
+    def test_enable_with_a_real_folder_and_change_poll(self):
+        status, doc = self.post({"enabled": True, "folder": str(self.folder)})
+        self.assertEqual(status, 200, doc)
+        self.assertIs(doc["status"]["enabled"], True)
+        self.assertIs(doc["status"]["ready"], True)
+        self.assertTrue((self.folder / rooms_drive.REQUEST_DIR).is_dir())
+        status, doc = self.post({"pollSec": 45})
+        self.assertEqual(status, 200, doc)
+        self.assertEqual(doc["status"]["pollSec"], 45)
+        status, doc = self.post({"pollSec": 1})
+        self.assertEqual(status, 400)
+        self.assertEqual(doc["error"], "bad_poll")
+        status, doc = self.post({"enabled": False})
+        self.assertIs(doc["status"]["enabled"], False)
+
+    def test_settings_file_is_not_served_as_a_static_file(self):
+        self.post({"enabled": True, "folder": str(self.folder)})
+        status, raw = self.srv.get("/data/pickle-drive.json")
+        self.assertIn(status, (403, 404))
+        self.assertNotIn("Jin_피클", raw.decode("utf-8", "replace"))
+
+
+def js_function(name):
+    """app.js 에서 맨 바깥 들여쓰기(2칸)의 함수 하나를 통째로 꺼냅니다."""
+    m = re.search(r"\n  (function %s\(.*?\n  \})\r?\n" % re.escape(name), APP, re.S)
+    if not m:
+        raise AssertionError("app.js 에 함수가 없습니다: %s" % name)
+    return m.group(1)
+
+
+@unittest.skipUnless(NODE, "node 가 없어 화면 함수를 실행하지 않습니다")
+class CardTest(unittest.TestCase):
+    """설정 화면 카드 — 상태에 맞는 HTML 이 나오는지 (브라우저 없이 node 로 함수만)."""
+
+    def render(self, st):
+        lines = [
+            "var BK = { state: 'server', driveBusy: false, health: { pickleDrive: %s } };"
+            % json.dumps(st, ensure_ascii=False),
+            "function viewOnly() { return false; }",
+            "function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;')"
+            ".replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;'); }",
+            "function icon() { return ''; }",
+            js_function("driveState"),
+            js_function("driveStatusText"),
+            js_function("pickleDriveCard"),
+            "process.stdout.write(JSON.stringify({ html: pickleDriveCard(),"
+            " text: driveStatusText(BK.health.pickleDrive), none: driveStatusText(null) }));",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.js"
+            path.write_text("\n".join(lines), encoding="utf-8")
+            done = subprocess.run([NODE, str(path)], capture_output=True, timeout=60)
+        if done.returncode != 0:
+            raise AssertionError(done.stderr.decode("utf-8", "replace"))
+        return json.loads(done.stdout.decode("utf-8"))
+
+    def test_off_card_shows_folder_and_warning(self):
+        out = self.render({"enabled": False, "ready": False, "folder": "G:\\내 드라이브\\Jin_피클",
+                           "folderError": "드라이브 폴더를 찾지 못했습니다", "pollSec": 30})
+        self.assertIn('id="pickle-drive-card"', out["html"])
+        self.assertIn('aria-checked="false"', out["html"])
+        self.assertIn('value="G:\\내 드라이브\\Jin_피클"', out["html"])
+        self.assertIn("pv-warn", out["html"])
+        self.assertIn("찾지 못했습니다", out["html"])
+        self.assertEqual(out["text"], "꺼짐")
+
+    def test_on_card_shows_poll_and_no_warning(self):
+        out = self.render({"enabled": True, "ready": True, "folder": "/tmp/drive", "folderError": "",
+                           "pollSec": 30, "lastAt": "2026-12-17T13:05:00+09:00",
+                           "lastOkAt": "2026-12-17T13:05:00+09:00",
+                           "last": {"at": "2026-12-17T13:05:00+09:00", "copied": 2, "answers": 1}})
+        self.assertIn('aria-checked="true"', out["html"])
+        self.assertNotIn("pv-warn", out["html"])
+        self.assertIn("30초마다 확인", out["text"])
+        self.assertIn("폴더 확인됨", out["text"])
+        self.assertIn("13:05", out["text"])
+        self.assertIn("요청 2건 보냄", out["html"])
+
+    def test_on_card_with_error_shows_the_error(self):
+        out = self.render({"enabled": True, "ready": True, "folder": "/tmp/drive",
+                           "lastError": "드라이브 폴더를 쓰지 못했습니다 (no space)", "pollSec": 60})
+        self.assertIn("pv-warn", out["html"])
+        self.assertIn("no space", out["html"])
+        self.assertIn("1분", out["html"])            # 확인 주기 선택지
+
+    def test_status_text_without_server_data(self):
+        out = self.render({"enabled": True, "ready": True, "folder": "/tmp/drive", "pollSec": 30})
+        self.assertEqual(out["none"], "상태를 읽지 못했어요")
+
+
+
+class NamingTest(unittest.TestCase):
+    def test_answer_name_rule_matches_the_inbox_rule(self):
+        for name in ("r1-1.answer.md", "r12-3.answer.md", "abc123-9.answer.md"):
+            with self.subTest(name=name):
+                self.assertTrue(rooms_drive.ANSWER_NAME_RE.match(name))
+                self.assertTrue(rooms.ANSWER_RE.match(name))
+        for name in ("r1-1.answer.txt", "R1-1.answer.md", "r1-0.answer.md", "r1-11.answer.md",
+                     "r1-1.request.md", "1-1.answer.md"):
+            with self.subTest(name=name):
+                self.assertFalse(rooms_drive.ANSWER_NAME_RE.match(name))
+                self.assertFalse(rooms.ANSWER_RE.match(name))
+
+    def test_only_pickle1_is_connected(self):
+        self.assertEqual(rooms_drive.AGENT, "pickle1")
+
+
+if __name__ == "__main__":
+    unittest.main()
