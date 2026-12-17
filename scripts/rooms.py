@@ -19,9 +19,17 @@
 import json
 import os
 import re
+import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+if str(Path(__file__).resolve().parent) not in sys.path:      # 같은 폴더 모듈(kakaobot_notify) — 서버 말고 불러도 되게
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import kakaobot_notify                                    # 카톡봇 요청 폴더에 피클1 답 알림 한 장
+except Exception:  # noqa: BLE001 — 알림 모듈이 없어도 작업방은 그대로 돕니다
+    kakaobot_notify = None
 
 KST = timezone(timedelta(hours=9))
 
@@ -74,6 +82,9 @@ PRIORITIES = ("low", "normal", "high", "urgent")
 COLUMNS = ("todo", "doing", "review", "done")
 STEP_LABEL = {"todo": "대기", "waiting": "응답 대기", "review": "승인 대기", "done": "완료"}
 ROOM_LABEL = {"running": "진행 중", "paused": "일시 정지", "stopped": "중단", "done": "완료"}
+# 카톡봇 '피클 <할 일>' 이 만든 작업방 — origin 이 이 글자일 때만 피클1 답을 카톡으로 알립니다.
+KAKAO_ORIGIN = getattr(kakaobot_notify, "ORIGIN", "카톡 나와의 채팅")
+PICKLE_AGENT = getattr(kakaobot_notify, "AGENT", "pickle1")
 VIA_LABEL = {"file": "파일", "mcp": "MCP", "manual": "화면 등록", "api": "API", "telegram": "텔레그램",
              "auto": "자동 실행"}
 
@@ -136,6 +147,7 @@ class RoomStore:
         self.file = self.data / "rooms.json"
         self.inbox = self.data / "rooms-inbox"
         self.lock = threading.RLock()
+        self.log_fn = None      # server.py 가 실행 로그(add_log)로 바꿔 줍니다 — 카톡 알림 실패 한 줄
 
     # ── 저장 ──
     def _load(self):
@@ -339,6 +351,8 @@ class RoomStore:
                 "autoRun": auto_run is True,
                 "steps": step_list, "messages": [], "outputs": [], "activity": [],
             }
+            if origin:
+                room["origin"] = origin        # 어디서 만들었나(화면·텔레그램·카톡 나와의 채팅) — 카톡 알림이 이 값을 봅니다
             if pc_only is True:
                 room["pcOnly"] = True
             self._message(room, "관리자", step_list[0]["agent"], room["request"], "request")
@@ -379,9 +393,40 @@ class RoomStore:
         with self.lock:
             doc = self._load()
             room = self._room(doc, room_id)
-            self._accept(room, text, step_no, via)
+            accepted = self._accept(room, text, step_no, via)
             self._save(doc)
-            return self.room_view(room)
+            view = self.room_view(room)
+        self._kakao_notify(room, accepted)     # 카톡에서 만든 방 + 피클1 답일 때만(한 번)
+        return view
+
+    # ── 카톡 알림 — '카톡 나와의 채팅' 에서 만든 작업방의 피클1 답 ──
+    def _kakao_notify(self, room, accepted):
+        """카톡 나와의 채팅에서 만든 작업방에 피클1 답이 등록되면 카톡봇 요청 폴더(data/requests)에 notify 한 장을 씁니다.
+
+        한 답에 한 번만 — 보낸 기록(data/rooms-kakao-notify.json)을 남겨 Jin 을 다시 켜도 또 보내지 않습니다.
+        화면 · 텔레그램 · 휴대폰 공기계에서 만든 방(origin 이 다름)은 알리지 않습니다.
+        카톡봇 폴더가 없거나 못 쓰면 로그 한 줄만 남기고 넘어갑니다(작업방 흐름은 그대로)."""
+        if not accepted or not isinstance(room, dict):
+            return None
+        if room.get("origin") != KAKAO_ORIGIN or accepted.get("agent") != PICKLE_AGENT:
+            return None
+        if kakaobot_notify is None:
+            self._log("카톡 알림 모듈을 불러오지 못했어요 (%s)" % room.get("id", ""))
+            return None
+        try:
+            return kakaobot_notify.send(self.data, room, accepted, log=self._log)
+        except Exception as e:  # noqa: BLE001 — 알림 때문에 답 등록이 멈추지 않게
+            self._log("카톡 알림을 처리하지 못했어요 (%s: %s)" % (room.get("id", ""), e))
+            return None
+
+    def _log(self, message):
+        """Jin 실행 로그 한 줄 — server.py 가 add_log 로 바꿔 줍니다(없으면 조용히)."""
+        fn = self.log_fn
+        if callable(fn):
+            try:
+                fn(message)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _accept(self, room, text, step_no, via):
         if room.get("status") not in ("running", "paused"):
@@ -405,6 +450,7 @@ class RoomStore:
             self._complete_step(room, step, "자동 진행")
         else:
             step["status"] = "review"
+        return {"agent": agent, "step": step["no"], "stepName": step["name"], "text": text, "via": via}
 
     def approve(self, room_id):
         with self.lock:
@@ -542,9 +588,10 @@ class RoomStore:
                     step["no"], step["name"]))
                 self._save(doc)
                 return "held"
-            self._accept(room, text, None, "auto")
+            accepted = self._accept(room, text, None, "auto")
             self._save(doc)
-            return "accepted"
+        self._kakao_notify(room, accepted)
+        return "accepted"
 
     def auto_fail(self, room_id, step_no, rev, reason):
         """CLI 를 못 불렀거나 답이 없을 때 — 단계는 답을 기다리는 채로 두고 이유만 남깁니다(스스로 다시 하지 않음)."""
@@ -626,6 +673,7 @@ class RoomStore:
         if not names:
             return 0
         taken = 0
+        accepted = []
         with self.lock:
             doc = self._load()
             changed = False
@@ -656,11 +704,15 @@ class RoomStore:
                 if not text:
                     continue                    # 아직 쓰는 중일 수 있습니다 — 다음 확인 때 다시
                 self._move_aside(path, "_받음")
-                self._accept(room, text, None, via)
+                got = self._accept(room, text, None, via)
+                if got:
+                    accepted.append((room, got))
                 taken += 1
                 changed = True
             if changed:
                 self._save(doc)
+        for room, got in accepted:
+            self._kakao_notify(room, got)
         return taken
 
     # ── 칸반 ──
@@ -760,6 +812,7 @@ class RoomStore:
     def room_view(self, room, full=True):
         st = self.current(room)
         view = {k: room.get(k) for k in ("id", "title", "status", "approval", "delivery", "createdAt", "doneAt", "cardId")}
+        view["origin"] = room.get("origin") or ""
         view["statusLabel"] = self._room_label(room)
         view["autoRun"] = room.get("autoRun") is True
         view["pcOnly"] = room.get("pcOnly") is True
