@@ -38,3 +38,7 @@ data/droidpod-inbox.json
 data/.droidpod*.tmp
 # 작업방 자동 실행이 CLI 를 부르는 빈 작업 폴더
 data/rooms-work/
+# 자동 감시(멈춘 작업방 · 연결 오류) — 설정 · 마지막 점검 기록, 카톡으로 넣은 알림 기록
+data/watchdog.json
+data/watchdog-state.json
+data/rooms-kakao-notify.json

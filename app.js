@@ -1539,6 +1539,148 @@
     bkDrivePost({ folder: value }, '드라이브 폴더를 저장했어요');
   }
 
+  /* 멈춘 작업방 · 연결 오류 자동 감시 (scripts/watchdog.py) */
+  function watchdogState() { return (BK.health && BK.health.watchdog) || null; }
+
+  function watchdogStatusText(w) {
+    if (!w) return BK.state === 'server' ? '상태를 읽지 못했어요' : '서버를 켜면 쓸 수 있어요';
+    if (w.enabled !== true) return '꺼짐';
+    var bits = [w.summary || '이상 없음'];
+    var at = String(w.lastTickAt || '').slice(11, 16);
+    if (at) bits.push('마지막 점검 ' + at);
+    return bits.join(' · ');
+  }
+
+  function watchdogCard() {
+    if (viewOnly()) return '';
+    var w = watchdogState() || {};
+    var on = w.enabled === true;
+    var busy = BK.watchdogBusy === true;
+    var off = BK.state !== 'server' || busy;
+    var stale = Number(w.staleMin) || 30;
+    var cool = Number(w.cooldownMin) || 60;
+    var staleTimes = [[15, '15분'], [30, '30분'], [60, '1시간'], [120, '2시간'], [360, '6시간']];
+    var coolTimes = [[30, '30분'], [60, '1시간'], [180, '3시간'], [360, '6시간'], [720, '12시간']];
+    if (!staleTimes.some(function (p) { return p[0] === stale; })) staleTimes.push([stale, stale + '분']);
+    if (!coolTimes.some(function (p) { return p[0] === cool; })) coolTimes.push([cool, cool + '분']);
+    var opts = function (list, now) {
+      return list.map(function (p) {
+        return '<option value="' + p[0] + '"' + (now === p[0] ? ' selected' : '') + '>' + p[1] + '</option>';
+      }).join('');
+    };
+    var issues = Array.isArray(w.issues) ? w.issues : [];
+    var list = issues.map(function (i) {
+      var meta = i.kind === 'room' ? (i.step ? i.step + '단계' + (i.stepName ? ' ' + i.stepName : '') : '작업방') : '연결';
+      return '<li class="wd-item" data-kind="' + esc(i.kind || '') + '">' +
+        '<span class="wd-what"><b>' + esc(i.label || '') + '</b><em>' + esc(meta) + '</em></span>' +
+        '<span class="wd-why">' + esc(i.detail || '') + '</span></li>';
+    }).join('');
+    var body = '';
+    if (BK.state !== 'server') {
+      body = '<p class="order-hint">server.py 를 켜면 자동 감시가 60초마다 돌아갑니다.</p>';
+    } else {
+      body = '<p class="order-hint">마지막 점검 <b>' + esc(String(w.lastTickAt || '').slice(11, 16) || '—') + '</b>' +
+        (w.lastOkAt ? ' · 마지막으로 깨끗했던 때 ' + esc(String(w.lastOkAt).slice(11, 16)) : '') + '</p>' +
+        (list ? '<ul class="wd-list">' + list + '</ul>'
+              : '<p class="wd-clear">' + icon('check') + '<span>' +
+                (on ? '지금은 멈춘 작업방도, 연결 오류도 없습니다' : '감시가 꺼져 있어 찾지 않습니다') + '</span></p>') +
+        '<div class="rule-row"><span class="set-body"><strong>멈춤으로 볼 기준</strong>' +
+          '<small>이만큼 움직임이 없으면 알립니다 (답 · 승인을 기다리는 방만)</small></span>' +
+          '<select class="sb-select" data-act="watchdog-stale" aria-label="멈춤 기준 시간"' +
+            (off || !on ? ' disabled' : '') + '>' + opts(staleTimes, stale) + '</select></div>' +
+        '<div class="rule-row"><span class="set-body"><strong>같은 문제 다시 알리기</strong>' +
+          '<small>문제가 그대로면 이 간격으로 한 번씩만 알립니다</small></span>' +
+          '<select class="sb-select" data-act="watchdog-cooldown" aria-label="쿨다운"' +
+            (off || !on ? ' disabled' : '') + '>' + opts(coolTimes, cool) + '</select></div>' +
+        '<div class="rule-row"><span class="set-body"><strong>카톡봇이 꺼져 있어도 알림</strong>' +
+          '<small>기본은 꺼짐 — PC 를 끄면 카톡봇도 함께 꺼지는 것이 정상이라 오탐을 줄입니다</small></span>' +
+          '<button class="switch" role="switch" aria-label="카톡봇이 꺼져 있어도 알림" aria-checked="' +
+            (w.watchKakaobotOff === true) + '"' + (off || !on ? ' disabled' : '') + ' data-act="watchdog-kakao-off"></button></div>' +
+        '<button class="btn btn-sm btn-ghost" data-act="watchdog-tick"' + (off ? ' disabled' : '') + '>' +
+          icon('refresh') + '지금 한 번 점검</button>';
+    }
+    return '<section class="card" id="watchdog-card">' +
+      '<div class="card-head"><h2>' + icon('shield') + '자동 감시</h2><span class="sub">' +
+        esc(watchdogStatusText(watchdogState())) + '</span></div>' +
+      '<div class="rule-row"><span class="rule-ico">' + icon('alert') + '</span>' +
+        '<span class="set-body"><strong>멈춘 작업방 · 연결 오류 감시</strong>' +
+          '<small>일시 정지가 아닌 작업방이 기준 시간 넘게 그대로이거나, 켜 둔 연결(피클 드라이브 · 휴대폰 공기계 · 텔레그램 · 카톡봇)에 오류가 나면 카톡 나와의 채팅으로 한 번 알립니다. 방 제목 · 동·호수 · 전화번호는 알림에 싣지 않습니다.</small></span>' +
+        '<button class="switch" role="switch" aria-label="멈춘 작업방 · 연결 오류 감시" aria-checked="' + on + '"' +
+          (off ? ' disabled' : '') + ' data-act="watchdog-toggle"></button></div>' +
+      body +
+      '</section>';
+  }
+
+  function bkWatchdogBadge() {
+    var badge = el('watchdog-badge');
+    if (!badge) return;
+    var w = watchdogState();
+    if (BK.state !== 'server' || !w || w.enabled !== true) { badge.hidden = true; return; }
+    badge.hidden = false;
+    var n = Number(w.count) || 0;
+    badge.setAttribute('data-state', n ? 'warn' : 'ok');
+    var txt = el('watchdog-text');
+    if (txt) txt.textContent = n ? '감시 ' + n + '건' : '감시 정상';
+    var at = String(w.lastTickAt || '').slice(11, 16);
+    badge.title = (n ? (w.summary || '') : '멈춘 작업방 · 연결 오류 없음') + (at ? ' · 마지막 점검 ' + at : '');
+    badge.setAttribute('aria-label', '자동 감시: ' + (n ? n + '건 — ' + (w.summary || '') : '이상 없음'));
+  }
+
+  function bkLoadWatchdog() {
+    if (BK.state !== 'server') return Promise.resolve();
+    BK.watchdogAt = Date.now();
+    return bkJson('/api/watchdog').then(function (doc) {
+      if (doc && doc.ok && doc.watchdog) {
+        BK.health = BK.health || {};
+        BK.health.watchdog = doc.watchdog;
+        bkWatchdogBadge();
+      }
+    }).catch(function () {});
+  }
+
+  function bkWatchdogPost(body, okText) {
+    if (BK.state !== 'server' || viewOnly()) return;
+    BK.watchdogBusy = true;
+    render();
+    bkJson('/api/watchdog', { method: 'POST', body: JSON.stringify(body), timeout: 15000 }).then(function (doc) {
+      if (doc && doc.watchdog) {
+        BK.health = BK.health || {};
+        BK.health.watchdog = doc.watchdog;
+      }
+      if (!doc || !doc.ok) { toast((doc && doc.message) || '자동 감시 설정을 바꾸지 못했어요', 'alert'); return; }
+      if (doc.tick) {
+        var n = Number(doc.tick.notified) || 0;
+        toast(n ? '점검했어요 — 카톡 알림 ' + n + '건' : '점검했어요 — ' + (doc.watchdog ? doc.watchdog.summary : '이상 없음'));
+      } else {
+        toast(okText);
+      }
+    }).catch(function () {
+      toast('자동 감시 설정을 바꾸지 못했어요 — 서버 연결을 확인해 주세요', 'alert');
+    }).then(function () {
+      BK.watchdogBusy = false;
+      bkWatchdogBadge();
+      render();
+    });
+  }
+
+  function bkWatchdogToggle() {
+    if (BK.state !== 'server' || viewOnly() || BK.watchdogBusy) return;
+    var w = watchdogState() || {};
+    bkWatchdogPost({ enabled: w.enabled !== true }, w.enabled !== true ? '자동 감시를 켰어요' : '자동 감시를 껐어요');
+  }
+
+  function bkWatchdogKakaoOff() {
+    if (BK.state !== 'server' || viewOnly() || BK.watchdogBusy) return;
+    var w = watchdogState() || {};
+    bkWatchdogPost({ watchKakaobotOff: w.watchKakaobotOff !== true },
+      w.watchKakaobotOff === true ? '카톡봇 꺼짐 알림을 껐어요' : '카톡봇이 꺼져 있으면 알리도록 했어요');
+  }
+
+  function bkWatchdogTick() {
+    if (BK.state !== 'server' || viewOnly() || BK.watchdogBusy) return;
+    bkWatchdogPost({ tick: true }, '점검했어요');
+  }
+
   function agentSettingsRows() {
     var ai = (BK.health && BK.health.ai) || {};
     var assignments = ai.agentAccounts;
@@ -1752,6 +1894,7 @@
           '</section>' +
           phoneViewCard() +
           pickleDriveCard() +
+          watchdogCard() +
           '<section class="card auto-card">' +
             '<div class="card-head"><h2>' + icon('bolt') + '자율 권한 매트릭스</h2><span class="sub">자동 <b>' + autoN + '</b> · 승인 <b>' + (autonomy.length - autoN) + '</b></span></div>' +
             '<p class="auto-lead">AI 팀이 어디까지 스스로 하고, 어디서 대표님을 부를지 정합니다. <b>되돌리기 힘든 일</b>은 승인을 권장합니다.</p>' +
@@ -2876,6 +3019,9 @@
       case 'phone-view-toggle': bkPhoneViewToggle(); break;
       case 'drive-toggle': bkDriveToggle(); break;
       case 'drive-folder-save': bkDriveSaveFolder(); break;
+      case 'watchdog-toggle': bkWatchdogToggle(); break;
+      case 'watchdog-kakao-off': bkWatchdogKakaoOff(); break;
+      case 'watchdog-tick': bkWatchdogTick(); break;
       case 'phone-view-copy': {
         var pvUrl = t.getAttribute('data-url') || '';
         copyText(pvUrl).then(function (ok) {
@@ -3168,6 +3314,15 @@
       return;
     }
 
+    if (act === 'watchdog-stale' || act === 'watchdog-cooldown') {
+      var wdN = Number(t.value);
+      if (!wdN) return;
+      var wdBody = {};
+      wdBody[act === 'watchdog-stale' ? 'staleMin' : 'cooldownMin'] = wdN;
+      bkWatchdogPost(wdBody, '자동 감시 설정을 바꿨어요');
+      return;
+    }
+
     if (act === 'sched-interval') {
       var iv = Number(t.value);
       if (!iv) return;
@@ -3288,6 +3443,8 @@
     agentSettingsBusy: false,
     viewOnly: false,        /* 휴대폰 보기(보기 전용) — /api/health 의 viewOnly */
     phoneBusy: false,
+    watchdogBusy: false,
+    watchdogAt: 0,
     liveAt: '',             /* /api/queue 가 알려 준 LIVE 파일 도장 — 바뀌면 화면이 새 데이터를 다시 읽습니다 */
     livePending: false,
     liveBusy: false,
@@ -3368,6 +3525,7 @@
       badge.setAttribute('aria-label', '백엔드 상태: ' + label);
       badge.setAttribute('data-view', view ? '1' : '0');
     }
+    bkWatchdogBadge();
     document.body.setAttribute('data-backend', state);
     document.body.setAttribute('data-view', state === 'server' && BK.viewOnly ? '1' : '0');
     bkUpdateBadges();
@@ -3758,6 +3916,7 @@
       if (BK.state !== 'server' || document.hidden) return;
       bkLoadQueue();
       if (Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
+      if (Date.now() - BK.watchdogAt >= 30000) bkLoadWatchdog();
     }, 2500);
   }
 

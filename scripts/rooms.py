@@ -962,6 +962,56 @@ class RoomStore:
                         "requestFile": "data/rooms-inbox/%s.request.md" % self._base(room, st)})
         return out
 
+    # ── 감시(scripts/watchdog.py) — 멈춘 작업방 찾기 ──
+    @staticmethod
+    def last_active_at(room):
+        """작업방이 마지막으로 움직인 때(ISO) — 활동 · 메시지 · 답 · 단계 시작/완료 · 만든 때 중 가장 늦은 것.
+
+        감시는 이 때로 '몇 분째 그대로인지' 를 셉니다. 방 안의 글(제목 · 요청 · 답)은 보지 않고
+        때만 보므로, 알림 · 상태에 개인정보가 실릴 일이 없습니다."""
+        stamps = []
+
+        def put(value):
+            if isinstance(value, str) and value:
+                stamps.append(value)
+
+        put(room.get("createdAt"))
+        put(room.get("doneAt"))
+        for key in ("activity", "messages"):
+            items = room.get(key) or []
+            if items and isinstance(items[-1], dict):
+                put(items[-1].get("at"))
+        outs = room.get("outputs") or []
+        if outs and isinstance(outs[-1], dict):
+            put(outs[-1].get("at"))
+        for step in room.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            put(step.get("startedAt"))
+            put(step.get("doneAt"))
+            if isinstance(step.get("auto"), dict):
+                put(step["auto"].get("at"))       # 자동 실행이 막 집었을 때
+            feedback = step.get("feedback") or []
+            if feedback and isinstance(feedback[-1], dict):
+                put(feedback[-1].get("at"))
+        # 모두 한국 시간(+09:00)으로 적히므로 글자끼리 견줘도 순서가 맞습니다.
+        return max(stamps) if stamps else ""
+
+    def watch_rooms(self):
+        """감시 몫 요약 — 방마다 지금 상태 · 단계 · 마지막으로 움직인 때만 (제목 · 글은 넣지 않습니다)."""
+        with self.lock:
+            doc = self._load()
+        out = []
+        for room in doc["rooms"]:
+            step = self.current(room)
+            out.append({"id": room.get("id"), "status": room.get("status"),
+                        "step": step["no"] if step else None,
+                        "stepName": step["name"] if step else "",
+                        "stepStatus": step.get("status") if step else "",
+                        "lastAt": self.last_active_at(room),
+                        "pcOnly": room.get("pcOnly") is True})
+        return out
+
     def request_text(self, room_id, step_no):
         """답을 기다리는 단계의 요청 글 (텔레그램 · MCP 로 보낼 때)."""
         with self.lock:
