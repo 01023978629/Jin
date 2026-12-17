@@ -165,6 +165,7 @@ except Exception as _ai_err:                                # noqa: BLE001
 try:
     import rooms                                            # noqa: E402 — 작업방(Agents Room) · 칸반
     ROOMS = rooms.RoomStore(DATA)
+    ROOMS.log_fn = lambda message: add_log("rooms", message, ok=False)   # 카톡 알림 실패도 실행 로그 한 줄
     import rooms_telegram                                   # noqa: E402 — 작업방 ↔ 텔레그램(여러 휴대폰)
     TELEGRAM = rooms_telegram.TelegramRelay(ROOMS, DATA)
 except Exception as _rooms_err:                             # noqa: BLE001
@@ -2200,9 +2201,11 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._err(400, "bad_body", "JSON 객체로 보내 주세요")
             if parts == ["rooms"]:
+                # mode(카톡봇 · 다른 도구가 보내는 승인 방식) — approval 이 없으면 mode 로 읽습니다.
+                # origin 은 만든 곳(예: 카톡 나와의 채팅 · 텔레그램 휴대폰) — 방에 남겨 카톡 알림이 봅니다.
                 room = ROOMS.create_room(body.get("title"), body.get("request"), body.get("steps"),
-                                         body.get("approval") or "each", new_card=bool(body.get("newCard")),
-                                         auto_run=body.get("autoRun") is True)
+                                         body.get("approval") or body.get("mode") or "each", new_card=bool(body.get("newCard")),
+                                         auto_run=body.get("autoRun") is True, origin=body.get("origin") or "")
                 add_log("rooms", "작업방 만들기 · " + room["title"])
                 rooms_wake()
                 return self._json({"ok": True, "room": room})

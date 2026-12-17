@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Jin — 카톡봇에 알림 한 장 맡기기(카톡 '나와의 채팅' → 피클1 작업방).
+
+카톡 나와의 채팅에서 만든 작업방(`origin` = '카톡 나와의 채팅')에 **피클1 의 답이 등록되면**,
+카톡봇의 요청 폴더(`문서\\mm-kakaobot\\data\\requests`)에 notify 요청 파일을 하나 씁니다.
+켜져 있는 카톡봇이 몇 초 안에 읽어 나와의 채팅에 한 줄로 남깁니다(요청 꼴은 카톡봇 README '요청 파일' 절).
+
+- 한 답에 한 번만 알립니다 — 보낸 기록을 `data/rooms-kakao-notify.json` 에 남겨 Jin 을 다시 켜도 또 보내지 않습니다.
+- 카톡봇 폴더가 없거나 쓰지 못하면 로그 한 줄만 남기고 넘어갑니다(작업방 흐름은 그대로).
+- 표준 라이브러리만 씁니다. 밖으로 나가는 통신은 없습니다(같은 PC 의 폴더에 파일만 씁니다).
+
+폴더 찾는 순서는 `scripts/kakaobot_status.py` 와 같습니다.
+  1. 환경변수 JIN_KAKAOBOT_DIR
+  2. <홈>/Documents/mm-kakaobot
+  3. <홈>/OneDrive/Documents/mm-kakaobot · <홈>/OneDrive/문서/mm-kakaobot
+"""
+
+import hashlib
+import json
+import os
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+KST = timezone(timedelta(hours=9))
+ORIGIN = "카톡 나와의 채팅"      # 카톡봇 '피클 <할 일>' 이 만든 작업방 표시
+AGENT = "pickle1"
+PREVIEW = 300                    # 알림에 싣는 답 앞부분(자)
+NAME_HEAD = "pickle1"            # 요청 파일 이름 머리 — 카톡봇이 읽는 *.json
+KEEP_KEYS = 500                  # 보낸 기록은 이만큼만 남깁니다
+LOCK_STALE = 60                  # 이만큼 지난 .tmp 는 앞선 쓰기가 죽은 것으로 보고 지웁니다(초)
+DIR_ENV = "JIN_KAKAOBOT_DIR"
+APP_DIR = "mm-kakaobot"
+BASE_NAME_RE = re.compile(r"[^0-9A-Za-z_-]")
+
+
+def candidate_dirs():
+    """카톡봇 폴더 후보(앞의 것부터)."""
+    env = os.environ.get(DIR_ENV, "").strip()
+    out = []
+    if env:
+        out.append(Path(env))
+    home = Path.home()
+    out += [home / "Documents" / APP_DIR,
+            home / "OneDrive" / "Documents" / APP_DIR,
+            home / "OneDrive" / "문서" / APP_DIR]
+    return out
+
+
+def requests_dir(dirs=None):
+    """카톡봇 요청 폴더(data/requests) — 없으면 None."""
+    seen = set()
+    for base in dirs if dirs is not None else candidate_dirs():
+        p = Path(base) / "data" / "requests"
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if p.is_dir():
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def preview_of(text):
+    """답 앞 300자(줄바꿈은 빈칸으로) — (앞부분, 잘렸는가)."""
+    flat = " ".join(str(text or "").split())
+    return flat[:PREVIEW], len(flat) > PREVIEW
+
+
+def notify_text(room, answer):
+    """카톡에 남길 글 — '피클1 답 · rN <제목> / <답 앞 300자>… / 전체는 Jin 작업방에서'."""
+    head = "피클1 답 · %s %s" % (room.get("id", ""), str(room.get("title") or "").strip())
+    body, cut = preview_of(answer.get("text") if isinstance(answer, dict) else answer)
+    return "%s\n%s%s\n전체는 Jin 작업방에서" % (head.strip(), body, "…" if cut else "")
+
+
+def answer_key(room, answer):
+    """한 답을 알아보는 열쇠 — 방 · 단계 · 답 내용."""
+    text = str((answer or {}).get("text") or "")
+    step = (answer or {}).get("step")
+    raw = "%s-%s-%s" % (room.get("id", ""), step, text)
+    return "%s-%s-%s" % (room.get("id", ""), step, hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12])
+
+
+def _stamp():
+    return datetime.now(KST).strftime("%Y%m%d-%H%M%S")
+
+
+class Notifier:
+    """카톡봇 요청 폴더에 notify 한 장을 씁니다. 시험에서는 dirs · now 를 바꿔 씁니다."""
+
+    def __init__(self, data_dir, dirs=None, log=None, now=time.time):
+        self.data = Path(data_dir)
+        self.dirs = dirs                  # None 이면 candidate_dirs()
+        self.log_fn = log
+        self.now = now
+        self.sent_file = self.data / "rooms-kakao-notify.json"
+
+    # ── 보낸 기록 ──
+    def _sent(self):
+        try:
+            with open(self.sent_file, encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        return doc if isinstance(doc, dict) else {}
+
+    def _remember(self, key, path):
+        doc = self._sent()
+        doc[key] = {"at": datetime.now(KST).isoformat(timespec="seconds"), "file": Path(path).name}
+        if len(doc) > KEEP_KEYS:
+            for old in list(doc)[: len(doc) - KEEP_KEYS]:
+                doc.pop(old, None)
+        self.data.mkdir(parents=True, exist_ok=True)
+        tmp = self.sent_file.with_name(self.sent_file.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        os.replace(tmp, self.sent_file)
+
+    def _log(self, message):
+        fn = self.log_fn
+        if not callable(fn):
+            return
+        try:
+            fn(message)
+        except Exception:  # noqa: BLE001 — 로그를 못 써도 알림 시도는 계속
+            pass
+
+    # ── 보내기 ──
+    def send(self, room, answer):
+        """알림 한 장을 씁니다 — {'ok': True, 'file': …} · 건너뜀 {'ok': True, 'skipped': 'seen'} ·
+        못 보냄 {'ok': False, 'why': 'no_dir' | 'write'}. 오류를 밖으로 던지지 않습니다."""
+        if not isinstance(room, dict) or not isinstance(answer, dict):
+            return {"ok": False, "why": "bad"}
+        if room.get("origin") != ORIGIN or answer.get("agent") != AGENT:
+            return {"ok": False, "why": "not_kakao"}
+        key = answer_key(room, answer)
+        if key in self._sent():
+            return {"ok": True, "skipped": "seen"}
+        folder = requests_dir(self.dirs)
+        if folder is None:
+            self._log("카톡봇 요청 폴더를 찾지 못해 피클1 답 알림을 보내지 못했어요 (%s)" % room.get("id", ""))
+            return {"ok": False, "why": "no_dir"}
+        name = self._file_name(folder, room, answer)
+        path = folder / name
+        body = {"cmd": "notify", "args": {"text": notify_text(room, answer)}, "id": key}
+        try:
+            tmp = folder / (name + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(body, f, ensure_ascii=False)
+                f.write("\n")
+            os.replace(tmp, path)
+        except OSError as e:
+            self._log("카톡봇 요청 폴더에 쓰지 못해 피클1 답 알림을 보내지 못했어요 (%s: %s)" % (room.get("id", ""), e))
+            return {"ok": False, "why": "write"}
+        try:
+            self._remember(key, path)
+        except OSError as e:      # 파일은 썼는데 기록을 못 남김 — 다음에 또 쓸 수 있어 한 줄 남긴다
+            self._log("카톡 알림 보낸 기록을 남기지 못했어요 (%s)" % e)
+        return {"ok": True, "file": str(path)}
+
+    def _file_name(self, folder, room, answer):
+        """`pickle1-<방>-<단계>-<시각>.json` — 같은 초에 겹치면 뒤에 번호."""
+        room_id = BASE_NAME_RE.sub("", str(room.get("id") or "r"))[:16] or "r"
+        step = str(answer.get("step") or 1)
+        base = "%s-%s-%s-%s" % (NAME_HEAD, room_id, step, _stamp())
+        name = base + ".json"
+        n = 2
+        while (folder / name).exists():
+            name = "%s-%d.json" % (base, n)
+            n += 1
+        self._sweep(folder)
+        return name
+
+    @staticmethod
+    def _sweep(folder):
+        """앞선 쓰기가 죽어 남은 .tmp 만 치웁니다(카톡봇은 .tmp 를 읽지 않음)."""
+        cutoff = time.time() - LOCK_STALE
+        try:
+            for p in folder.glob(NAME_HEAD + "-*.json.tmp"):
+                try:
+                    if p.stat().st_mtime < cutoff:
+                        p.unlink()
+                except OSError:
+                    continue
+        except OSError:
+            pass
+
+
+def send(data_dir, room, answer, dirs=None, log=None):
+    """한 번 쓰기 — rooms.py 가 부르는 짧은 길."""
+    return Notifier(data_dir, dirs=dirs, log=log).send(room, answer)

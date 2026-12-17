@@ -87,6 +87,7 @@ start_jin.bat                      # 또는 scripts\register_task.ps1 로 로그
 PC 화면에서 그 휴대폰에 켜 둔 때만 되고, 미리보기의 [만들기] 를 눌러야 만들어집니다.
 작업방이 모든 단계를 마치면 휴대폰으로 **완료 알림**이 가고, `/결과 r1` 이나 [답 전체 받기] 로 **답 전체를 휴대폰에서 받습니다**
 (휴대폰마다 PC 화면에서 끌 수 있습니다).
+- 카톡 나와의 채팅 `피클 <할 일>` 로 만든 작업방(`origin`)에 **피클1 답**이 등록되면, 카톡봇 요청 폴더(`문서\mm-kakaobot\data\requests`)에 notify 한 장을 써서 나와의 채팅으로 알립니다 — 한 답에 한 번만(보낸 기록 `data/rooms-kakao-notify.json`), 화면 · 텔레그램에서 만든 방은 알리지 않습니다(`scripts/kakaobot_notify.py`).
 자세한 내용은 [docs/ROOMS.md](docs/ROOMS.md).
 
 ## 휴대폰에서 Jin 화면 보기 (2026-12-15)
