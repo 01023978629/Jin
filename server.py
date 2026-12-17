@@ -998,11 +998,38 @@ def claim_next():
         return head
 
 
+def app_agent_handoff(item, account):
+    """CLI 없이 앱에서 답을 받는 계정(다츠1~3 · 피클1~4)으로 가는 지시를 수신함 작업방으로 넘깁니다.
+
+    그 지시 글로 단계 하나짜리 작업방을 만들어 그 에이전트 수신함에 넣고,
+    (ok, mode, summary, detail) 를 돌려줍니다. CLI · 작업 사본 · T3 라운드 루프는 돌리지 않습니다.
+    """
+    label = ai_runner.AGENT_ACCOUNTS[account]["label"]
+    agent = ai_runner.app_agent_id(account)
+    text = (item.get("text") or "").strip()
+    if ROOMS is None:
+        return False, "error", "작업방 모듈을 불러오지 못해 %s에게 넘기지 못했습니다" % label, {}
+    first = (text.splitlines() or [""])[0].strip()
+    title = " ".join(first.split())[:60] or ("%s에게 넘긴 지시" % label)
+    request = text or title
+    try:
+        room = ROOMS.create_room(title, request, [{"name": "작업", "agent": agent}],
+                                 approval="each", origin="팀 지시")
+    except Exception as e:                                # noqa: BLE001
+        return False, "error", "작업방을 만들지 못했습니다: " + str(e)[:140], {}
+    rooms_wake()
+    summary = "작업방 %s · %s에게 넘김(앱에서 답 받기)" % (room["id"], label)
+    detail = {"roomId": room["id"], "account": account, "appAgent": agent,
+              "inbox": "%s-%d.request.md" % (room["id"], 1)}
+    return True, "app-inbox", summary, detail
+
+
 def run_command_action(item):
     """지시 하나를 실제로 처리합니다. (ok, mode, summary, detail) 를 돌려줍니다.
 
     v5.5 — 실행은 scripts/ai_runner.py 로 넘기고, 결과 상세는 data/ai-runs/{run_id}.json 에
     남깁니다. 여기서 돌려주는 detail 에는 runId 가 들어 있어 큐 화면이 상세를 열 수 있습니다.
+    앱에서 답을 받는 팀 계정이면 CLI 대신 그 지시 글로 수신함 작업방을 만들어 넘깁니다.
     """
     text = item.get("text") or ""
 
@@ -1011,6 +1038,9 @@ def run_command_action(item):
         settings = rt["settings"]
         executor = item.get("executor") or ""
         executor_who = item.get("executor_who") or ""
+        account = ai_runner.account_for(executor, executor_who, settings.get("agentAccounts"))
+        if ai_runner.is_app_account(account):
+            return app_agent_handoff(item, account)
         loop_cfg = dict(item.get("loop") or {})
         loop_cfg["rules"] = rt.get("loop_rules") or loop_rules_default()
         iid = item.get("id") or ""
@@ -1031,7 +1061,7 @@ def run_command_action(item):
                             executor_who=executor_who,
                             adapters={"sync": do_sync, "doctor": run_doctor},
                             allow_live=settings.get("allowLiveCli") is True,
-                            account=ai_runner.account_for(executor, executor_who, settings.get("agentAccounts")),
+                            account=account,
                             cli_timeout=ai_runner.normalize_cli_timeout(settings.get("cliTimeoutSec")),
                             loop=loop_cfg,
                             pause_check=(lambda where: pause_gate(iid, where)),

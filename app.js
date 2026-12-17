@@ -1461,6 +1461,9 @@
     var accounts = ai.accounts && ai.accounts.length ? ai.accounts : [
       { id: 'claude', label: '클로드' }, { id: 'codex', label: '코덱스1' },
       { id: 'codex2', label: '코덱스2' }, { id: 'codex3', label: '코덱스3' },
+      { id: 'dots1', label: '다츠1' }, { id: 'dots2', label: '다츠2' }, { id: 'dots3', label: '다츠3' },
+      { id: 'pickle1', label: '피클1' }, { id: 'pickle2', label: '피클2' },
+      { id: 'pickle3', label: '피클3' }, { id: 'pickle4', label: '피클4' },
       { id: 'none', label: '부르지 않음' }
     ];
     var teamIds = assignments ? Object.keys(assignments) : roster.map(function (t) { return t.id; });
@@ -1476,7 +1479,7 @@
       }).join('');
       return '<div class="rule-row"><span class="set-body"><strong>' + esc(name) +
         (team.who ? ' · ' + esc(team.who) : '') + '</strong>' +
-        (!selected.ready && selected.reason ? '<small>' + esc(selected.reason) + '</small>' : '') +
+        (selected.reason ? '<small>' + esc(selected.reason) + '</small>' : '') +
         '</span><select class="sb-select" data-act="agent-account" data-team="' + esc(id) +
         '" aria-label="' + esc(name) + ' AI 계정"' + disabled + '>' + options + '</select></div>';
     }).join('');
@@ -1654,7 +1657,7 @@
             '<div class="t3-foot"><span class="sc-hint">' + icon('shield') + '바꾸면 바로 <b>/api/runtime</b> 에 저장되고 실행부터 적용됩니다</span>' +
               '<button class="btn btn-sm btn-ghost" data-act="t3-open-order">' + icon('bolt') + 'T3 루프로 지시하기</button></div>' +
             '<div class="rule-row"><span class="rule-ico">' + icon('shield') + '</span>' +
-              '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 팀에 배정된 AI 계정(클로드 · 코덱스1·2·3)의 CLI 를 실제로 부릅니다. 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다. ' +
+              '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 팀에 배정된 AI 계정(클로드 · 코덱스1·2·3)의 CLI 를 실제로 부릅니다. 다츠1~3 · 피클1~4 는 CLI 없이 앱에서 답을 받아 옵니다(자동 실행 아님). 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다. ' +
                 'AI 는 돌고 있는 폴더가 아니라 따로 꺼낸 작업 폴더(jin-ai/… 브랜치)에서 고치고, 바뀐 게 있으면 그 폴더를 남겨 둡니다. ' +
                 '자동 실행을 켠 작업방의 클로드 · 코덱스 단계도 이 스위치가 켜져 있을 때만 실행합니다.</small></span>' +
               '<button class="switch" role="switch" aria-label="실제 AI 실행 허용" aria-checked="' + (!!(BK.health && BK.health.ai && BK.health.ai.allowLiveCli)) + '"' +
@@ -4965,13 +4968,13 @@
         : '<label class="rm-lab">제목<input id="rm-new-title" class="rm-in" maxlength="120" placeholder="예: 파트너 안내문 초안"></label>' +
           '<label class="rm-lab">요청 내용<textarea id="rm-new-req" class="rm-in" rows="4" placeholder="첫 담당자에게 보낼 요청을 적어요"></textarea></label>') +
       '<div class="rm-lab">단계와 담당 에이전트</div>' + rows +
-      '<p class="rm-help">피클은 한 앱에 피클 ID 하나만 로그인돼요. 피클2~4 는 휴대폰 등 다른 기기의 다른 ID 로 답을 받아 등록해요.</p>' +
+      '<p class="rm-help">피클은 한 앱에 피클 ID 하나만 로그인돼요. 피클2~4 는 휴대폰 등 다른 기기의 다른 ID 로 답을 받아 등록해요. 다츠1~3 은 코덱스1~3 앱의 ‘다츠’ 대화방이에요.</p>' +
       '<div class="rm-lab">승인 방식</div><label class="rm-radio"><input type="radio" name="rm-appr" value="each" checked> 단계마다 승인 (권장)</label>' +
       '<label class="rm-radio"><input type="radio" name="rm-appr" value="auto"> 자동 진행 — 답이 오면 바로 다음 단계</label>' +
       '<div class="rm-lab">자동 실행</div><label class="rm-radio"><input type="checkbox" id="rm-new-auto"' + (autoOk ? ' checked' : '') + '> ' +
       '클로드 · 코덱스 단계는 Jin 이 직접 실행 — 구독 사용량을 써요</label>' +
       '<p class="rm-help">' + (autoOk
-        ? '이 PC 에 로그인된 claude · codex 를 Jin 이 한 번에 하나씩 불러서 답을 받아 와요. 피클 단계는 지금처럼 답을 받아 등록해요.'
+        ? '이 PC 에 로그인된 claude · codex 를 Jin 이 한 번에 하나씩 불러서 답을 받아 와요. 피클 · 다츠 단계는 지금처럼 답을 받아 등록해요.'
         : '지금은 설정의 「실제 AI 실행 허용」 이 꺼져 있어요. 여기서 켜 두어도 그 스위치를 켜기 전에는 실행하지 않고 기다려요.') + '</p>' +
       (card ? '' : '<label class="rm-radio"><input type="checkbox" id="rm-new-card" checked> 칸반 카드도 만들기</label>'),
       '<button class="btn btn-ghost" data-ract="sheet-close">닫기</button>' +

@@ -59,8 +59,17 @@ AGENT_ACCOUNTS = {
     "codex":  {"label": "코덱스1", "cli": "codex", "home": ".codex"},
     "codex2": {"label": "코덱스2", "cli": "codex", "home": ".codex-2"},
     "codex3": {"label": "코덱스3", "cli": "codex", "home": ".codex-3"},
+    # 앱에서 답을 받는 계정 — CLI 가 없어 부르지 않고, 지시를 그 에이전트 수신함(작업방)으로 넘깁니다.
+    "dots1":   {"label": "다츠1", "cli": "", "home": "", "app": "dots1"},
+    "dots2":   {"label": "다츠2", "cli": "", "home": "", "app": "dots2"},
+    "dots3":   {"label": "다츠3", "cli": "", "home": "", "app": "dots3"},
+    "pickle1": {"label": "피클1", "cli": "", "home": "", "app": "pickle1"},
+    "pickle2": {"label": "피클2", "cli": "", "home": "", "app": "pickle2"},
+    "pickle3": {"label": "피클3", "cli": "", "home": "", "app": "pickle3"},
+    "pickle4": {"label": "피클4", "cli": "", "home": "", "app": "pickle4"},
     "none":   {"label": "부르지 않음", "cli": "", "home": ""},
 }
+APP_ACCOUNT_REASON = "앱에서 답을 받아 옵니다 · 자동 실행 아님"
 WHO_ACCOUNT = {"클로드": "claude", "코덱스1": "codex", "코덱스2": "codex2", "코덱스3": "codex3"}
 CLI_TIMEOUT_DEFAULT = 600
 CLI_TIMEOUT_MIN = 60
@@ -409,12 +418,27 @@ def agent_home_root() -> Path:
     return Path(root) if root else Path.home()
 
 
+def is_app_account(account) -> bool:
+    """CLI 없이 앱에서 답을 받는 팀 계정인지 (다츠1~3 · 피클1~4)."""
+    return bool(AGENT_ACCOUNTS.get(_account_id(account), {}).get("app"))
+
+
+def app_agent_id(account) -> str:
+    """앱 계정에 연결된 작업방 에이전트 id — CLI 계정 · none 이면 빈 글."""
+    return AGENT_ACCOUNTS.get(_account_id(account), {}).get("app") or ""
+
+
 def resolve_agent(account) -> dict:
     account = _account_id(account)
     config = AGENT_ACCOUNTS[account]
     label, cli = config["label"], config["cli"]
     agent = {"account": account, "label": label, "cli": cli, "exe": "", "env": {},
              "ready": False, "reason": ""}
+    if config.get("app"):
+        # 앱에서 답을 받는 계정은 준비된 것으로 보되, CLI 자동 실행은 아니라고 알립니다.
+        agent["ready"] = True
+        agent["reason"] = APP_ACCOUNT_REASON
+        return agent
     if not cli:
         agent["reason"] = "이 팀에는 부를 AI 계정이 정해져 있지 않습니다"
         return agent
@@ -658,7 +682,7 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
     mode = "local-check"
     rc = 0
     agent = resolve_agent(account) if allow_live else None
-    if agent and agent["ready"]:
+    if agent and agent["ready"] and agent.get("cli"):
         mode = "live-cli"
         cli_name = agent["cli"]
         prompt = _loop_prompt(text, repo, round_no, prev_issues)
@@ -1283,7 +1307,7 @@ def _cli_check(allow_live=True):
             continue
         agent = resolve_agent(account)
         label, ready, reason = agent["label"], agent["ready"], agent["reason"]
-        if ready:
+        if ready and agent.get("cli"):
             found.append(label)
         checks.append({"label": label, "ready": ready, "reason": reason,
                        "name": label, "ok": ready, "detail": reason or "준비됨"})
@@ -1364,7 +1388,12 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
         "note": "표준 라이브러리만 사용 · 외부 게시/푸시/결제 없음 · 민감정보 마스킹",
     }
     try:
-        if resolved == "coding":
+        if is_app_account(account):
+            # 앱에서 답을 받는 계정 — CLI · 작업 사본 · T3 라운드 루프를 돌리지 않습니다.
+            res = {"ok": True, "mode": "app-inbox", "exit_code": 0,
+                   "summary": "%s에게 넘김(앱에서 답 받기)" % AGENT_ACCOUNTS[account]["label"],
+                   "detail": {"account": account, "appAgent": app_agent_id(account)}, "checks": []}
+        elif resolved == "coding":
             res = _coding(repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live,
                           account=account, cli_timeout=cli_timeout, run_id=run_id)
         elif resolved == "sync":

@@ -255,11 +255,18 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
         self.assertEqual([(a["id"], a["label"], a["cli"], a["ready"]) for a in doc["accounts"]], [
             ("claude", "클로드", "claude", True), ("codex", "코덱스1", "codex", False),
             ("codex2", "코덱스2", "codex", True), ("codex3", "코덱스3", "codex", False),
+            ("dots1", "다츠1", "", True), ("dots2", "다츠2", "", True), ("dots3", "다츠3", "", True),
+            ("pickle1", "피클1", "", True), ("pickle2", "피클2", "", True),
+            ("pickle3", "피클3", "", True), ("pickle4", "피클4", "", True),
             ("none", "부르지 않음", "", False),
         ])
         for entry in doc["accounts"]:
             self.assertEqual(set(entry), {"id", "label", "cli", "ready", "reason"})
-            self.assertEqual(bool(entry["reason"]), not entry["ready"])
+            if ai_runner.is_app_account(entry["id"]):
+                self.assertTrue(entry["ready"])
+                self.assertEqual(entry["reason"], ai_runner.APP_ACCOUNT_REASON)
+            else:
+                self.assertEqual(bool(entry["reason"]), not entry["ready"])
         response_text = json.dumps(doc)
         for private in ("agent-settings-home", "codex-test.exe", "claude-test.exe", "auth.json"):
             self.assertNotIn(private, response_text)
