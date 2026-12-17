@@ -335,7 +335,6 @@ class SlotTest(Base):
 
 
 class SendTest(Base):
-
     def test_one_notice_per_slot_per_day(self):
         br = self.make()
         first = br.tick(at(hour=6, minute=30))
