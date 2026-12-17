@@ -40,10 +40,17 @@ PREVIEW = 600               # 승인 대기 · 완료 알림에 싣는 답 앞�
 MAX_ROOMS = 300
 MAX_CARDS = 500
 MAX_STEPS = 8
+MAX_LINKED_PRS = 12         # 작업방 하나에 남기는 PR 참조 수 (화면 배지)
 LOG_KEEP = 200
 ID_RE = re.compile(r"^[a-z][a-z0-9]{0,15}$")
 ANSWER_RE = re.compile(r"^(?P<room>[a-z][a-z0-9]{0,15})-(?P<step>[1-9])\.answer\.md$")
 VIA_RE = re.compile(r"^\s*<!--\s*jin-via:\s*(?P<via>[a-z]{2,10})\s*-->\s*\n?")
+
+# 답 · 요청 · 수정 요청 글에서 찾는 깃허브 PR 참조 — 주소 · owner/repo#번호 · PR #번호
+PR_URL_RE = re.compile(r"github\.com/(?P<repo>[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})/pull/(?P<num>\d{1,7})",
+                       re.IGNORECASE)
+PR_SLUG_RE = re.compile(r"(?<![\w/.-])(?P<repo>[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})#(?P<num>\d{1,7})(?!\d)")
+PR_BARE_RE = re.compile(r"(?<![A-Za-z0-9])PR\s*#?\s*(?P<num>\d{1,7})(?!\d)", re.IGNORECASE)
 
 # 작업방에 세울 수 있는 에이전트. CLI 가 있는 AI 도 기본은 수신함으로만 주고받습니다.
 # "cli": True 인 에이전트는 작업방의 '자동 실행'을 켜면 Jin 이 CLI 로 직접 부를 수 있습니다(scripts/rooms_runner.py).
@@ -123,6 +130,77 @@ def josa(word, with_final, without_final):
     else:
         return "%s %s(%s)" % (word, with_final, without_final)
     return word + (with_final if final else without_final)
+
+
+def _pull_url(repo, num):
+    return "https://github.com/%s/pull/%s" % (repo, num) if repo else ""
+
+
+def pr_refs(text):
+    """글 하나에서 깃허브 PR 참조를 뽑습니다 — [{"repo", "number", "url"}] (처음 나온 순서).
+
+    주소(https://github.com/<owner>/<repo>/pull/<n>)와 owner/repo#<n> 는 저장소까지 압니다.
+    'PR #<n>' 만 있으면 저장소를 모르니 repo · url 을 비워 두고, 그 글이 저장소를 하나만 말했을 때만 그 저장소로 붙입니다.
+    저장소를 지어내지 않습니다 — 틀린 링크를 보여 주지 않으려는 것입니다."""
+    s = str(text or "")
+    if not s or ("pull" not in s.lower() and "#" not in s and "pr" not in s.lower()):
+        return []
+
+    found = []                                      # (위치, 종류, 저장소, 번호)
+    for m in PR_URL_RE.finditer(s):
+        found.append((m.start(), "named", m.group("repo"), m.group("num")))
+    for m in PR_SLUG_RE.finditer(s):
+        found.append((m.start(), "named", m.group("repo"), m.group("num")))
+    repos = {}
+    for _, kind, repo, _ in found:
+        if repo:
+            repos.setdefault(repo.lower(), repo)
+    only_repo = next(iter(repos.values())) if len(repos) == 1 else ""
+    for m in PR_BARE_RE.finditer(s):
+        found.append((m.start(), "bare", only_repo, m.group("num")))
+    found.sort(key=lambda x: x[0])
+
+    out = []
+
+    def put(repo, num, url):
+        num = str(int(num))
+        for have in out:
+            if have["number"] != num:
+                continue
+            if repo and not have["repo"]:                 # 뒤에 저장소를 아는 참조가 오면 채웁니다
+                have["repo"], have["url"] = repo, url
+                return
+            if (have["repo"] or "").lower() == (repo or have["repo"]).lower():
+                return
+        out.append({"repo": repo, "number": num, "url": url})
+
+    for _, kind, repo, num in found:
+        put(repo, num, _pull_url(repo, num))
+    return out[:MAX_LINKED_PRS]
+
+
+def note_pr_refs(room, text):
+    """답 · 요청 · 수정 요청 글에 있는 PR 참조를 작업방에 남깁니다(방마다 MAX_LINKED_PRS 까지 · 중복 없이).
+
+    저장소를 모르던 참조(PR #12)에 나중에 주소가 오면 같은 번호의 그 자리에 저장소를 채웁니다."""
+    links = room.get("linkedPrs")
+    if not isinstance(links, list):
+        links = room["linkedPrs"] = []
+    for ref in pr_refs(text):
+        for have in links:
+            if not isinstance(have, dict) or have.get("number") != ref["number"]:
+                continue
+            if ref["repo"] and not have.get("repo"):
+                have["repo"], have["url"] = ref["repo"], ref["url"]
+                break
+            if (have.get("repo") or "").lower() == (ref["repo"] or have.get("repo")).lower():
+                if ref["url"] and not have.get("url"):
+                    have["url"] = ref["url"]
+                break
+        else:
+            if len(links) < MAX_LINKED_PRS:
+                links.append(dict(ref))
+    return links
 
 
 def _clean(text, limit, field, required=False):
@@ -359,6 +437,7 @@ class RoomStore:
                 room["origin"] = origin        # 어디서 만들었나(화면·텔레그램·카톡 나와의 채팅) — 카톡 알림이 이 값을 봅니다
             if pc_only is True:
                 room["pcOnly"] = True
+            note_pr_refs(room, room["request"])         # 요청 글에 PR 주소 · PR #번호가 있으면 같이 남깁니다
             self._message(room, "관리자", step_list[0]["agent"], room["request"], "request")
             self._activity(room, "작업방을 만들었어요 (%s%s%s)%s" % (
                 "단계마다 승인" if approval == "each" else "자동 진행",
@@ -446,6 +525,7 @@ class RoomStore:
             "via": via, "text": text, "final": False,
         })
         self._message(room, AGENT_NAME.get(agent, agent), "관리자", text, "answer")
+        note_pr_refs(room, text)                       # 답에 적힌 PR 주소 · PR #번호를 방에 남깁니다
         self._close_request(room, step)
         step.pop("auto", None)
         self._activity(room, "%d단계 %s — %s 답 받음 (%s)" % (step["no"], step["name"], AGENT_NAME.get(agent, agent),
@@ -476,6 +556,7 @@ class RoomStore:
             if room.get("status") in ("stopped", "done") or step is None or step.get("status") not in ("waiting", "review"):
                 raise RoomError("not_open", "수정 요청을 보낼 단계가 없습니다", 409)
             step.setdefault("feedback", []).append({"at": now_iso(), "text": text})
+            note_pr_refs(room, text)
             self._message(room, "관리자", step["agent"], text, "revise")
             self._activity(room, "%d단계 %s — 수정 요청" % (step["no"], step["name"]))
             if room.get("status") == "running":
@@ -823,6 +904,9 @@ class RoomStore:
         view["steps"] = [dict(s, label=STEP_LABEL.get(s.get("status"), s.get("status")),
                               agentName=AGENT_NAME.get(s["agent"], s["agent"])) for s in room.get("steps", [])]
         view["current"] = st["no"] if st else None
+        view["linkedPrs"] = [{"repo": p.get("repo") or "", "number": str(p.get("number") or ""),
+                              "url": p.get("url") or ""}
+                             for p in (room.get("linkedPrs") or []) if isinstance(p, dict)]
         view["outputCount"] = len(room.get("outputs", []))
         view["needsApproval"] = bool(st and st.get("status") == "review" and room.get("status") != "stopped")
         view["waiting"] = bool(st and st.get("status") == "waiting" and room.get("status") in ("running", "paused"))

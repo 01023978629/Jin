@@ -46,9 +46,14 @@ REPO_SHORT = {
     OWNER + "/Jin": "Jin",
     OWNER + "/manmool": "manmool",
     OWNER + "/hyeonjang": "hyeonjang",
+    OWNER + "/mm-kakaobot": "mm-kakaobot",
 }
 # PR 을 어느 AI 팀 줄에 보여줄지 — Jin · 만물웹은 총괄, 현장 앱은 개발·점검팀
-REPO_TEAM = {"Jin": "lead", "manmool": "lead", "hyeonjang": "field"}
+REPO_TEAM = {"Jin": "lead", "manmool": "lead", "hyeonjang": "field", "mm-kakaobot": "field"}
+# 화면 · 루프에 보여줄 저장소 순서 (REPO_SHORT 의 짧은 이름 — 저장소를 늘리면 여기도 같이 늘어납니다)
+REPO_ORDER = list(REPO_SHORT.values())
+# 비공개 저장소 — PC 화면(비커밋)에서는 제목 그대로, 공개용(--public) 생성에서는 제목을 가립니다.
+PRIVATE_REPOS = {"mm-kakaobot"}
 
 # 일일 목표(건) — 화면의 '오늘 처리 N / M건' 막대 기준. 설정값이며 실제 실적이 아닙니다.
 TEAM_TARGET = {"lead": 12, "promo": 6, "field": 6, "publish": 6}
@@ -251,7 +256,8 @@ LOOP_STEPS = [
 ]
 
 
-def build(sources, anchor, now):
+def build(sources, anchor, now, public=False):
+    """sources/ 를 화면 상태로 바꿉니다. public=True 면 공개 저장소에 올릴 파일이라 비공개 저장소 PR 제목을 가립니다."""
     deny = load_deny(sources)
     github = load(os.path.join(sources, "github.json"), {}) or {}
     meta = load(os.path.join(sources, "meta.json"), {}) or {}
@@ -277,7 +283,7 @@ def build(sources, anchor, now):
         return {
             "lead": len(commits.get(day, [])) + merged_on(day, "Jin", "manmool"),
             "promo": 0,
-            "field": merged_on(day, "hyeonjang"),
+            "field": merged_on(day, "hyeonjang", "mm-kakaobot"),
             "publish": 0,
         }
 
@@ -289,8 +295,9 @@ def build(sources, anchor, now):
             return "오늘 Jin 커밋 %d건 · Jin·만물웹 머지 %d건" % (
                 len(commits.get(anchor, [])), merged_on(anchor, "Jin", "manmool"))
         if id_ == "field":
-            return "오늘 현장 앱 머지 %d건 · 열린 PR %d건" % (
-                merged_on(anchor, "hyeonjang"), len([1 for s, _ in open_prs if s == "hyeonjang"]))
+            return "오늘 현장 앱·카톡봇 머지 %d건 · 열린 PR %d건" % (
+                merged_on(anchor, "hyeonjang", "mm-kakaobot"),
+                len([1 for s, _ in open_prs if s in ("hyeonjang", "mm-kakaobot")]))
         return "깃허브에 남은 오늘 기록 없음 · 큐 실행은 작업 큐에서 봅니다"
 
     teams = []
@@ -352,7 +359,7 @@ def build(sources, anchor, now):
 
         # 5단계 — 마감 점검 (머지된 PR)
         t5 = []
-        for short in ("Jin", "manmool", "hyeonjang"):
+        for short in REPO_ORDER:
             day_merged = (merges.get(day) or {}).get(short) or []
             if day_merged:
                 t5.append({"t": "%s PR %d건 머지" % (short, len(day_merged)), "team": REPO_TEAM.get(short, "lead"),
@@ -378,6 +385,10 @@ def build(sources, anchor, now):
     # ── 결과물 — 깃허브 PR (열린 것 전부 + 최근 머지) ──────────────────────
     def pr_output(short, pr):
         merged = pr.get("state") == "MERGED"
+        # 공개용 생성(--public)에서는 비공개 저장소 PR 제목을 그대로 공개 파일에 넣지 않습니다.
+        title = pr.get("title") or ""
+        if public and short in PRIVATE_REPOS:
+            title = "비공개 저장소 PR"
         when = to_kst(pr.get("mergedAt") if merged else pr.get("createdAt"))
         n = pr.get("number")
         if merged:
@@ -389,11 +400,12 @@ def build(sources, anchor, now):
         return {
             "id": "pr-%s-%s" % (short.lower(), n),
             "type": "pr", "team": REPO_TEAM.get(short, "lead"),
-            "title": short_text(mask(pr.get("title") or "", deny), 80), "sub": sub,
+            "title": short_text(mask(title, deny), 80), "sub": sub,
             "status": "done" if merged else "working",
             "at": ("%d/%d %s" % (when.month, when.day, when.strftime("%H:%M"))) if when else "",
             "step": 5 if merged else 4,
             "url": pr.get("url") or "", "prNumber": str(n or ""), "repo": short,
+            "draft": pr.get("isDraft") is True,
             "pr": {"files": pr.get("changedFiles") or 0, "add": pr.get("additions") or 0,
                    "del": pr.get("deletions") or 0, "checks": checks_of(pr),
                    "base": pr.get("baseRefName") or "main", "head": pr.get("headRefName") or "",
@@ -503,6 +515,8 @@ def main():
     ap.add_argument("--anchor", help="기준일 (기본: 오늘, Asia/Seoul)")
     ap.add_argument("--now", help="동기화 시각 (ISO, 기본: 지금)")
     ap.add_argument("--check", action="store_true", help="이미 만든 파일만 개인정보 검사")
+    ap.add_argument("--public", action="store_true",
+                    help="공개 저장소(GitHub)에 올릴 파일 — 비공개 저장소(mm-kakaobot)의 PR 제목을 가립니다")
     args = ap.parse_args()
 
     if args.check:
@@ -523,7 +537,7 @@ def main():
     anchor = args.anchor or iso(now)
     print("기준일", anchor, "· 동기화", now.isoformat(timespec="minutes"))
 
-    data = build(args.sources, anchor, now)
+    data = build(args.sources, anchor, now, public=args.public)
     text = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
 
     issues = privacy_issues(text, load_deny(args.sources))

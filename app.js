@@ -4790,6 +4790,26 @@
     return text.length > n ? text.slice(0, n) + '\n… (전체는 결과물 탭)' : text;
   }
 
+  /* 작업방에 붙은 PR · 검사 배지 (서버가 LIVE 와 맞춰 준 linkedPrs).
+     매칭되는 LIVE PR 이 없으면 PR 번호만, 저장소를 모르면(PR #12 만 적힌 경우) 링크 없이 보여 줍니다. */
+  var RM_CI_TONE = { pass: 'rm-done', fail: 'rm-off', run: 'rm-live', none: 'rm-none' };
+  function rmPrTag(p, link) {
+    if (!p || !p.number) return '';
+    var ciText = p.ci && p.ci !== 'none' && p.ciLabel ? ' ' + esc(p.ciLabel) : '';
+    var title = 'PR #' + p.number + (p.repo ? ' · ' + p.repo : ' · 저장소 미상') + (p.ciLabel ? ' · ' + p.ciLabel : '') +
+      (p.state === 'merged' ? ' · 머지됨' : p.draft ? ' · 초안' : '');
+    var cls = 'rm-chip rm-pr ' + (RM_CI_TONE[p.ci || ''] || '');
+    var inner = icon('branch') + '<b>#' + esc(p.number) + '</b>' + ciText;
+    if (link && p.url) {
+      return '<a class="' + cls + '" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(title) + '">' + inner + '</a>';
+    }
+    return '<span class="' + cls + '" title="' + esc(title) + '">' + inner + '</span>';
+  }
+  function rmPrTags(prs, link) {
+    var list = (prs || []).filter(function (p) { return p && p.number; }).slice(0, 4);
+    return list.length ? '<div class="rm-prs">' + list.map(function (p) { return rmPrTag(p, link); }).join('') + '</div>' : '';
+  }
+
   function rmFetch(full) {
     if (BK.state !== 'server' || RM.loading) return Promise.resolve();
     RM.loading = true;
@@ -4891,7 +4911,7 @@
       return '<button class="rm-item' + (r.id === RM.sel ? ' on' : '') + '" data-ract="room-open" data-id="' + esc(r.id) + '">' +
         '<span class="rm-item-t">' + esc(r.title) + '</span>' +
         '<span class="rm-item-m">' + rmChip(r.statusLabel) + (st ? '<em>' + esc(st.agentName) + ' · ' + esc(st.name) + '</em>' : '') +
-        '</span></button>';
+        '</span>' + rmPrTags(r.linkedPrs, false) + '</button>';
     }).join('') : '<div class="empty-line">아직 작업방이 없어요. 오른쪽 위 [새 작업방] 으로 시작해요.</div>';
     var r = RM.detail && RM.detail.id === RM.sel ? RM.detail : null;
     return '<div class="rm-grid"><aside class="rm-list card"><div class="rm-h">최근 작업방</div>' + list + '</aside>' +
@@ -4934,7 +4954,7 @@
       ? '<button class="btn btn-sm btn-ghost" data-ract="room-state" data-v="pause">' + icon('pause') + '일시 정지</button>'
       : (r.status === 'paused' ? '<button class="btn btn-sm btn-ghost" data-ract="room-state" data-v="resume">' + icon('play') + '다시 시작</button>' : '');
     return '<section class="rm-main card">' +
-      '<div class="rm-main-h"><div><h2>' + esc(r.title) + '</h2>' + rmChip(r.statusLabel) + '</div>' + runBtn + '</div>' +
+      '<div class="rm-main-h"><div><h2>' + esc(r.title) + '</h2>' + rmChip(r.statusLabel) + rmPrTags(r.linkedPrs, true) + '</div>' + runBtn + '</div>' +
       '<div class="rm-flow">' + flow + '</div>' +
       '<div class="rm-tabs">' +
       '<button class="' + (RM.pane === 'chat' ? 'on' : '') + '" data-ract="pane" data-v="chat">팀 대화</button>' +
@@ -5034,6 +5054,7 @@
       '<div class="kb-card-h"><span class="kb-pri kb-pri-' + esc(c.priority) + '">' + icon('flag') + esc(RM_PRI[c.priority] || c.priority) + '</span>' +
       (c.external ? '<span class="kb-ext-tag">외부</span>' : '') + '</div>' +
       '<b class="kb-title">' + esc(c.title) + '</b>' + (c.desc ? '<p class="kb-desc">' + esc(c.desc) + '</p>' : '') +
+      rmPrTags(rmCardPrs(c), false) +
       (c.channel ? '<div class="kb-meta">' + icon('inbox') + esc(c.channel) + '</div>' : '') +
       (c.due ? '<div class="kb-meta">' + icon('cal') + esc(c.due) + '</div>' : '') + room + '</div>';
   }
@@ -5042,6 +5063,10 @@
     if (!r || !r.steps) return 'claude';
     var s = r.current ? r.steps[r.current - 1] : r.steps[r.steps.length - 1];
     return s ? s.agent : 'claude';
+  }
+  function rmCardPrs(c) {
+    var r = c.linked ? RM.rooms.filter(function (x) { return x.id === c.roomId; })[0] : null;
+    return r && r.linkedPrs ? r.linkedPrs : [];
   }
 
   /* ── 작업방 시트 ── */

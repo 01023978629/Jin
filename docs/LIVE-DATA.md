@@ -54,12 +54,13 @@ python scripts/build_live_state.py --check                    # 3) 개인정보 
 수집이 길어도 화면은 멈추지 않고 `/api/health` 의 `syncing` 을 지켜보다가 결과를 받습니다.
 원천이 하나도 없거나 빌드가 실패하면 **기존 파일을 지우지 않고** 그대로 두고 이유만 로그에 남깁니다.
 
-* `collect_live_sources.py` 는 `gh pr list` · `gh api` 만 부릅니다. Jin · manmool · hyeonjang 저장소의 PR(검사 상태 `statusCheckRollup` 포함)과 Jin 커밋을 `sources/github.json` 에, 수집 시각을 `sources/meta.json` 에 둡니다.
+* `collect_live_sources.py` 는 `gh pr list` · `gh api` 만 부릅니다. Jin · manmool · hyeonjang · mm-kakaobot 저장소의 PR(검사 상태 `statusCheckRollup` 포함)과 Jin 커밋을 `sources/github.json` 에, 수집 시각을 `sources/meta.json` 에 둡니다.
   윈도우에서는 `gh` 출력을 UTF-8 로 읽고 창을 띄우지 않습니다. 깃허브를 하나도 못 읽으면 지난 `github.json` 을 그대로 둡니다.
 * 카톡봇 상태는 `scripts/kakaobot_status.py` 가 `문서\mm-kakaobot\data\status.json` · `pause.json` 을 읽어 `sources/kakaobot.json` 에 둡니다.
   켜짐 · 멈춤 중 · 꺼짐, 방 개수와 읽기 오류 난 방 개수, 사진 작업 대기 · 실패 건수만 씁니다. **방 이름 · 보낸 사람 · 오류 글은 쓰지 않습니다.**
   폴더가 다른 곳에 있으면 환경변수 `JIN_KAKAOBOT_DIR` 을 씁니다. 저장소 공개본을 손으로 만들 때는 `--skip kakaobot` 을 줍니다.
-* 한 저장소를 읽지 못해도 나머지는 계속 모읍니다. 그 결과 PR 카드가 크게 줄면 서버가 기존 파일을 지킵니다(`source_gap`).
+* 한 저장소를 읽지 못해도 나머지는 계속 모읍니다(그 저장소만 지난 값을 둡니다). 그 결과 PR 카드가 크게 줄면 서버가 기존 파일을 지킵니다(`source_gap`).
+* `mm-kakaobot` 은 비공개 저장소입니다. 공개 저장소에 올릴 파일을 손으로 만들 때는 `build_live_state.py --public` 을 붙여 그 저장소 PR 제목을 '비공개 저장소 PR' 로 가립니다(저장소 파일을 다시 만드는 명령에도 붙여 두었습니다).
 * `git push` 는 `data/live-state.json` 만 하면 됩니다. `sources/` 는 `.gitignore` 에 있습니다.
 
 ### 손으로 넣는 원천 (선택)

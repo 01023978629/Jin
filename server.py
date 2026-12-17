@@ -300,6 +300,80 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
+# ── 작업방 ↔ LIVE PR 검사 상태 ────────────────────────────────────────────
+# 작업방 답 · 요청 글에서 찾은 PR(scripts/rooms.py 의 linkedPrs)에 LIVE 파일의 검사 상태를 붙입니다.
+# LIVE 파일이 바뀔 때만 다시 읽고, 못 찾은 PR 은 번호 · 링크만 그대로 둡니다(지어내지 않음).
+_PR_CI_CACHE = {"key": None, "index": {}}
+
+
+def _repo_key(repo):
+    """저장소 이름 비교용 — '01023978629/Jin' 과 'Jin' 을 같은 'jin' 으로 봅니다."""
+    return str(repo or "").rstrip("/").split("/")[-1].lower()
+
+
+def _checks_badge(checks):
+    """LIVE 의 검사 목록 → 배지 값 (통과 · 실패 · 도는 중 · 정보 없음)."""
+    total = ok = bad = 0
+    for c in checks or []:
+        if not isinstance(c, dict):
+            continue
+        total += 1
+        if c.get("ok") is True:
+            ok += 1
+        elif c.get("ok") is False:
+            bad += 1
+    if not total:
+        return {"ci": "none", "ciLabel": "검사 정보 없음", "checks": 0, "ok": 0}
+    if bad:
+        return {"ci": "fail", "ciLabel": "검사 실패 %d건" % bad, "checks": total, "ok": ok}
+    if ok == total:
+        return {"ci": "pass", "ciLabel": "검사 %d/%d 통과" % (ok, total), "checks": total, "ok": ok}
+    return {"ci": "run", "ciLabel": "검사 도는 중 %d/%d" % (ok, total), "checks": total, "ok": ok}
+
+
+def live_pr_ci():
+    """LIVE 파일의 PR — ('저장소 짧은 이름', '번호') 로 찾는 표."""
+    path = live_file()
+    try:
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    if _PR_CI_CACHE["key"] == key:
+        return _PR_CI_CACHE["index"]
+    doc = read_json(path, {}) or {}
+    index = {}
+    for o in doc.get("outputs") or []:
+        if not isinstance(o, dict) or o.get("type") != "pr":
+            continue
+        num = str(o.get("prNumber") or "")
+        if not num:
+            continue
+        item = _checks_badge((o.get("pr") or {}).get("checks"))
+        item.update({"state": "merged" if o.get("status") == "done" else "open",
+                     "draft": o.get("draft") is True, "url": o.get("url") or ""})
+        index[(_repo_key(o.get("repo")), num)] = item
+    _PR_CI_CACHE["key"], _PR_CI_CACHE["index"] = key, index
+    return index
+
+
+def with_pr_ci(view):
+    """작업방 보기의 linkedPrs 에 LIVE 검사 상태를 붙입니다 — 매칭되는 PR 이 없으면 번호 · 링크만 남습니다."""
+    prs = view.get("linkedPrs") if isinstance(view, dict) else None
+    if not prs:
+        return view
+    index = live_pr_ci()
+    for p in prs:
+        if not isinstance(p, dict):
+            continue
+        hit = index.get((_repo_key(p.get("repo")), str(p.get("number") or "")))
+        if hit:
+            p.update(hit)
+            if not p.get("url") and hit.get("url"):
+                p["url"] = hit["url"]
+    return view
+
+
 RUNTIME_SIG = {"sig": None}       # 같은 상태를 반복 저장할 때 로그가 쌓이지 않도록
 
 
@@ -2249,6 +2323,7 @@ class Handler(BaseHTTPRequestHandler):
             if method in ("GET", "HEAD"):
                 if parts == ["rooms"]:
                     doc, auto = ROOMS.overview(), rooms_auto_view()
+                    doc["rooms"] = [with_pr_ci(r) for r in doc.get("rooms") or []]   # PR · 검사 배지
                     if not self._this_pc:
                         doc, auto = rooms_for_others(doc), rooms_auto_for_others(auto)
                     return self._json({"ok": True, **doc, "auto": auto})
@@ -2256,7 +2331,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not self._this_pc and ROOMS.pc_only(parts[1]):
                         # 이 PC 에서만 다루는 방(손님 글이 든 답장 초안)은 다른 기기에는 없는 방처럼 둡니다.
                         return self._err(404, "not_found", "없는 작업방입니다: %s" % parts[1])
-                    return self._json({"ok": True, "room": ROOMS.detail(parts[1])})
+                    return self._json({"ok": True, "room": with_pr_ci(ROOMS.detail(parts[1]))})
                 return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
             if not self._this_pc:
                 return self._err(403, "local_only", "작업방은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
