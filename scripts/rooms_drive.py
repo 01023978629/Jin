@@ -10,6 +10,8 @@
 - **피클1 몫으로 지금 답을 기다리는 단계만** 요청 글을 `<폴더>\\요청\\rN-k.request.md` 로 복사합니다
   (내용이 같으면 건너뜁니다). 복사본에서는 전화번호 · 계좌번호 · 동·호수 꼴을 가립니다
   (Jin 의 기존 가림 함수 `ai_runner.mask_text` 를 그대로 쓰고 계좌번호 · 전화번호를 더 가립니다).
+  복사본의 `답 쓰는 곳` 줄은 이 파일 옆이 아니라 드라이브 `답\\rN-k.answer.md` 를 가리키게 바꿉니다
+  (수신함 원본 `data/rooms-inbox` 의 글은 그대로 둡니다).
 - `<폴더>\\답\\rN-k.answer.md` 가 있으면 수신함(data/rooms-inbox/)으로 넘겨 **기존 수신 길**로 반영합니다.
   카톡 알림(#29) · 승인 · 다음 단계는 예전 그대로입니다. 넘긴 원본은 `<폴더>\\_처리함\\` 으로 옮기고 지우지 않습니다.
 - 단계가 끝나거나 중단되면 요청 폴더의 그 요청도 `_처리함` 으로 옮깁니다.
@@ -95,6 +97,32 @@ def mask_copy(text):
     t = ACCOUNT_RE.sub(MASKED, t)
     t = LONG_DIGITS_RE.sub(MASKED, t)
     return t
+
+
+ANSWER_HINT = "- 답 쓰는 곳:"          # 수신함 요청 글에서 답을 어디에 쓰는지 알려 주는 줄
+
+
+def drive_answer_hint(base):
+    """드라이브 복사본에서 답을 어디에 쓰는지 — 이 파일 옆이 아니라 드라이브 답 폴더입니다."""
+    return "%s 드라이브 Jin_피클/%s/%s.answer.md (이름 같게)" % (ANSWER_HINT, ANSWER_DIR, base)
+
+
+def rewrite_answer_hint(text, base):
+    """수신함 글의 `답 쓰는 곳` 줄을 드라이브 답 폴더 경로로 바꿉니다.
+
+    그 줄이 없는 옛 글에는 제목(`# …`) 바로 뒤에 넣습니다 — 드라이브로 나간 복사본이
+    이 파일 옆에 답을 쓰라고 잘못 안내하지 않게."""
+    hint = drive_answer_hint(base)
+    lines = str(text or "").split("\n")
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(ANSWER_HINT):
+            lines[i] = hint
+            return "\n".join(lines)
+    for i, line in enumerate(lines):
+        if line.startswith("# "):
+            lines.insert(i + 1, hint)
+            return "\n".join(lines)
+    return hint + "\n" + "\n".join(lines)
 
 
 def _abs_path(text):
@@ -326,7 +354,7 @@ class PickleDrive:
                 text = self._request_text(base, item)
             except Exception:                       # noqa: BLE001 — 사이에 답이 와서 단계가 넘어갔을 수 있습니다
                 continue
-            text = mask_copy(text)
+            text = rewrite_answer_hint(mask_copy(text), base)
             if not text.endswith("\n"):
                 text += "\n"
             dest = req_dir / (base + ".request.md")

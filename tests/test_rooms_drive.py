@@ -10,6 +10,7 @@
 6) 끝나거나 중단된 단계의 요청은 _처리함 으로 옮기고, 지우지 않습니다.
 7) 드라이브 폴더가 사라져도 서버(tick)는 멈추지 않습니다.
 8) 설정 화면의 '피클 드라이브' 카드가 켜짐 · 꺼짐 · 폴더 없음에 맞게 그려집니다(node).
+9) 드라이브 복사본의 `답 쓰는 곳` 줄은 드라이브 답 폴더를 가리키고, 수신함 원본은 그대로입니다.
 """
 
 import json
@@ -72,12 +73,17 @@ class DriveBase(unittest.TestCase):
 
 class DefaultsTest(DriveBase):
     def test_defaults_are_off_with_the_drive_folder(self):
-        st = self.drive.status()
+        # 기본 폴더 이름은 상수로만 확인합니다 — 시험이 대표님 PC 의 실제 G:\ 를 읽거나 쓰면 안 됩니다.
+        self.assertEqual(rooms_drive.DEFAULT_FOLDER, "G:\\내 드라이브\\Jin_피클")
+        missing = self.tmp / "없는드라이브" / "Jin_피클"       # 있으면 안 되는 임시 경로
+        with patch.object(rooms_drive, "DEFAULT_FOLDER", str(missing)):
+            st = self.drive.status()
         self.assertIs(st["enabled"], False)
-        self.assertEqual(st["folder"], "G:\\내 드라이브\\Jin_피클")
+        self.assertEqual(st["folder"], str(missing))
         self.assertEqual(st["pollSec"], 30)
         self.assertIs(st["ready"], False)
         self.assertIn("찾지 못했습니다", st["folderError"])
+        self.assertFalse(missing.exists(), "기본값 시험이 드라이브 폴더를 만들어 버렸습니다")
 
     def test_settings_file_is_written_only_when_changed(self):
         self.assertFalse((self.store.data / "pickle-drive.json").exists())
@@ -186,6 +192,31 @@ class CopyRequestTest(DriveBase):
         self.assertIn("2026-12-17", text)
         self.assertIn("2026.12.18", text)
         self.assertIn("12/19", text)
+
+    def test_drive_copy_points_the_answer_to_the_drive_folder(self):
+        room = self.pickle_room(request="이번 주 날씨를 정리해 주세요")
+        self.enable()
+        self.drive.tick()
+        base = "%s-1" % room["id"]
+        text = (self.req_dir() / (base + ".request.md")).read_text(encoding="utf-8")
+        self.assertIn("- 답 쓰는 곳: 드라이브 Jin_피클/%s/%s.answer.md (이름 같게)" % (rooms_drive.ANSWER_DIR, base), text)
+        self.assertNotIn("이 파일과 같은 폴더의", text)
+        self.assertNotIn("rooms_answer", text)
+
+    def test_inbox_request_keeps_the_old_answer_line(self):
+        room = self.pickle_room()
+        self.enable()
+        self.drive.tick()
+        src = (self.store.inbox / ("%s-1.request.md" % room["id"])).read_text(encoding="utf-8")
+        self.assertIn("이 파일과 같은 폴더의", src)
+        self.assertIn("rooms_answer", src)
+        self.assertNotIn("드라이브 Jin_피클/", src)
+
+    def test_answer_hint_is_added_when_the_line_is_missing(self):
+        text = rooms_drive.rewrite_answer_hint("# Jin 작업방 요청 — 날씨\n\n## 대표 요청\n\n본문\n", "r9-2")
+        lines = text.splitlines()
+        self.assertEqual(lines[1], "- 답 쓰는 곳: 드라이브 Jin_피클/%s/r9-2.answer.md (이름 같게)" % rooms_drive.ANSWER_DIR)
+        self.assertIn("본문", text)
 
     def test_other_agents_are_not_sent(self):
         for agent in ("claude", "codex", "dots1", "pickle2", "pickle3", "pickle4"):
@@ -370,6 +401,16 @@ class ApiTest(unittest.TestCase):
         base = Path(cls._tmp.name) / "repo"
         base.mkdir()
         cls.base = test_api.make_copy(base)
+        # 서버 사본의 기본 폴더를 '없는 임시 경로'로 바꿉니다 — 서버가 뜨는 순간 /api/health 가
+        # 드라이브 상태를 보고 폴더를 만들기 때문에, 그대로 두면 대표님 PC 의 실제 G:\ 를 건드립니다.
+        cls.default_folder = str(Path(cls._tmp.name) / "G_drive" / "Jin_피클")
+        stub = cls.base / "scripts" / "rooms_drive.py"
+        text, n = re.subn(r"(?m)^DEFAULT_FOLDER = .*$",
+                          "DEFAULT_FOLDER = %r" % cls.default_folder,
+                          stub.read_text(encoding="utf-8"), count=1)
+        if n != 1:
+            raise AssertionError("서버 사본에서 DEFAULT_FOLDER 줄을 찾지 못했습니다")
+        stub.write_text(text, encoding="utf-8")
         cls.srv = test_api.ServerProcess(cls.base, worker=False)
 
     @classmethod
@@ -382,8 +423,8 @@ class ApiTest(unittest.TestCase):
         self.folder.mkdir(exist_ok=True)
         status, doc = self.post({"enabled": False})
         self.assertEqual(status, 200, doc)
-        status, doc = self.post({"folder": rooms_drive.DEFAULT_FOLDER, "pollSec": 30})
-        self.assertEqual(status, 200, doc)          # 검사마다 기본값(꺼짐 · G:\… · 30초)에서 시작합니다
+        status, doc = self.post({"folder": self.default_folder, "pollSec": 30})
+        self.assertEqual(status, 200, doc)          # 검사마다 기본값(꺼짐 · 없는 기본 폴더 · 30초)에서 시작합니다
 
     def post(self, body):
         return self.srv.json("/api/pickle-drive", method="POST", body=body)
@@ -393,14 +434,17 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIs(doc["ok"], True)
         self.assertIs(doc["status"]["enabled"], False)
-        self.assertEqual(doc["status"]["folder"], "G:\\내 드라이브\\Jin_피클")
+        self.assertEqual(doc["status"]["folder"], self.default_folder)
+        self.assertIs(doc["status"]["ready"], False)
+        self.assertIn("찾지 못했습니다", doc["status"]["folderError"])
         self.assertEqual(doc["status"]["agent"], "pickle1")
+        self.assertFalse(Path(self.default_folder).exists(), "시험이 드라이브 폴더를 만들어 버렸습니다")
 
     def test_health_carries_the_drive_status(self):
         status, doc = self.srv.json("/api/health")
         self.assertEqual(status, 200)
         self.assertIn("pickleDrive", doc)
-        self.assertEqual(doc["pickleDrive"]["folder"], "G:\\내 드라이브\\Jin_피클")
+        self.assertEqual(doc["pickleDrive"]["folder"], self.default_folder)
 
     def test_missing_folder_is_refused_and_stays_off(self):
         status, doc = self.post({"enabled": True, "folder": str(Path(self._tmp.name) / "없는폴더")})
