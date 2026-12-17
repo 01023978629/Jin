@@ -1453,6 +1453,92 @@
     });
   }
 
+  /* 피클1 몫 작업방 요청 · 답을 구글 드라이브 폴더로 주고받기 (scripts/rooms_drive.py) */
+  function driveState() { return (BK.health && BK.health.pickleDrive) || null; }
+
+  function driveStatusText(d) {
+    if (!d) return BK.state === 'server' ? '상태를 읽지 못했어요' : 'server.py 를 켜면 쓸 수 있어요';
+    if (d.enabled !== true) return '꺼짐';
+    var bits = [(d.pollSec || 30) + '초마다 확인'];
+    if (d.ready === true) bits.push('폴더 확인됨');
+    if (d.lastError) bits.push(d.lastError);
+    else if (d.lastOkAt) bits.push('마지막 확인 ' + String(d.lastOkAt).slice(11, 16));
+    return bits.join(' · ');
+  }
+
+  function pickleDriveCard() {
+    if (viewOnly()) return '';
+    var d = driveState() || {};
+    var on = d.enabled === true;
+    var ready = d.ready === true;
+    var busy = BK.driveBusy === true;
+    var off = BK.state !== 'server' || busy;
+    var folder = d.folder || 'G:\\내 드라이브\\Jin_피클';
+    var poll = Number(d.pollSec) || 30;
+    var times = [[30, '30초'], [60, '1분'], [120, '2분'], [300, '5분'], [600, '10분']];
+    if (!times.some(function (p) { return p[0] === poll; })) times.push([poll, poll + '초']);
+    var pollOpts = times.map(function (p) {
+      return '<option value="' + p[0] + '"' + (poll === p[0] ? ' selected' : '') + '>' + p[1] + '</option>';
+    }).join('');
+    var last = d.last || {};
+    var body = '';
+    if (BK.state !== 'server') {
+      body = '<p class="order-hint">server.py 를 켜면 드라이브 폴더를 오갈 수 있어요.</p>';
+    } else {
+      body = '<div class="field"><input class="input" id="drive-folder" type="text" value="' + esc(folder) + '" aria-label="드라이브 폴더" placeholder="G:\\내 드라이브\\Jin_피클" />' +
+        '<button class="btn btn-sm" data-act="drive-folder-save"' + (busy ? ' disabled' : '') + '>' + icon('check') + '저장</button></div>';
+      if (!ready) {
+        body += '<p class="pv-warn">' + icon('alert') + '<span>' + esc(d.folderError || '드라이브 폴더를 찾지 못했습니다. Drive for desktop 이 켜져 있는지, 폴더 이름이 맞는지 확인해 주세요.') + '</span></p>';
+      } else if (d.lastError) {
+        body += '<p class="pv-warn">' + icon('alert') + '<span>' + esc(d.lastError) + '</span></p>';
+      }
+      body += '<div class="rule-row"><span class="set-body"><strong>확인 주기</strong><small>기본 30초 — 짧을수록 답이 빨리 작업방에 들어갑니다</small></span>' +
+        '<select class="sb-select" data-act="drive-poll" aria-label="확인 주기"' + (off ? ' disabled' : '') + '>' + pollOpts + '</select></div>';
+      body += '<p class="order-hint">마지막 확인 <b>' + esc(last.at ? String(last.at).slice(11, 16) : '—') + '</b>' +
+        (last.at ? ' · 요청 ' + (last.copied || 0) + '건 보냄 · 답 ' + (last.answers || 0) + '건 받음' : '') + '</p>';
+    }
+    return '<section class="card" id="pickle-drive-card">' +
+      '<div class="card-head"><h2>' + icon('cloud') + '피클 드라이브</h2><span class="sub">' + esc(driveStatusText(d)) + '</span></div>' +
+      '<div class="rule-row"><span class="rule-ico">' + icon('cloud') + '</span>' +
+        '<span class="set-body"><strong>피클1 요청 · 답을 구글 드라이브로</strong><small>피클1 몫으로 답을 기다리는 단계의 요청 글만 드라이브 폴더로 복사하고, 답 폴더에 같은 이름(rN-k.answer.md)으로 올라온 답을 수신함으로 넘깁니다. 복사본의 전화번호 · 계좌번호 · 동·호수는 가립니다. 다른 방(클로드 · 코덱스 · 다츠 · 피클2~4)은 보내지 않고, 답은 20KB까지만 받습니다.</small></span>' +
+        '<button class="switch" role="switch" aria-label="피클1 요청 · 답을 구글 드라이브로" aria-checked="' + on + '"' +
+          (off ? ' disabled' : '') + ' data-act="drive-toggle"></button></div>' +
+      body +
+    '</section>';
+  }
+
+  function bkDrivePost(body, okText) {
+    if (BK.state !== 'server' || viewOnly()) return;
+    BK.driveBusy = true;
+    render();
+    bkJson('/api/pickle-drive', { method: 'POST', body: JSON.stringify(body), timeout: 15000 }).then(function (doc) {
+      if (doc.status) BK.health.pickleDrive = doc.status;
+      if (!doc.ok) { toast(doc.message || '피클 드라이브 설정을 바꾸지 못했어요', 'alert'); return; }
+      toast(okText);
+    }).catch(function () {
+      toast('피클 드라이브 설정을 바꾸지 못했어요 — 서버 연결을 확인해 주세요', 'alert');
+    }).then(function () {
+      BK.driveBusy = false;
+      render();
+    });
+  }
+
+  function bkDriveToggle() {
+    if (BK.state !== 'server' || viewOnly() || BK.driveBusy) return;
+    var d = driveState() || {};
+    var enable = d.enabled !== true;
+    if (enable && !window.confirm('피클1 몫 요청을 구글 드라이브 폴더로 보낼까요?\n\n요청 글의 전화번호 · 계좌번호 · 동·호수는 가려서 복사하고, 답 폴더에 rN-k.answer.md 로 올린 답만 작업방에 넣습니다.')) return;
+    bkDrivePost({ enabled: enable }, enable ? '피클 드라이브를 켰어요' : '피클 드라이브를 껐어요');
+  }
+
+  function bkDriveSaveFolder() {
+    var input = el('drive-folder');
+    if (!input || BK.state !== 'server' || viewOnly() || BK.driveBusy) return;
+    var value = String(input.value || '').trim();
+    if (!value) { toast('드라이브 폴더 경로를 적어 주세요', 'alert'); return; }
+    bkDrivePost({ folder: value }, '드라이브 폴더를 저장했어요');
+  }
+
   function agentSettingsRows() {
     var ai = (BK.health && BK.health.ai) || {};
     var assignments = ai.agentAccounts;
@@ -1665,6 +1751,7 @@
             agentSettingsRows() +
           '</section>' +
           phoneViewCard() +
+          pickleDriveCard() +
           '<section class="card auto-card">' +
             '<div class="card-head"><h2>' + icon('bolt') + '자율 권한 매트릭스</h2><span class="sub">자동 <b>' + autoN + '</b> · 승인 <b>' + (autonomy.length - autoN) + '</b></span></div>' +
             '<p class="auto-lead">AI 팀이 어디까지 스스로 하고, 어디서 대표님을 부를지 정합니다. <b>되돌리기 힘든 일</b>은 승인을 권장합니다.</p>' +
@@ -2787,6 +2874,8 @@
       case 'account-usage-open': openAccountUsage(); break;
       case 'account-usage-refresh': bkLoadAccountUsage(true); break;
       case 'phone-view-toggle': bkPhoneViewToggle(); break;
+      case 'drive-toggle': bkDriveToggle(); break;
+      case 'drive-folder-save': bkDriveSaveFolder(); break;
       case 'phone-view-copy': {
         var pvUrl = t.getAttribute('data-url') || '';
         copyText(pvUrl).then(function (ok) {
@@ -3071,6 +3160,13 @@
     var t = e.target;
     if (!t || !t.getAttribute) return;
     var act = t.getAttribute('data-act');
+
+    if (act === 'drive-poll') {
+      var dp = Number(t.value);
+      if (!dp) return;
+      bkDrivePost({ pollSec: dp }, '확인 주기를 ' + (dp < 60 ? dp + '초' : (dp / 60) + '분') + '으로 바꿨어요');
+      return;
+    }
 
     if (act === 'sched-interval') {
       var iv = Number(t.value);
@@ -4436,7 +4532,7 @@
   }
 
   var BK_KIND = { sync: '동기화', command: '지시', decision: '결정', runtime: '저장', server: '서버',
-    error: '오류', static: '정적', shift: '교대', loop: '루프', settings: '설정' };
+    error: '오류', static: '정적', shift: '교대', loop: '루프', settings: '설정', drive: '드라이브' };
 
   function bkRenderLog() {
     var list = el('log-list');
