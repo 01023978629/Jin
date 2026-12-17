@@ -211,7 +211,8 @@ except Exception as _watchdog_err:                          # noqa: BLE001
 try:
     import daily_briefing as jin_briefing                   # noqa: E402 — 아침 · 저녁 자동 브리핑(계획 3차)
     BRIEFING = jin_briefing.Briefing(DATA, live=lambda: read_json(live_file(), {}) or {},
-                                     rooms=ROOMS, watchdog_obj=WATCHDOG, schedule=lambda: briefing_times())
+                                     rooms=ROOMS, watchdog_obj=WATCHDOG, drive=PICKLE_DRIVE,
+                                     schedule=lambda: briefing_times())
     BRIEFING.errlog = lambda message: add_log("briefing", "아침·저녁 브리핑 오류", message, ok=False)
 except Exception as _briefing_err:                          # noqa: BLE001
     jin_briefing = None

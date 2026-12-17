@@ -11,7 +11,9 @@
 4) 화면 [지금 브리핑 만들기] 는 미리보기만, [카톡으로 받기] 는 그 슬롯을 오늘 보낸 것으로 남깁니다.
 5) 카톡봇 폴더가 없으면 pending 으로 두고 조용히 넘어갑니다(브리핑 자체는 만듭니다).
 6) 서버: /api/health 의 briefing · GET/POST /api/briefing(만들기 · 보내기 · 설정 · 꺼짐) · 설정 파일 정적 차단.
-7) 화면: 일별 루프 탭의 브리핑 카드가 상태에 맞게 그려집니다(node).
+7) 화면: 일별 루프 탭의 브리핑 카드가 상태에 맞게 그려집니다(node) — 휴대폰 보기(보기 전용)에서는
+   최근 브리핑 · 오늘 발송 상태만 읽고 만들기 · 보내기 · 켜기 버튼은 그리지 않습니다.
+8) 피클 드라이브(rooms_drive)가 켜져 있고 대기 · 오류가 있으면 건수 한 줄을 더합니다(경로는 빼고).
 """
 
 import json
@@ -216,6 +218,96 @@ class TextTest(Base):
         self.assertEqual(db.clean_line("https://github.com/x/y 확인"), "(주소 가림) 확인")
 
 
+class FakeDrive:
+    """rooms_drive.PickleDrive 흉내 — 폴더 경로를 넣어 두어도 브리핑 글에 새면 안 됩니다."""
+
+    def __init__(self, enabled=True, ready=True, waiting=0, folder_error="", last_error="",
+                 folder="G:\\내 드라이브\\Jin_피클"):
+        self.enabled = enabled
+        self.ready = ready
+        self.waiting = waiting
+        self.folder_error = folder_error
+        self.last_error = last_error
+        self.folder = folder
+        self.asked = []
+
+    def status(self, show_folder=True):
+        self.asked.append(show_folder)
+        doc = {"enabled": self.enabled, "ready": self.ready, "pollSec": 30,
+               "folderError": "" if self.ready else self.folder_error,
+               "lastError": self.last_error, "lastAt": "2026-12-18T06:10:00+09:00"}
+        if show_folder:
+            doc["folder"] = self.folder
+        return doc
+
+    def waiting_count(self):
+        return self.waiting
+
+
+class DriveLineTest(Base):
+    """피클 드라이브 — 켜져 있고 대기 · 오류가 있을 때만 건수 한 줄(경로 · 제목 없음)."""
+
+    def build(self, drive):
+        br = db.Briefing(self.data, live=lambda: self.live, rooms=self.store, drive=drive,
+                         notify_dirs=[self.kakao], clock=lambda: self.now.timestamp(),
+                         schedule=lambda: SCHEDULE)
+        return br.build("morning", self.now)
+
+    def test_waiting_requests_are_counted_in_one_line(self):
+        fake = FakeDrive(waiting=2)
+        doc = self.build(fake)
+        self.assertIn("피클 드라이브 — 요청 2건 대기", doc["text"])
+        self.assertEqual(doc["counts"]["drive"]["waiting"], 2)
+        self.assertIs(doc["counts"]["drive"]["enabled"], True)
+        self.assertEqual(fake.asked, [False])                  # 폴더 경로는 받지 않습니다
+        for secret in ("G:\\", "Jin_피클", "내 드라이브"):
+            self.assertNotIn(secret, doc["text"])
+
+    def test_connection_problem_is_one_line_without_path(self):
+        doc = self.build(FakeDrive(ready=False, folder_error="G:\\내 드라이브\\Jin_피클 폴더를 찾지 못했습니다"))
+        self.assertIn("피클 드라이브 — 연결 확인 필요", doc["text"])
+        self.assertNotIn("G:\\", doc["text"])
+        self.assertNotIn("Jin_피클", doc["text"])
+
+    def test_last_error_also_shows_the_line(self):
+        doc = self.build(FakeDrive(last_error="드라이브 폴더를 쓰지 못했습니다 (Permission denied)"))
+        self.assertIn("피클 드라이브 — 연결 확인 필요", doc["text"])
+
+    def test_off_or_no_drive_is_left_out(self):
+        doc = self.build(FakeDrive(enabled=False, waiting=3))
+        self.assertNotIn("피클 드라이브", doc["text"])
+        self.assertIs(doc["counts"]["drive"]["enabled"], False)
+        doc = self.build(None)
+        self.assertNotIn("피클 드라이브", doc["text"])
+        self.assertIsNone(doc["counts"]["drive"])
+
+    def test_on_with_nothing_waiting_is_left_out(self):
+        doc = self.build(FakeDrive())
+        self.assertNotIn("피클 드라이브", doc["text"])
+        self.assertEqual(doc["counts"]["drive"], {"enabled": True, "ready": True, "error": "", "waiting": 0})
+
+    def test_drive_line_sits_after_rooms_and_before_watchdog(self):
+        self.live = live_doc([pr_out()])
+        self.store.create_room("수정타운 15동 604호 배수관", "010-2397-8629 로 연락",
+                               [{"name": "검토", "agent": "pickle1"}])
+        doc = self.build(FakeDrive(waiting=1))
+        lines = doc["text"].split("\n")
+        self.assertLess(next(i for i, x in enumerate(lines) if "답 대기" in x),
+                        next(i for i, x in enumerate(lines) if "피클 드라이브" in x))
+        self.assertLess(next(i for i, x in enumerate(lines) if "피클 드라이브" in x),
+                        next(i for i, x in enumerate(lines) if "자동 감시" in x))
+
+    def test_real_drive_counts_pickle1_waiting_only(self):
+        import rooms_drive
+        self.store.create_room("수정타운 15동 604호 배수관", "010-2397-8629 로 연락",
+                               [{"name": "검토", "agent": "pickle1"}])
+        self.store.create_room("다른 방", "요청", [{"name": "검토", "agent": "claude"}])
+        drive = rooms_drive.PickleDrive(self.data, self.store)
+        self.assertEqual(drive.waiting_count(), 1)            # 피클1 몫만 셉니다
+        self.assertFalse((self.data / "pickle-drive.json").exists())   # 세기만 하고 설정을 만들지 않습니다
+        self.assertFalse((self.data / "요청").exists())
+
+
 class SlotTest(Base):
     def test_due_slot_follows_loop_times(self):
         br = self.make()
@@ -243,6 +335,7 @@ class SlotTest(Base):
 
 
 class SendTest(Base):
+
     def test_one_notice_per_slot_per_day(self):
         br = self.make()
         first = br.tick(at(hour=6, minute=30))
@@ -437,11 +530,11 @@ class LoopCardWiringTest(unittest.TestCase):
 class UiTest(unittest.TestCase):
     """브리핑 카드 — 상태에 맞는 HTML 이 나오는지 (브라우저 없이 node 로 함수만)."""
 
-    def render(self, health, state="server"):
+    def render(self, health, state="server", view_only=False):
         lines = [
             "var BK = { state: %s, briefingBusy: false, health: %s };"
             % (json.dumps(state), json.dumps(health, ensure_ascii=False)),
-            "function viewOnly() { return false; }",
+            "function viewOnly() { return %s; }" % ("true" if view_only else "false"),
             "function el() { return null; }",
             "function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;')"
             ".replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\\\"/g, '&quot;'); }",
@@ -491,6 +584,30 @@ class UiTest(unittest.TestCase):
                                         "sentToday": {}, "latest": {}}})
         self.assertIn("카톡은 미리보기만", out["text"])
         self.assertRegex(out["html"], r'data-act="briefing-send" disabled')
+
+    def test_phone_view_reads_the_briefing_without_buttons(self):
+        """휴대폰 보기에서는 최근 브리핑 · 오늘 발송 상태만 보이고, 바꾸는 버튼은 없습니다."""
+        out = self.render({"briefing": {
+            "enabled": True, "sendKakao": True, "times": {"morning": "06:17", "evening": "18:00"},
+            "sentToday": {"morning": "2026-12-18T06:20:00+09:00", "evening": ""},
+            "latest": {"morning": {"text": "Jin 아침 브리핑 · 12/18(금) 06:17\n열린 PR 1건 · 검사 통과 1\n\n· Jin #3"},
+                       "evening": None}}}, view_only=True)
+        html = out["html"]
+        self.assertIn('id="briefing-card"', html)
+        self.assertIn("Jin #3", html)                       # 최근 아침 브리핑은 읽을 수 있습니다
+        self.assertIn("오늘 카톡 보냄 06:20", html)             # 오늘 발송 상태도 보입니다
+        self.assertIn("아직 만든 브리핑이 없습니다.", html)
+        self.assertNotIn("아래 [지금 브리핑 만들기]", html)
+        for act in ("briefing-make", "briefing-send", "briefing-toggle"):
+            self.assertNotIn('data-act="%s"' % act, html)
+        self.assertNotIn("aria-checked", html)                # 켜고 끄는 스위치도 없습니다
+        self.assertNotIn("<button", html)
+        self.assertIn("보기만", html)
+
+    def test_phone_view_card_survives_a_missing_briefing_block(self):
+        out = self.render({"briefing": None}, view_only=True)
+        self.assertIn('id="briefing-card"', out["html"])
+        self.assertNotIn('data-act="briefing-make"', out["html"])
 
 
 if __name__ == "__main__":

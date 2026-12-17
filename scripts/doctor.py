@@ -14,6 +14,7 @@
   LIVE 데이터          — data/live-state.local.json(이 PC 동기화) 또는 data/live-state.json 이
                          있는지 · 얼마나 오래됐는지 · 형식이 맞는지
   카톡봇               — 켜져 있는지 · 멈춤 · 읽기 오류 난 방 개수 (이름은 내보내지 않음)
+  피클 드라이브 · 자동 감시 · 아침·저녁 브리핑 — 켜짐 · 오류 여부 · 마지막 확인/발송 (읽기만)
   sources/            — 원천 자료가 있는지 (개수만)
   data/ 쓰기 권한      — 런타임 파일을 만들 수 있는지
   포트 바인딩          — 8765 를 이 서버가 쓰는지, 아니면 쓸 수 있는지
@@ -22,6 +23,8 @@
 원칙
   · 절대 경로 · 사용자 이름 · 계정 · 토큰을 밖으로 내보내지 않습니다.
     (경로는 'data/live-state.json' 처럼 저장소 기준 상대 이름만 씁니다.)
+  · 피클 드라이브 · 자동 감시 · 브리핑은 읽기만 합니다 — 드라이브 폴더(G:\\)를 만들거나 쓰지 않고,
+    서버가 켜져 있으면 /api/health 가 들려준 상태를 그대로 씁니다.
   · 없는 도구는 실패(fail)가 아니라 '확인(warn)'으로 두는 항목도 있습니다.
     Jin 은 도구가 없어도 안전 폴백(dry-run · local-check)으로 계속 돕니다.
 """
@@ -29,6 +32,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -55,6 +59,20 @@ SOURCE_MARKERS = [
     "github.json",
     "meta.json",
 ]
+
+# 켜 둔 연결 · 자동화의 설정 · 상태 파일 (읽기만 합니다 — 경로가 들어 있어 HTTP 로는 나가지 않습니다)
+DRIVE_SETTINGS = "pickle-drive.json"
+WATCHDOG_SETTINGS = "watchdog.json"
+WATCHDOG_STATE = "watchdog-state.json"
+BRIEFING_SETTINGS = "briefing.json"
+BRIEFING_STATE = "briefing-state.json"
+
+# 이보다 오래 점검 기록이 없으면 '돌고 있나?' 로 봅니다 (감시 · 브리핑은 60초마다 한 번씩 봅니다)
+STALE_TICK_MIN = 15
+
+# 경로로 보이는 글 — 진단 줄에 싣지 않습니다(드라이브 폴더 · 이 PC 사정)
+_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/][^\s]*|(?:\\\\|//)[^\s]*"
+                      r"|/(?:Users|home|tmp|var|private|root)/[^\s]*)")
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
 
@@ -84,6 +102,41 @@ def _run(args, timeout=12):
 def _first_line(text, limit=70):
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
     return line[:limit]
+
+
+def _clean(text, limit=120):
+    """진단 줄에 싣는 한 줄 — 줄바꿈을 합치고 경로는 가립니다."""
+    t = " ".join(str(text or "").split())
+    t = _PATH_RE.sub("(경로 가림)", t)
+    return t[:limit]
+
+
+def _read_json(path):
+    """설정 · 상태 파일 하나 — 없거나 깨졌으면 None (진단은 계속 돕니다)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _clock_text(stamp):
+    """'2026-12-18T12:03:05+09:00' → '12:03'. 못 읽으면 ''."""
+    text = str(stamp or "")
+    return text[11:16] if len(text) >= 16 and text[10] in "T " else ""
+
+
+def _minutes_since(stamp, now=None):
+    """그 때가 몇 분 전인지 — 못 읽으면 None."""
+    try:
+        dt = datetime.fromisoformat(str(stamp or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=KST)
+    secs = ((now or datetime.now(KST)) - dt).total_seconds()
+    return int(max(0, secs) // 60)
 
 
 # ── 개별 점검 ────────────────────────────────────────────────────────────────
@@ -187,6 +240,121 @@ def check_kakaobot():
     return _row("kakaobot", "카톡봇", status, kakaobot_status.detail_text(s), hint)
 
 
+def check_pickle_drive(health=None):
+    """피클 드라이브 — 켜짐 · 폴더 연결 · 마지막 확인.
+
+    드라이브 폴더(G:\\)는 만들거나 쓰지 않습니다. 서버가 켜져 있으면 /api/health 가 들려준 상태를
+    그대로 쓰고, 꺼져 있으면 설정을 읽고 폴더가 있는지만 봅니다."""
+    live = _health_part(health, "pickleDrive")
+    doc = live if live is not None else _read_json(DATA / DRIVE_SETTINGS)
+    if not isinstance(doc, dict):
+        return _row("drive", "피클 드라이브", WARN, "설정 없음 · 꺼짐",
+                    "켜면 피클1 몫 요청을 드라이브 폴더로 보내고 답을 받아 옵니다")
+    if doc.get("enabled") is not True:
+        return _row("drive", "피클 드라이브", WARN, "꺼짐",
+                    "피클1 몫 요청 · 답을 드라이브로 주고받으려면 설정에서 켜 주세요")
+    poll = doc.get("pollSec")
+    period = ("%d초마다" % poll) if isinstance(poll, int) and not isinstance(poll, bool) and poll > 0 \
+        else "확인 주기는 설정대로"
+    if live is not None:                     # 서버가 보고 있는 상태 그대로
+        if live.get("ready") is not True:
+            why = _clean(live.get("folderError") or "", 90)
+            return _row("drive", "피클 드라이브", WARN, "켜짐 · 드라이브 폴더를 쓸 수 없음",
+                        why or "Drive for desktop 이 켜져 있는지, 폴더 이름이 맞는지 확인해 주세요")
+        at = _clock_text(live.get("lastAt"))
+        err = _clean(live.get("lastError") or "", 90)
+        if err:
+            return _row("drive", "피클 드라이브", WARN,
+                        "켜짐 · 마지막 확인 실패" + (" · " + at if at else ""), err)
+        return _row("drive", "피클 드라이브", OK,
+                    "켜짐 · 연결됨 · " + (("마지막 확인 " + at) if at else "아직 확인 전") + " · " + period,
+                    "")
+    folder = doc.get("folder")
+    if not isinstance(folder, str) or not folder.strip():
+        return _row("drive", "피클 드라이브", WARN, "켜짐 · 폴더가 설정되지 않음",
+                    "드라이브 폴더 경로를 전체 경로로 적어 주세요 (예: G:\\내 드라이브\\Jin_피클)")
+    try:
+        found = Path(folder.strip()).is_dir()          # 읽기만 — 폴더를 만들지 않습니다
+    except OSError:
+        found = False
+    if not found:
+        return _row("drive", "피클 드라이브", WARN, "켜짐 · 드라이브 폴더를 찾지 못함",
+                    "Drive for desktop 이 켜져 있는지, 폴더 이름이 맞는지 확인해 주세요")
+    return _row("drive", "피클 드라이브", OK, "켜짐 · 드라이브 폴더 확인됨 · " + period, "")
+
+
+def check_watchdog(health=None):
+    """자동 감시 — 켜짐 · 쌓인 문제 · 마지막 점검 (읽기만 합니다)."""
+    live = _health_part(health, "watchdog")
+    if live is not None:
+        enabled = live.get("enabled") is True
+        count = int(live.get("count") or 0)
+        summary = _clean(live.get("summary") or "", 60)
+        tick = live.get("lastTickAt") or ""
+    else:
+        saved = _read_json(DATA / WATCHDOG_SETTINGS) or {}
+        state = _read_json(DATA / WATCHDOG_STATE) or {}
+        enabled = saved.get("enabled") is not False        # 기본은 켜짐
+        count = len([i for i in (state.get("issues") or []) if isinstance(i, dict)])
+        summary = ""
+        tick = state.get("lastTickAt") or ""
+    if not enabled:
+        return _row("watchdog", "자동 감시", WARN, "꺼짐",
+                    "켜면 멈춘 작업방 · 연결 오류를 카톡으로 한 번 알립니다")
+    at = _clock_text(tick)
+    mins = _minutes_since(tick) if at else None
+    if not at:
+        return _row("watchdog", "자동 감시", WARN, "켜짐 · 아직 점검 기록 없음",
+                    "server.py 를 켜 두면 60초마다 한 번씩 살펴봅니다")
+    if mins is not None and mins > STALE_TICK_MIN:
+        return _row("watchdog", "자동 감시", WARN, "켜짐 · 마지막 점검 %d분 전" % mins,
+                    "감시 스레드가 멈췄는지 확인해 주세요 — server.py 를 다시 켜면 다시 돕니다")
+    if count:
+        return _row("watchdog", "자동 감시", WARN,
+                    "켜짐 · 문제 %d건 · 마지막 점검 %s" % (count, at),
+                    summary or "Jin 화면 → 설정 → 자동 감시에서 확인해 주세요")
+    return _row("watchdog", "자동 감시", OK, "켜짐 · 이상 없음 · 마지막 점검 %s" % at, "")
+
+
+def check_briefing(health=None):
+    """아침·저녁 브리핑 — 켜짐 · 슬롯 시각 · 오늘 발송 · 마지막 점검 (읽기만 합니다)."""
+    live = _health_part(health, "briefing")
+    times = {}
+    sent = {}
+    if live is not None:
+        enabled = live.get("enabled") is True
+        kakao = live.get("sendKakao") is not False
+        times = live.get("times") if isinstance(live.get("times"), dict) else {}
+        sent = live.get("sentToday") if isinstance(live.get("sentToday"), dict) else {}
+        tick = live.get("lastTickAt") or ""
+    else:
+        saved = _read_json(DATA / BRIEFING_SETTINGS) or {}
+        state = _read_json(DATA / BRIEFING_STATE) or {}
+        enabled = saved.get("enabled") is not False        # 기본은 켜짐
+        kakao = saved.get("sendKakao") is not False
+        tick = state.get("lastTickAt") or ""
+    if not enabled:
+        return _row("briefing", "아침·저녁 브리핑", WARN, "꺼짐",
+                    "켜면 아침 점검 · 저녁 검수 시각에 맞춰 카톡 한 장을 남깁니다")
+    at = _clock_text(tick)
+    mins = _minutes_since(tick) if at else None
+    if not at:
+        return _row("briefing", "아침·저녁 브리핑", WARN, "켜짐 · 아직 점검 기록 없음",
+                    "server.py 를 켜 두면 60초마다 시각을 보고 때가 되면 한 장 보냅니다")
+    bits = []
+    for slot, label in (("morning", "아침"), ("evening", "저녁")):
+        when = times.get(slot) if isinstance(times, dict) else ""
+        if when:
+            bits.append("%s %s %s" % (label, _clean(when, 5), "보냄" if sent.get(slot) else "대기"))
+    if kakao is False:
+        bits.append("카톡은 미리보기만")
+    detail = "켜짐" + (" · " + " · ".join(bits) if bits else "")
+    if mins is not None and mins > STALE_TICK_MIN:
+        return _row("briefing", "아침·저녁 브리핑", WARN, detail + " · 점검 %d분 전" % mins,
+                    "브리핑 스레드가 멈췄는지 확인해 주세요 — server.py 를 다시 켜면 다시 돕니다")
+    return _row("briefing", "아침·저녁 브리핑", OK, detail + " · 점검 " + at, "")
+
+
 def check_write():
     tmp = DATA / ".doctor-write.tmp"
     try:
@@ -212,6 +380,23 @@ def _http_get(url, timeout=1.5):
         return e.code, ""
     except Exception:                                     # noqa: BLE001
         return None, ""
+
+
+def _health_doc(port, timeout=2.5):
+    """서버가 켜져 있으면 /api/health 를 그대로 읽어 둡니다 — 피클 드라이브 · 감시 · 브리핑 상태가
+    이미 들어 있습니다. 꺼져 있거나 못 읽으면 None (그때는 설정 · 상태 파일만 읽습니다)."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/health" % port, timeout=timeout) as r:
+            raw = r.read(512 * 1024)
+        doc = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:                                     # noqa: BLE001 — 서버가 없으면 그냥 넘어갑니다
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _health_part(health, key):
+    part = (health or {}).get(key) if isinstance(health, dict) else None
+    return part if isinstance(part, dict) else None
 
 
 def check_port(port):
@@ -247,6 +432,7 @@ def check_http_guard(port, server_up):
 
 
 def run_checks(port=8765):
+    health = _health_doc(port)               # 서버가 켜져 있으면 그 상태를 그대로 씁니다
     checks = [
         check_python(),
         check_git(),
@@ -256,6 +442,9 @@ def run_checks(port=8765):
         check_live(),
         check_sources(),
         check_kakaobot(),
+        check_pickle_drive(health),
+        check_watchdog(health),
+        check_briefing(health),
         check_write(),
     ]
     port_row, server_up = check_port(port)
