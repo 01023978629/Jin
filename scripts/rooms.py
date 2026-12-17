@@ -48,11 +48,15 @@ VIA_RE = re.compile(r"^\s*<!--\s*jin-via:\s*(?P<via>[a-z]{2,10})\s*-->\s*\n?")
 # 작업방에 세울 수 있는 에이전트. CLI 가 있는 AI 도 기본은 수신함으로만 주고받습니다.
 # "cli": True 인 에이전트는 작업방의 '자동 실행'을 켜면 Jin 이 CLI 로 직접 부를 수 있습니다(scripts/rooms_runner.py).
 # 피클은 한 앱에 피클 ID 하나만 로그인되므로, 피클2~4 는 휴대폰 등 다른 기기 · 다른 ID 를 뜻합니다.
+# 다츠1~3 은 코덱스 앱 왼쪽 목록의 '다츠'(Dots) 대화방입니다. 피클과 다츠는 CLI 가 없어 수신함으로만 주고받습니다.
 AGENTS = [
     {"id": "claude", "name": "클로드", "short": "클", "where": "Claude Code · 이 PC", "cli": True},
     {"id": "codex", "name": "코덱스1", "short": "코1", "where": "코덱스 앱 · 첫째 GPT 계정", "cli": True},
     {"id": "codex2", "name": "코덱스2", "short": "코2", "where": "코덱스 앱 · 둘째 GPT 계정", "cli": True},
     {"id": "codex3", "name": "코덱스3", "short": "코3", "where": "코덱스 앱 · 셋째 GPT 계정", "cli": True},
+    {"id": "dots1", "name": "다츠1", "short": "다1", "where": "코덱스1 앱 '다츠'"},
+    {"id": "dots2", "name": "다츠2", "short": "다2", "where": "코덱스2 앱 '다츠'"},
+    {"id": "dots3", "name": "다츠3", "short": "다3", "where": "코덱스3 앱 '다츠'"},
     {"id": "pickle1", "name": "피클1", "short": "피1", "where": "이 PC 피클 앱", "open": "pickle-desktop:"},
     {"id": "pickle2", "name": "피클2", "short": "피2", "where": "다른 기기 · 다른 피클 ID"},
     {"id": "pickle3", "name": "피클3", "short": "피3", "where": "다른 기기 · 다른 피클 ID"},

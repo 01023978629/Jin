@@ -3044,6 +3044,7 @@ html:not([data-theme="dark"]){--ink-3:#647186}
 .rm-ava-claude{background:#c2643b}
 .rm-ava-codex{background:#2a3446}
 .rm-ava-pickle{background:#1f9d55}
+.rm-ava-dots{background:#6b4bb8}
 .rm-tabs{display:flex;gap:16px;border-bottom:1px solid var(--line)}
 .rm-tabs button{padding:8px 2px;font-size:13px;font-weight:700;color:var(--ink-3);border-bottom:2px solid transparent;margin-bottom:-1px}
 .rm-tabs button.on{color:var(--violet);border-bottom-color:var(--violet)}
