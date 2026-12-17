@@ -174,12 +174,16 @@ class CopyRequestTest(DriveBase):
             self.assertNotIn(raw, text)
         self.assertIn("OO동 OO호", text)
 
+    @unittest.skipUnless(rooms_drive.ai_runner is not None, "가림 모듈(ai_runner)을 불러오지 못했습니다")
     def test_business_contact_is_masked_in_the_copy_too(self):
-        self.pickle_room(request="대표 연락 010-2397-8629 로 문자 주세요")
-        self.enable()
-        self.drive.tick()
+        """가림 함수가 일부러 남겨 두는 '허용 연락처'도 드라이브 복사본에서는 가립니다."""
+        self.pickle_room(request="대표 연락 010-9876-5432 로 문자 주세요")
+        with patch.object(rooms_drive.ai_runner, "allowed_contact", return_value="010-9876-5432"):
+            self.enable()
+            self.drive.tick()
         text = "".join(p.read_text(encoding="utf-8") for p in self.req_dir().glob("*.md"))
-        self.assertNotIn("010-2397-8629", text)
+        self.assertNotIn("010-9876-5432", text)
+        self.assertIn("***-***-****", text)
 
     def test_mask_copy_keeps_dates(self):
         text = rooms_drive.mask_copy("2026-12-17 오후 3시 · 2026.12.18 마감 · 12/19 현장")
