@@ -42,6 +42,21 @@ def make_store(tmp):
     return rooms.RoomStore(data)
 
 
+def stub_default_folder(path, folder):
+    """서버 사본의 rooms_drive.py 에서 DEFAULT_FOLDER 한 줄을 folder 로 바꿉니다.
+
+    윈도우 경로의 역슬래시를 re.sub 의 치환 문자열이 먹지 않도록 함수로 바꿔 넣습니다
+    (그대로 넣으면 역슬래시가 이스케이프로 읽혀 사본 모듈이 문법 오류로 죽습니다).
+    """
+    text, n = re.subn(r"(?m)^DEFAULT_FOLDER = .*$",
+                      lambda m: "DEFAULT_FOLDER = %r" % str(folder),
+                      path.read_text(encoding="utf-8"), count=1)
+    if n != 1:
+        raise AssertionError("사본에서 DEFAULT_FOLDER 줄을 찾지 못했습니다: %s" % path)
+    path.write_text(text, encoding="utf-8")
+    return str(folder)
+
+
 class DriveBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="jin-drive-")
@@ -404,13 +419,7 @@ class ApiTest(unittest.TestCase):
         # 서버 사본의 기본 폴더를 '없는 임시 경로'로 바꿉니다 — 서버가 뜨는 순간 /api/health 가
         # 드라이브 상태를 보고 폴더를 만들기 때문에, 그대로 두면 대표님 PC 의 실제 G:\ 를 건드립니다.
         cls.default_folder = str(Path(cls._tmp.name) / "G_drive" / "Jin_피클")
-        stub = cls.base / "scripts" / "rooms_drive.py"
-        text, n = re.subn(r"(?m)^DEFAULT_FOLDER = .*$",
-                          "DEFAULT_FOLDER = %r" % cls.default_folder,
-                          stub.read_text(encoding="utf-8"), count=1)
-        if n != 1:
-            raise AssertionError("서버 사본에서 DEFAULT_FOLDER 줄을 찾지 못했습니다")
-        stub.write_text(text, encoding="utf-8")
+        stub_default_folder(cls.base / "scripts" / "rooms_drive.py", cls.default_folder)
         cls.srv = test_api.ServerProcess(cls.base, worker=False)
 
     @classmethod
@@ -541,6 +550,27 @@ class CardTest(unittest.TestCase):
         out = self.render({"enabled": True, "ready": True, "folder": "/tmp/drive", "pollSec": 30})
         self.assertEqual(out["none"], "상태를 읽지 못했어요")
 
+
+
+class StubFolderTest(unittest.TestCase):
+    """사본의 기본 폴더를 바꾸는 도우미 — 윈도우 경로(G:\…)도 글자 그대로 살아 있는지."""
+
+    def test_windows_path_survives_as_a_python_literal(self):
+        folder = "D:\\a\\Jin_피클\\G_drive\\Jin_피클"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rooms_drive.py"
+            path.write_text('DEFAULT_FOLDER = "G:\\\\내 드라이브\\\\Jin_피클"          # 기본 경로\n', encoding="utf-8")
+            stub_default_folder(path, folder)
+            ns = {}
+            exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), ns)   # 문법이 살아 있는지
+        self.assertEqual(ns["DEFAULT_FOLDER"], folder)
+
+    def test_missing_line_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rooms_drive.py"
+            path.write_text("OTHER = 1\n", encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                stub_default_folder(path, "/tmp/x")
 
 
 class NamingTest(unittest.TestCase):
