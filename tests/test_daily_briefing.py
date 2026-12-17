@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Jin 아침·저녁 자동 브리핑(scripts/daily_briefing.py) 검사 — 계획 3차.
+
+1) 설정 기본값은 켜짐 · 카톡 보냄 · 시각은 5단계 시간표(2단계 아침 점검 · 4단계 저녁 검수·승인)를 따릅니다.
+   값이 틀리면 BriefingError 로 돌려줍니다.
+2) ① 열린 PR · 검사 통과/실패/대기 · 오늘 머지 ② 답 · 승인 대기 · 멈춘 작업방 ③ 감시 스냅샷을
+   방 제목 · 동·호수 · 전화번호 · 경로 없이 저장소 · 번호 · 건수로만 모읍니다.
+3) 같은 날짜의 같은 슬롯은 하루 한 번만 카톡으로 갑니다(서버를 다시 켜도 다시 보내지 않습니다).
+   하루가 지나면 그날 가장 최근 슬롯 하나만 보냅니다.
+4) 화면 [지금 브리핑 만들기] 는 미리보기만, [카톡으로 받기] 는 그 슬롯을 오늘 보낸 것으로 남깁니다.
+5) 카톡봇 폴더가 없으면 pending 으로 두고 조용히 넘어갑니다(브리핑 자체는 만듭니다).
+6) 서버: /api/health 의 briefing · GET/POST /api/briefing(만들기 · 보내기 · 설정 · 꺼짐) · 설정 파일 정적 차단.
+7) 화면: 일별 루프 탭의 브리핑 카드가 상태에 맞게 그려집니다(node).
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import daily_briefing as db     # noqa: E402
+import rooms                   # noqa: E402
+import test_api                # noqa: E402
+
+KST = timezone(timedelta(hours=9))
+NODE = shutil.which("node")
+APP = (ROOT / "app.js").read_text(encoding="utf-8")
+SCHEDULE = {"morning": "06:17", "evening": "18:00"}
+
+
+def at(day=18, hour=6, minute=30, month=12):
+    return datetime(2026, month, day, hour, minute, tzinfo=KST)
+
+
+def live_doc(open_prs=None, merged=None):
+    """LIVE 상태 흉내 — PR 결과물만 있으면 됩니다."""
+    outs = []
+    for pr in (open_prs or []):
+        outs.append(pr)
+    for pr in (merged or []):
+        outs.append(pr)
+    return {"outputs": outs}
+
+
+def pr_out(repo="Jin", n=34, checks=None, draft=False, status="working", at_text="12/17 22:10",
+           merged_sub=""):
+    return {"type": "pr", "repo": repo, "prNumber": str(n), "status": status, "at": at_text,
+            "draft": draft, "sub": merged_sub or ("%s #%s · 검토 대기" % (repo, n)),
+            "pr": {"checks": checks or []}}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="jin-briefing-")
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.data = self.tmp / "data"
+        self.data.mkdir()
+        self.kakao = self.tmp / "mm-kakaobot"
+        (self.kakao / "data" / "requests").mkdir(parents=True)
+        self.now = at()
+        self.live = live_doc([pr_out()])
+        self.store = rooms.RoomStore(self.data)
+
+    def make(self, schedule=SCHEDULE, now=None):
+        """시각을 고정한 Briefing — 지금 만든 자료를 그대로 봅니다."""
+        fixed = (now or self.now).timestamp()
+        return db.Briefing(self.data, live=lambda: self.live, rooms=self.store, notify_dirs=[self.kakao],
+                           clock=lambda: fixed, schedule=(lambda: schedule) if schedule else None)
+
+    def notices(self):
+        return sorted((self.kakao / "data" / "requests").glob("pickle1-notice-*.json"))
+
+    def notice_texts(self):
+        out = []
+        for path in self.notices():
+            out.append(json.loads(path.read_text(encoding="utf-8"))["args"]["text"])
+        return out
+
+
+class SettingsTest(Base):
+    def test_defaults_follow_loop_schedule(self):
+        br = self.make()
+        st = br.settings()
+        self.assertIs(st["enabled"], True)
+        self.assertIs(st["sendKakao"], True)
+        times, source = br.times()
+        self.assertEqual(times, {"morning": "06:17", "evening": "18:00"})
+        self.assertEqual(source, "schedule")
+        self.assertFalse((self.data / "briefing.json").exists())   # 바꾸기 전에는 파일을 만들지 않습니다
+
+    def test_without_schedule_uses_defaults(self):
+        br = self.make(schedule=None)
+        times, source = br.times()
+        self.assertEqual(times, db.DEFAULT_TIMES)
+        self.assertEqual(source, "default")
+
+    def test_screen_times_override_schedule(self):
+        br = self.make()
+        st = br.update_settings(morning_at="08:30", evening_at="19:05")
+        self.assertEqual(st["morningAt"], "08:30")
+        self.assertEqual(st["eveningAt"], "19:05")
+        times, source = br.times()
+        self.assertEqual(times, {"morning": "08:30", "evening": "19:05"})
+        self.assertEqual(source, "setting")
+        st = br.update_settings(morning_at="")            # 비우면 다시 시간표를 따릅니다
+        self.assertEqual(st["morningAt"], "")
+        self.assertEqual(br.times()[0]["morning"], "06:17")
+
+    def test_bad_values_are_rejected(self):
+        br = self.make()
+        with self.assertRaises(db.BriefingError):
+            br.update_settings(enabled="yes")
+        with self.assertRaises(db.BriefingError):
+            br.update_settings(send_kakao=1)
+        with self.assertRaises(db.BriefingError):
+            br.update_settings(morning_at="25:99")
+        with self.assertRaises(db.BriefingError):
+            br.update_settings(poll_sec=1)
+        self.assertIs(br.settings()["enabled"], True)
+
+
+class CollectTest(Base):
+    def test_pr_stats_counts_and_repo_summary(self):
+        outputs = [
+            pr_out("Jin", 34, checks=[{"name": "linux", "ok": True}, {"name": "win", "ok": True}]),
+            pr_out("Jin", 35, checks=[{"name": "linux", "ok": False}], draft=True),
+            pr_out("manmool", 281, checks=[{"name": "linux", "ok": None}]),
+            pr_out("manmool", 282, checks=[]),
+            pr_out("Jin", 30, status="done", at_text="12/18 09:10", merged_sub="Jin #30 · 머지됨"),
+            pr_out("Jin", 29, status="done", at_text="12/16 10:00", merged_sub="Jin #29 · 머지됨"),
+            {"type": "note", "title": "PR 아님"},
+        ]
+        prs = db.pr_stats(outputs, self.now)
+        self.assertEqual(prs["open"], 4)
+        self.assertEqual(prs["draft"], 1)
+        self.assertEqual(prs["pass"], 1)
+        self.assertEqual(prs["fail"], 1)
+        self.assertEqual(prs["pending"], 1)
+        self.assertEqual(prs["pendingChecks"], 1)
+        self.assertEqual(prs["mergedToday"], 1)                 # 어제(16일) 머지는 오늘로 세지 않습니다
+        repos = dict(prs["repos"])
+        self.assertEqual(repos["Jin"], {"open": 2, "pass": 1, "fail": 1, "pending": 0})
+        self.assertEqual(repos["manmool"], {"open": 2, "pass": 0, "fail": 0, "pending": 1})
+        self.assertIn("Jin #34", prs["items"])
+        self.assertIn("Jin #35 초안", prs["items"])
+
+    def test_room_stats_counts_waiting_review_and_stale(self):
+        old = (self.now - timedelta(hours=3)).isoformat(timespec="seconds")
+        items = [
+            {"id": "r1", "status": "running", "step": 1, "stepStatus": "waiting", "lastAt": old},
+            {"id": "r2", "status": "running", "step": 2, "stepStatus": "review", "lastAt": old},
+            {"id": "r3", "status": "done", "step": 3, "stepStatus": "done", "lastAt": old},
+            {"id": "r4", "status": "stopped", "step": 1, "stepStatus": "waiting", "lastAt": old},
+        ]
+        out = db.room_stats(items, self.now.timestamp(), 30)
+        self.assertEqual(out["waiting"], 1)
+        self.assertEqual(out["review"], 1)
+        self.assertEqual(out["stale"], 2)                      # 끝난 · 중단한 방은 '멈춤'이 아닙니다
+
+    def test_real_rooms_store_is_counted(self):
+        room = self.store.create_room("수정타운 15동 604호 배수관", "010-2397-8629 로 연락",
+                                      [{"name": "검토", "agent": "pickle1"}])
+        br = self.make()
+        prs, rooms_doc, wd = br.collect(self.now)
+        self.assertEqual(rooms_doc["waiting"], 1)
+        self.assertIsNone(wd)                                  # 감시 객체가 없으면 None
+        self.assertIn(self.store.watch_rooms()[0]["id"], [room["id"]])
+
+
+class TextTest(Base):
+    def test_morning_text_has_numbers_not_titles(self):
+        room = self.store.create_room("수정타운 15동 604호 배수관", "010-2397-8629 로 연락",
+                                      [{"name": "검토", "agent": "pickle1"}])
+        self.live = live_doc([pr_out("Jin", 34, checks=[{"name": "linux", "ok": True}])])
+        br = self.make()
+        doc = br.build("morning", self.now)
+        text = doc["text"]
+        self.assertTrue(text.startswith("Jin 아침 브리핑 · 12/18(금) 06:17"))
+        self.assertIn("열린 PR 1건", text)
+        self.assertIn("Jin #34", text)
+        self.assertIn("답 대기 1곳", text)
+        for secret in ("수정타운", "604", "010-2397-8629", "2397", "배수관"):
+            self.assertNotIn(secret, text)
+        self.assertNotIn("C:\\", text)
+        # 방 id 는 상태 파일에도, 글에도 제목 대신 들어가지 않습니다(건수만 셉니다).
+        self.assertNotIn(room["title"], text)
+
+    def test_evening_text_shows_today_merge(self):
+        self.live = live_doc([pr_out("Jin", 34)], merged=[pr_out("Jin", 30, status="done",
+                                                                 at_text="12/18 09:10",
+                                                                 merged_sub="Jin #30 · 머지됨")])
+        br = self.make()
+        text = br.build("evening", self.now).get("text")
+        doc = br.build("evening", at(hour=18, minute=30))
+        self.assertIn("오늘 머지 1건", doc["text"])
+        self.assertIn("저녁 브리핑", doc["text"])
+        self.assertLessEqual(len(doc["text"]), db.TEXT_MAX)
+        self.assertIsInstance(text, str)
+
+    def test_hanging_lines_are_masked(self):
+        self.assertEqual(db.clean_line("C:\\Users\\jin\\data\\rooms.json 열림"), "(경로 가림) 열림")
+        self.assertEqual(db.clean_line("010-2397-8629 로 연락"), "(번호 가림) 로 연락")
+        self.assertEqual(db.clean_line("101동 1001호 공사"), "(동·호수 가림) (동·호수 가림) 공사")
+        self.assertEqual(db.clean_line("https://github.com/x/y 확인"), "(주소 가림) 확인")
+
+
+class SlotTest(Base):
+    def test_due_slot_follows_loop_times(self):
+        br = self.make()
+        self.assertEqual(br.due_slot(at(hour=5, minute=0)), "")
+        self.assertEqual(br.due_slot(at(hour=6, minute=17)), "morning")
+        self.assertEqual(br.due_slot(at(hour=12, minute=0)), "morning")
+        self.assertEqual(br.due_slot(at(hour=18, minute=0)), "evening")
+        self.assertEqual(br.due_slot(at(hour=23, minute=59)), "evening")
+
+    def test_screen_times_move_the_slot(self):
+        br = self.make()
+        br.update_settings(morning_at="08:30", evening_at="19:00")
+        self.assertEqual(br.due_slot(at(hour=7, minute=0)), "")
+        self.assertEqual(br.due_slot(at(hour=8, minute=31)), "morning")
+        self.assertEqual(br.due_slot(at(hour=18, minute=30)), "morning")
+        self.assertEqual(br.due_slot(at(hour=19, minute=1)), "evening")
+
+    def test_off_sends_nothing(self):
+        br = self.make()
+        br.update_settings(enabled=False)
+        self.assertEqual(br.due_slot(at(hour=20)), "")
+        res = br.tick(at(hour=20))
+        self.assertEqual(res["skipped"], "off")
+        self.assertEqual(self.notices(), [])
+
+
+class SendTest(Base):
+    def test_one_notice_per_slot_per_day(self):
+        br = self.make()
+        first = br.tick(at(hour=6, minute=30))
+        self.assertEqual(first["slot"], "morning")
+        self.assertTrue(first["sent"])
+        self.assertEqual(len(self.notices()), 1)
+        text = self.notice_texts()[0]
+        self.assertIn("아침 브리핑", text)
+        self.assertIn("Jin #34", text)
+        again = br.tick(at(hour=9, minute=0))
+        self.assertEqual(again["slot"], "")
+        self.assertEqual(len(self.notices()), 1)
+        evening = br.tick(at(hour=18, minute=5))
+        self.assertEqual(evening["slot"], "evening")
+        self.assertEqual(len(self.notices()), 2)
+
+    def test_restart_does_not_send_again(self):
+        self.make().tick(at(hour=6, minute=30))
+        self.assertEqual(len(self.notices()), 1)
+        restarted = self.make()                          # 서버를 다시 켠 것과 같습니다(같은 data 폴더)
+        res = restarted.tick(at(hour=7, minute=0))
+        self.assertEqual(res["slot"], "")
+        self.assertEqual(len(self.notices()), 1)
+        state = json.loads((self.data / "briefing-state.json").read_text(encoding="utf-8"))
+        self.assertIn("2026-12-18", state["sent"])
+        self.assertTrue(state["sent"]["2026-12-18"]["morning"]["sentAt"])
+
+    def test_missed_day_sends_only_the_latest_slot(self):
+        br = self.make()
+        res = br.tick(at(hour=21, minute=0))             # 하루 종일 PC 가 꺼져 있었다면
+        self.assertEqual(res["slot"], "evening")         # 아침 · 저녁을 두 장 보내지 않습니다
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_missing_kakao_folder_stays_pending_then_retries(self):
+        br = db.Briefing(self.data, live=lambda: self.live, rooms=self.store,
+                         notify_dirs=[self.tmp / "없음"], clock=lambda: self.now.timestamp(),
+                         schedule=lambda: SCHEDULE)
+        res = br.tick(at(hour=6, minute=30))
+        self.assertTrue(res["pending"])
+        self.assertFalse(res["sent"])
+        self.assertEqual(self.notices(), [])
+        entry = br.sent_today(at(hour=6, minute=30))["morning"]
+        self.assertIs(entry["pending"], True)
+        self.assertEqual(br.due_slot(self.now.replace(second=30)), "")   # 30초 뒤에는 아직
+        retry = br.due_slot(self.now.replace(minute=31, second=1))       # 60초가 지나야 다시
+        self.assertEqual(retry, "morning")
+
+    def test_kakao_off_keeps_preview_only(self):
+        br = self.make()
+        br.update_settings(send_kakao=False)
+        res = br.tick(at(hour=6, minute=30))
+        self.assertEqual(res["skipped"], "kakao_off")
+        self.assertEqual(self.notices(), [])
+        latest = br.status(at(hour=6, minute=40))["latest"]["morning"]
+        self.assertIn("아침 브리핑", latest["text"])
+        self.assertEqual(br.tick(at(hour=7, minute=0))["slot"], "")   # 같은 슬롯을 다시 만들지 않습니다
+
+
+class ManualTest(Base):
+    def test_build_only_does_not_send(self):
+        br = self.make()
+        doc = br.build_now("auto")
+        self.assertEqual(doc["slot"], "morning")
+        self.assertIn("아침 브리핑", doc["title"])
+        self.assertEqual(self.notices(), [])
+        self.assertIsNotNone(br.status()["latest"]["morning"])
+
+    def test_send_now_marks_the_slot_and_blocks_the_scheduled_one(self):
+        br = self.make()
+        doc = br.build_now("evening", send=True)
+        self.assertTrue(doc["send"]["ok"])
+        self.assertTrue(doc["send"]["sentAt"])
+        self.assertEqual(len(self.notices()), 1)
+        res = br.tick(at(hour=18, minute=5))
+        self.assertEqual(res["slot"], "")
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_bad_slot_is_rejected(self):
+        br = self.make()
+        with self.assertRaises(db.BriefingError):
+            br.build_now("noon")
+
+
+class ServerApiTest(unittest.TestCase):
+    """/api/health · /api/briefing — 저장소 사본의 server.py 를 --no-worker 로 띄워 확인합니다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.base = test_api.make_copy(Path(cls._tmp.name))
+        (cls.base / "data" / "briefing.json").write_text('{"note": "FAKE-BRIEFING"}', encoding="utf-8")
+        (cls.base / "data" / "briefing-state.json").write_text('{"note": "FAKE-BRIEFING-STATE"}',
+                                                               encoding="utf-8")
+        cls.srv = test_api.ServerProcess(cls.base, worker=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+        cls._tmp.cleanup()
+
+    def test_health_has_briefing_block(self):
+        status, doc = self.srv.json("/api/health")
+        self.assertEqual(status, 200)
+        self.assertIn("briefing", doc)
+        self.assertIs(doc["briefing"]["enabled"], True)
+        self.assertIs(doc["briefing"]["sendKakao"], True)
+        self.assertEqual(doc["briefing"]["times"]["morning"], "06:17")
+        self.assertEqual(doc["briefing"]["times"]["evening"], "18:00")
+
+    def test_get_status(self):
+        status, doc = self.srv.json("/api/briefing")
+        self.assertEqual(status, 200)
+        b = doc["briefing"]
+        self.assertIn("summary", b)
+        self.assertIn("latest", b)
+        self.assertIn("sentToday", b)
+
+    def test_build_preview_then_status_shows_it(self):
+        status, doc = self.srv.json("/api/briefing", "POST", {"build": True, "slot": "morning"})
+        self.assertEqual(status, 200)
+        built = doc["built"]
+        self.assertIn("아침 브리핑", built["text"])
+        self.assertIn("Jin #3", built["text"])                 # 커밋된 LIVE 의 열린 PR
+        self.assertNotIn("send", built)                        # 미리보기는 카톡을 보내지 않습니다
+        self.assertIn("morning", doc["briefing"]["latest"])
+
+    def test_build_and_send_without_kakao_folder(self):
+        status, doc = self.srv.json("/api/briefing", "POST",
+                                    {"build": True, "slot": "evening", "send": True})
+        self.assertEqual(status, 200)
+        send = doc["built"]["send"]
+        self.assertFalse(send["ok"])                           # 이 사본에는 카톡봇 폴더가 없습니다
+        self.assertTrue(send["pending"] or send["why"])
+
+    def test_save_settings_and_reject_bad_values(self):
+        status, doc = self.srv.json("/api/briefing", "POST", {"morningAt": "08:30", "sendKakao": False})
+        self.assertEqual(status, 200)
+        self.assertEqual(doc["briefing"]["times"]["morning"], "08:30")
+        self.assertIs(doc["briefing"]["sendKakao"], False)
+        status, doc = self.srv.json("/api/briefing", "POST", {"morningAt": "25:99"})
+        self.assertEqual(status, 400)
+        self.assertEqual(doc["error"], "bad_morningAt")
+        self.assertEqual(doc["briefing"]["times"]["morning"], "08:30")   # 틀린 값은 저장하지 않습니다
+        status, doc = self.srv.json("/api/briefing", "POST", {"morningAt": ""})
+        self.assertEqual(status, 200)
+        self.assertEqual(doc["briefing"]["times"]["morning"], "06:17")   # 다시 시간표를 따릅니다
+
+    def test_settings_files_are_not_served(self):
+        status, _ = self.srv.get("/data/briefing.json")
+        self.assertEqual(status, 404)
+        status, _ = self.srv.get("/data/briefing-state.json")
+        self.assertEqual(status, 404)
+
+
+def js_function(name):
+    """app.js 의 `function name(...) { … }` 하나를 그대로 떼어 냅니다 (중괄호 짝으로 끝을 찾음)."""
+    m = re.search(r"(?m)^  function %s\(" % re.escape(name), APP)
+    if not m:
+        raise AssertionError("app.js 에 함수가 없습니다: %s" % name)
+    start = m.start()
+    i = APP.index("{", m.end() - 1)
+    depth = 0
+    while i < len(APP):
+        if APP[i] == "{":
+            depth += 1
+        elif APP[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return APP[start:i + 1]
+        i += 1
+    raise AssertionError("함수가 닫히지 않았습니다: %s" % name)
+
+
+class LoopCardWiringTest(unittest.TestCase):
+    """일별 루프 탭이 브리핑 카드를 그리고, 버튼이 실제 함수에 이어지는지 (문자열 확인)."""
+
+    def test_card_is_rendered_on_today(self):
+        self.assertIn("(isToday ? briefingCard() : '')", APP)
+
+    def test_buttons_call_handlers(self):
+        for act, fn in (("briefing-toggle", "bkBriefingToggle"),
+                        ("briefing-make", "bkBriefingMake"),
+                        ("briefing-send", "bkBriefingSend")):
+            self.assertIn("data-act=\"%s\"" % act, APP)
+            self.assertIn("case '%s': %s(); break;" % (act, fn), APP)
+
+    def test_status_is_refreshed(self):
+        self.assertIn("bkLoadBriefing()", APP)
+
+
+@unittest.skipUnless(NODE, "node 가 없어 화면 함수를 실행하지 않습니다")
+class UiTest(unittest.TestCase):
+    """브리핑 카드 — 상태에 맞는 HTML 이 나오는지 (브라우저 없이 node 로 함수만)."""
+
+    def render(self, health, state="server"):
+        lines = [
+            "var BK = { state: %s, briefingBusy: false, health: %s };"
+            % (json.dumps(state), json.dumps(health, ensure_ascii=False)),
+            "function viewOnly() { return false; }",
+            "function el() { return null; }",
+            "function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;')"
+            ".replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\\\"/g, '&quot;'); }",
+            "function icon() { return ''; }",
+            js_function("briefingState"),
+            js_function("briefingStatusText"),
+            js_function("briefingBlock"),
+            js_function("briefingCard"),
+            "process.stdout.write(JSON.stringify({ html: briefingCard(),"
+            " text: briefingStatusText(BK.health.briefing), none: briefingStatusText(null) }));",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.js"
+            path.write_text("\n".join(lines), encoding="utf-8")
+            done = subprocess.run([NODE, str(path)], capture_output=True, timeout=60)
+        if done.returncode != 0:
+            raise AssertionError(done.stderr.decode("utf-8", "replace"))
+        return json.loads(done.stdout.decode("utf-8"))
+
+    def test_card_with_latest_text(self):
+        out = self.render({"briefing": {
+            "enabled": True, "sendKakao": True, "times": {"morning": "06:17", "evening": "18:00"},
+            "sentToday": {"morning": "2026-12-18T06:20:00+09:00", "evening": ""},
+            "latest": {"morning": {"text": "Jin 아침 브리핑 · 12/18(금) 06:17\n열린 PR 1건 · 검사 통과 1\n· Jin #3"},
+                       "evening": None}}})
+        html = out["html"]
+        self.assertIn('id="briefing-card"', html)
+        self.assertIn('aria-checked="true"', html)
+        self.assertIn("Jin #3", html)
+        self.assertIn("오늘 카톡 보냄 06:20", html)
+        self.assertIn("아직 만든 브리핑이 없습니다", html)      # 저녁은 아직
+        self.assertIn('data-act="briefing-make"', html)
+        self.assertIn("아침 06:17 보냄 · 저녁 18:00 대기", out["text"])
+
+    def test_off_and_static_cards(self):
+        out = self.render({"briefing": {"enabled": False, "sendKakao": True, "times": {},
+                                        "sentToday": {}, "latest": {}}})
+        self.assertIn('aria-checked="false"', out["html"])
+        self.assertEqual(out["text"], "꺼짐")
+        out = self.render({"briefing": None}, state="static")
+        self.assertIn("server.py 를 켜면", out["html"])
+        self.assertEqual(out["none"], "서버를 켜면 쓸 수 있어요")
+
+    def test_preview_only_disables_kakao_button(self):
+        out = self.render({"briefing": {"enabled": True, "sendKakao": False,
+                                        "times": {"morning": "06:17", "evening": "18:00"},
+                                        "sentToday": {}, "latest": {}}})
+        self.assertIn("카톡은 미리보기만", out["text"])
+        self.assertRegex(out["html"], r'data-act="briefing-send" disabled')
+
+
+if __name__ == "__main__":
+    unittest.main()

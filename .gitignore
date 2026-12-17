@@ -42,3 +42,6 @@ data/rooms-work/
 data/watchdog.json
 data/watchdog-state.json
 data/rooms-kakao-notify.json
+# 아침·저녁 자동 브리핑(계획 3차) — 설정 · 보낸 기록 · 최근 미리보기
+data/briefing.json
+data/briefing-state.json
