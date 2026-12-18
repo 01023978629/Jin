@@ -14,6 +14,9 @@
 7) 화면: 일별 루프 탭의 브리핑 카드가 상태에 맞게 그려집니다(node) — 휴대폰 보기(보기 전용)에서는
    최근 브리핑 · 오늘 발송 상태만 읽고 만들기 · 보내기 · 켜기 버튼은 그리지 않습니다.
 8) 피클 드라이브(rooms_drive)가 켜져 있고 대기 · 오류가 있으면 건수 한 줄을 더합니다(경로는 빼고).
+9) PR 자료의 기준 시각을 밝히고(`GitHub 자료 12/16 09:00 기준`), 없거나 12시간보다 오래되면 '자료가 오래됨' 을 붙입니다.
+10) 2 · 4단계를 시간표에서 끄면 그 브리핑도 자동 발송에서 뻐집니다.
+11) 카톡봇이 꺼져 있어 실제로 가지 않은 브리핑은 '보냄'이 아니라 queued 로 남깁니다.
 """
 
 import json
@@ -23,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -74,6 +78,13 @@ class Base(unittest.TestCase):
         self.now = at()
         self.live = live_doc([pr_out()])
         self.store = rooms.RoomStore(self.data)
+        self.bot("off")            # 실제 PC 의 카톡봇 상태에 기대지 않게 기본은 '꺼짐'
+
+    def bot(self, state="on"):
+        """카톡봇 상태를 정해 둡니다 — 'on' 이면 보냄, 'off' 면 queued 로 남아야 합니다."""
+        patcher = mock.patch.object(db.kakaobot_notify, "bot_state", lambda *a, **k: state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def make(self, schedule=SCHEDULE, now=None):
         """시각을 고정한 Briefing — 지금 만든 자료를 그대로 봅니다."""
@@ -97,23 +108,25 @@ class SettingsTest(Base):
         st = br.settings()
         self.assertIs(st["enabled"], True)
         self.assertIs(st["sendKakao"], True)
-        times, source = br.times()
+        times, source, off = br.times()
         self.assertEqual(times, {"morning": "06:17", "evening": "18:00"})
         self.assertEqual(source, "schedule")
+        self.assertEqual(off, [])
         self.assertFalse((self.data / "briefing.json").exists())   # 바꾸기 전에는 파일을 만들지 않습니다
 
     def test_without_schedule_uses_defaults(self):
         br = self.make(schedule=None)
-        times, source = br.times()
+        times, source, off = br.times()
         self.assertEqual(times, db.DEFAULT_TIMES)
         self.assertEqual(source, "default")
+        self.assertEqual(off, [])
 
     def test_screen_times_override_schedule(self):
         br = self.make()
         st = br.update_settings(morning_at="08:30", evening_at="19:05")
         self.assertEqual(st["morningAt"], "08:30")
         self.assertEqual(st["eveningAt"], "19:05")
-        times, source = br.times()
+        times, source, _off = br.times()
         self.assertEqual(times, {"morning": "08:30", "evening": "19:05"})
         self.assertEqual(source, "setting")
         st = br.update_settings(morning_at="")            # 비우면 다시 시간표를 따릅니다
@@ -216,6 +229,93 @@ class TextTest(Base):
         self.assertEqual(db.clean_line("010-2397-8629 로 연락"), "(번호 가림) 로 연락")
         self.assertEqual(db.clean_line("101동 1001호 공사"), "(동·호수 가림) (동·호수 가림) 공사")
         self.assertEqual(db.clean_line("https://github.com/x/y 확인"), "(주소 가림) 확인")
+
+
+class LiveRefTest(Base):
+    """PR 자료의 기준 시각 — 옛 동기화를 오늘 것처럼 읽지 않게."""
+
+    def live_with(self, generated_at=None, label=None):
+        doc = live_doc([pr_out("Jin", 34)])
+        if generated_at is not None:
+            doc["generatedAt"] = generated_at
+        if label is not None:
+            doc["generatedLabel"] = label
+        self.live = doc
+        return self.make()
+
+    def test_recent_data_shows_the_time(self):
+        br = self.live_with("2026-12-18T06:00:00+09:00", "12/18 06:00")
+        doc = br.build("morning", self.now)
+        self.assertIn("GitHub 자료 12/18 06:00 기준", doc["text"])
+        self.assertNotIn("자료가 오래됨", doc["text"])
+        self.assertIs(doc["liveRef"]["stale"], False)
+
+    def test_old_data_is_marked(self):
+        br = self.live_with("2026-12-16T09:00:00+09:00", "12/16 09:00")
+        doc = br.build("morning", self.now)
+        self.assertIn("GitHub 자료 12/16 09:00 기준 — 자료가 오래됨", doc["text"])
+        self.assertIs(doc["liveRef"]["stale"], True)
+        self.assertEqual(doc["liveRef"]["label"], "12/16 09:00")
+
+    def test_reference_line_sits_right_under_the_head(self):
+        br = self.live_with("2026-12-18T06:00:00+09:00", "12/18 06:00")
+        lines = br.build("morning", self.now)["lines"]
+        self.assertEqual(lines[0], "GitHub 자료 12/18 06:00 기준")
+        self.assertIn("열린 PR 1건", lines[1])
+
+    def test_label_without_time_is_still_marked_old(self):
+        br = self.live_with(None, "12/16 09:00")
+        self.assertIn("GitHub 자료 12/16 09:00 기준 — 자료가 오래됨", br.build("morning", self.now)["text"])
+
+    def test_real_live_state_shape_is_read(self):
+        """build_live_state.py 가 만든 파일은 기준 시각이 `live` 안에 있습니다."""
+        self.live = {"outputs": [pr_out("Jin", 34)],
+                     "live": {"generatedAt": "2026-12-16T09:00:00+09:00",
+                              "generatedLabel": "12/16 09:00"}}
+        doc = self.make().build("morning", self.now)
+        self.assertIn("GitHub 자료 12/16 09:00 기준 — 자료가 오래됨", doc["text"])
+
+    def test_missing_live_says_no_data(self):
+        self.live = {}
+        doc = self.make().build("morning", self.now)
+        self.assertIn("GitHub 자료 없음", doc["text"])
+        self.assertNotIn("열린 PR 없음", doc["text"])        # 없는 자료를 'PR 없음' 으로 읽히지 않게
+
+
+class StepSwitchTest(Base):
+    """2 · 4단계를 시간표에서 끄면 그 브리핑도 자동으로 꺼집니다."""
+
+    def test_off_slot_is_skipped(self):
+        br = self.make(schedule={"morning": "06:17", "evening": "18:00", "off": ["morning"]})
+        self.assertEqual(br.due_slot(at(hour=6, minute=30)), "")
+        self.assertEqual(br.due_slot(at(hour=15, minute=0)), "")
+        self.assertEqual(br.due_slot(at(hour=18, minute=5)), "evening")
+        self.assertEqual(br.tick(at(hour=6, minute=30))["slot"], "")
+        st = br.status(at(hour=6, minute=30))
+        self.assertEqual(st["off"], ["morning"])
+        self.assertIs(st["stepOff"]["morning"], True)
+        self.assertIs(st["stepOff"]["evening"], False)
+        self.assertIn("단계 꺼짐", br.detail_text(at(hour=6, minute=30)))
+
+    def test_both_off_sends_nothing(self):
+        br = self.make(schedule={"morning": "06:17", "evening": "18:00",
+                                 "off": ["morning", "evening"]})
+        res = br.tick(at(hour=19, minute=0))
+        self.assertEqual(res["slot"], "")
+        self.assertEqual(self.notices(), [])
+
+    def test_on_map_also_works(self):
+        br = self.make(schedule={"morning": "06:17", "evening": "18:00",
+                                 "on": {"morning": False, "evening": True}})
+        self.assertEqual(br.due_slot(at(hour=6, minute=30)), "")
+        self.assertEqual(br.due_slot(at(hour=18, minute=5)), "evening")
+
+    def test_manual_preview_still_works_for_off_slot(self):
+        br = self.make(schedule={"morning": "06:17", "evening": "18:00", "off": ["morning"]})
+        doc = br.build_now("morning")
+        self.assertIs(doc["stepOff"], True)
+        self.assertIn("아침 브리핑", doc["title"])
+        self.assertEqual(self.notices(), [])
 
 
 class FakeDrive:
@@ -336,10 +436,12 @@ class SlotTest(Base):
 
 class SendTest(Base):
     def test_one_notice_per_slot_per_day(self):
+        self.bot("on")
         br = self.make()
         first = br.tick(at(hour=6, minute=30))
         self.assertEqual(first["slot"], "morning")
         self.assertTrue(first["sent"])
+        self.assertFalse(first["queued"])
         self.assertEqual(len(self.notices()), 1)
         text = self.notice_texts()[0]
         self.assertIn("아침 브리핑", text)
@@ -352,6 +454,7 @@ class SendTest(Base):
         self.assertEqual(len(self.notices()), 2)
 
     def test_restart_does_not_send_again(self):
+        self.bot("on")
         self.make().tick(at(hour=6, minute=30))
         self.assertEqual(len(self.notices()), 1)
         restarted = self.make()                          # 서버를 다시 켠 것과 같습니다(같은 data 폴더)
@@ -361,6 +464,28 @@ class SendTest(Base):
         state = json.loads((self.data / "briefing-state.json").read_text(encoding="utf-8"))
         self.assertIn("2026-12-18", state["sent"])
         self.assertTrue(state["sent"]["2026-12-18"]["morning"]["sentAt"])
+
+    def test_bot_off_records_queued_not_sent(self):
+        """카톡봇이 꺼져 있으면 요청만 넣고 '보냄' 으로 적지 않습니다."""
+        self.bot("off")
+        br = self.make()
+        res = br.tick(at(hour=6, minute=30))
+        self.assertEqual(res["slot"], "morning")
+        self.assertFalse(res["sent"])
+        self.assertTrue(res["queued"])
+        self.assertEqual(len(self.notices()), 1)          # 요청 파일은 들어갔습니다
+        state = json.loads((self.data / "briefing-state.json").read_text(encoding="utf-8"))
+        entry = state["sent"]["2026-12-18"]["morning"]
+        self.assertEqual(entry["sentAt"], "")
+        self.assertTrue(entry["queuedAt"])
+        self.assertEqual(entry["delivery"], "queued")
+        self.assertEqual(state.get("lastSentAt", ""), "")
+        st = br.status(at(hour=6, minute=40))
+        self.assertEqual(st["sentToday"]["morning"], "")
+        self.assertTrue(st["queuedToday"]["morning"])
+        self.assertIn("카톡봇 꺼짐", br.detail_text(at(hour=6, minute=40)))
+        self.assertEqual(br.tick(at(hour=9, minute=0))["slot"], "")   # 한 번만
+        self.assertEqual(len(self.notices()), 1)
 
     def test_missed_day_sends_only_the_latest_slot(self):
         br = self.make()
@@ -403,10 +528,12 @@ class ManualTest(Base):
         self.assertIsNotNone(br.status()["latest"]["morning"])
 
     def test_send_now_marks_the_slot_and_blocks_the_scheduled_one(self):
+        self.bot("on")
         br = self.make()
         doc = br.build_now("evening", send=True)
         self.assertTrue(doc["send"]["ok"])
         self.assertTrue(doc["send"]["sentAt"])
+        self.assertEqual(doc["send"]["delivery"], "sent")
         self.assertEqual(len(self.notices()), 1)
         res = br.tick(at(hour=18, minute=5))
         self.assertEqual(res["slot"], "")
@@ -539,6 +666,7 @@ class UiTest(unittest.TestCase):
             ".replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\\\"/g, '&quot;'); }",
             "function icon() { return ''; }",
             js_function("briefingState"),
+            js_function("briefingSlotWord"),
             js_function("briefingStatusText"),
             js_function("briefingBlock"),
             js_function("briefingCard"),
@@ -567,6 +695,18 @@ class UiTest(unittest.TestCase):
         self.assertIn("아직 만든 브리핑이 없습니다", html)      # 저녁은 아직
         self.assertIn('data-act="briefing-make"', html)
         self.assertIn("아침 06:17 보냄 · 저녁 18:00 대기", out["text"])
+
+    def test_queued_and_step_off_are_labelled(self):
+        out = self.render({"briefing": {
+            "enabled": True, "sendKakao": True, "times": {"morning": "06:17", "evening": "18:00"},
+            "sentToday": {}, "queuedToday": {"morning": "2026-12-18T06:20:00+09:00"},
+            "stepOff": {"morning": False, "evening": True},
+            "latest": {"morning": None, "evening": None}}})
+        html = out["html"]
+        self.assertIn("카톡봇 꺼짐 — 켜지면 감", html)       # 카톡봇이 꺼져 있어 아직 안 간 브리핑
+        self.assertIn("단계 꺼짐 — 자동 발송 안 함", html)     # 시간표에서 4단계를 끈 경우
+        self.assertIn("아침 06:17 카톡봇 꺼짐", out["text"])
+        self.assertIn("저녁 18:00 단계 꺼짐", out["text"])
 
     def test_off_and_static_cards(self):
         out = self.render({"briefing": {"enabled": False, "sendKakao": True, "times": {},

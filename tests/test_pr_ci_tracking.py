@@ -3,7 +3,8 @@
 """PR · CI 추적 강화 검사 (Jin 계획 1차)
 
 - 수집기: mm-kakaobot 저장소를 PR · 검사 상태와 함께 모으고, 한 저장소가 막혀도 나머지는 계속 모읍니다.
-- 상태 생성: mm-kakaobot PR 이 결과물 · 개발·점검팀 루프 줄에 들어가고, 공개용(--public)에서는 제목을 가립니다.
+- 상태 생성: mm-kakaobot PR 이 결과물 · 개발·점검팀 루프 줄에 들어가고, 기본값(공개본)에서는 제목을 가립니다.
+  이 PC 화면용(`build(public=False)` · `--local`)일 때만 제목을 그대로 씁니다.
 - 작업방: 답 · 요청 글의 PR 주소 · owner/repo#번호 · PR #번호를 linkedPrs 로 남깁니다.
 - 서버: /api/rooms 가 LIVE 상태와 맞춰 검사 배지(통과 · 실패 · 도는 중)를 붙입니다.
 
@@ -13,6 +14,7 @@ AI CLI · 네트워크는 쓰지 않습니다 (수집은 run() 을 가짜로 바
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -152,10 +154,52 @@ class LiveStateTest(unittest.TestCase):
 
     def test_public_build_hides_private_repo_titles(self):
         self.write_sources(kakaobot_title="고객 글에서 읽은 내용 정리")
-        local = [o for o in self.build()["outputs"] if o["repo"] == "mm-kakaobot"]
-        self.assertIn("고객 글에서 읽은 내용 정리", [o["title"] for o in local])
+        # 기본값이 안전한 쪽 — 그냥 만들면 공개본이라 제목을 가립니다
+        default = [o for o in self.build()["outputs"] if o["repo"] == "mm-kakaobot"]
+        self.assertEqual({o["title"] for o in default}, {"비공개 저장소 PR"})
         public = [o for o in self.build(public=True)["outputs"] if o["repo"] == "mm-kakaobot"]
         self.assertEqual({o["title"] for o in public}, {"비공개 저장소 PR"})
+        # 이 PC 화면용(live-state.local.json)만 제목 그대로
+        local = [o for o in self.build(public=False)["outputs"] if o["repo"] == "mm-kakaobot"]
+        self.assertIn("고객 글에서 읽은 내용 정리", [o["title"] for o in local])
+
+
+class BuildCliDefaultTest(unittest.TestCase):
+    """명령줄 기본값 — 그냥 돌리면 공개본(비공개 저장소 PR 제목 가림), `--local` 이면 PC 화면용."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.src = self.tmp / "sources"
+        self.src.mkdir()
+        github = {"collectedAt": "2026-12-18T09:00+09:00",
+                  "repos": {KAKAO: {"prs": [{"number": 4, "title": "고객 글에서 읽은 내용 정리",
+                                              "state": "OPEN", "createdAt": "2026-12-18T00:10:00Z",
+                                              "url": "https://github.com/%s/pull/4" % KAKAO}]}},
+                  "jinCommits": []}
+        (self.src / "github.json").write_text(json.dumps(github, ensure_ascii=False), encoding="utf-8")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_cli(self, *args):
+        out = self.tmp / "live-state.json"
+        # 글자판(cp949 콘솔)에서도 멈추지 않게 바이트로 받아 파일로만 확인합니다
+        done = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_live_state.py"),
+                               "--sources", str(self.src), "--out", str(out)] + list(args),
+                              capture_output=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+        return json.loads(out.read_text(encoding="utf-8"))
+
+    def titles(self, doc):
+        return [o["title"] for o in doc["outputs"] if o["repo"] == "mm-kakaobot"]
+
+    def test_default_is_public(self):
+        self.assertEqual(self.titles(self.run_cli()), ["비공개 저장소 PR"])
+        self.assertEqual(self.titles(self.run_cli("--public")), ["비공개 저장소 PR"])
+
+    def test_local_keeps_titles(self):
+        self.assertEqual(self.titles(self.run_cli("--local")), ["고객 글에서 읽은 내용 정리"])
 
 
 class RoomsPrLinkTest(unittest.TestCase):
