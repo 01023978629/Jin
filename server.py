@@ -232,7 +232,8 @@ try:
     import daily_briefing as jin_briefing                   # noqa: E402 — 아침 · 저녁 자동 브리핑(계획 3차)
     BRIEFING = jin_briefing.Briefing(DATA, live=lambda: read_json(live_file(), {}) or {},
                                      rooms=ROOMS, watchdog_obj=WATCHDOG, drive=PICKLE_DRIVE,
-                                     schedule=lambda: briefing_times())
+                                     schedule=lambda: briefing_times(), sync=lambda sec: briefing_sync(sec),
+                                     log=lambda message: add_log("briefing", message))
     BRIEFING.errlog = lambda message: add_log("briefing", "아침·저녁 브리핑 오류", message, ok=False)
 except Exception as _briefing_err:                          # noqa: BLE001
     record_swallowed_error("import.daily_briefing", _briefing_err)
@@ -1703,7 +1704,32 @@ PC = keepawake.Monitor(DATA / "keepawake.local.json", pc_working, add_log)
 
 
 # ── 동기화 ──────────────────────────────────────────────────────────────────
-def do_sync(days=14, quick=False):
+def briefing_sync(timeout):
+    """브리핑만 기다림을 끝내고, 실행 중인 작업의 잠금은 작업자가 끝날 때 풉니다."""
+    deadline = time.monotonic() + timeout
+    result = {}
+
+    def run():
+        if not SYNC_LOCK.acquire(blocking=False):
+            result.update(ok=False, reason="busy")
+            return
+        try:
+            result.update(do_sync(quick=False, deadline=deadline))
+        except Exception as exc:
+            record_swallowed_error("briefing.sync", exc)
+            result.update(ok=False, reason="failed")
+        finally:
+            SYNC_LOCK.release()
+
+    worker = threading.Thread(target=run, name="jin-briefing-sync", daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    if worker.is_alive() or time.monotonic() >= deadline:
+        return {"ok": False, "reason": "timeout"}
+    return result
+
+
+def do_sync(days=14, quick=False, deadline=None):
     """원천 수집 → LIVE 상태 생성. 실패해도 기존 live-state.json 은 그대로 둡니다."""
     started = time.time()
     steps = []
@@ -1712,7 +1738,7 @@ def do_sync(days=14, quick=False):
         add_log("sync", "원천 수집 시작", "collect_live_sources.py --days %d" % days)
         ok, out, err, ms = run_cmd(
             [sys.executable, str(SCRIPTS / "collect_live_sources.py"), "--out", "sources", "--days", str(days)],
-            timeout=300)
+            timeout=300 if deadline is None else min(300, max(0, deadline - time.monotonic())))
         steps.append({"step": "collect", "ok": ok, "ms": ms, "out": tail(out, 400), "err": tail(err, 400)})
         saved = len([l for l in out.splitlines() if l.strip().startswith("saved")])
         failed = len([l for l in out.splitlines() if l.strip().startswith("!")])
@@ -1753,7 +1779,7 @@ def do_sync(days=14, quick=False):
     ok, out, err, ms = run_cmd(
         [sys.executable, str(SCRIPTS / "build_live_state.py"),
          "--sources", "sources", "--out", str(LIVE_NEXT.relative_to(ROOT)), "--local"],
-        timeout=180)
+        timeout=180 if deadline is None else max(0, deadline - time.monotonic()))
     steps.append({"step": "build", "ok": ok, "ms": ms, "out": tail(out, 400), "err": tail(err, 400)})
 
     if not ok:
@@ -1826,6 +1852,9 @@ def do_sync(days=14, quick=False):
             "elapsedMs": round((time.time() - started) * 1000),
         }
 
+    if deadline is not None and time.monotonic() >= deadline:
+        LIVE_NEXT.unlink(missing_ok=True)
+        return {"ok": False, "reason": "timeout"}
     os.replace(LIVE_NEXT, LIVE_FILE)
     watch = {"events": [], "count": 0}
     if ROOMS and (SOURCES / "github.json").is_file():
@@ -2340,7 +2369,9 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._json({"ok": True, "briefing": BRIEFING.status(), "built": doc})
         try:
             BRIEFING.update_settings(body.get("enabled"), body.get("sendKakao"),
-                                     body.get("morningAt"), body.get("eveningAt"), body.get("pollSec"))
+                                     body.get("morningAt"), body.get("eveningAt"), body.get("pollSec"),
+                                     sync_before=body.get("syncBefore"), sync_before_min=body.get("syncBeforeMin"),
+                                     sync_timeout_sec=body.get("syncTimeoutSec"))
         except jin_briefing.BriefingError as e:
             add_log("briefing", "브리핑 설정을 바꾸지 못함", e.message, ok=False)
             return self._err(e.status, e.code, e.message, {"briefing": BRIEFING.status()})

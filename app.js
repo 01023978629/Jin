@@ -1860,6 +1860,11 @@
           '<small>열린 PR 과 검사 결과, 답 · 승인을 기다리는 작업방, 자동 감시 이상, 오늘 머지 건수를 짧게 모아 카톡 나와의 채팅으로 아침 · 저녁 한 번씩 남깁니다. 방 제목 · 동·호수 · 전화번호는 넣지 않습니다.</small></span>' +
         '<button class="switch" role="switch" aria-label="아침 · 저녁 자동 브리핑" aria-checked="' + on + '"' +
           (off ? ' disabled' : '') + ' data-act="briefing-toggle"></button></div>';
+      switchRow += '<div class="rule-row"><span class="rule-ico">' + icon('refresh') + '</span>' +
+        '<span class="set-body"><strong>브리핑 전 동기화</strong>' +
+          '<small>LIVE 자료가 ' + esc(String(b.syncBeforeMin || 60)) + '분보다 오래되면 브리핑을 만들기 전에 한 번 갱신합니다.</small></span>' +
+        '<button class="switch" role="switch" aria-label="브리핑 전 동기화" aria-checked="' + (b.syncBefore !== false) + '"' +
+          (off ? ' disabled' : '') + ' data-act="briefing-sync-toggle"></button></div>';
     }
     return '<section class="card" id="briefing-card">' +
       '<div class="card-head"><h2>' + icon('sun') + '아침 · 저녁 브리핑</h2><span class="sub">' +
@@ -1885,7 +1890,8 @@
     if (BK.state !== 'server' || viewOnly()) return;
     BK.briefingBusy = true;
     render();
-    bkJson('/api/briefing', { method: 'POST', body: JSON.stringify(body), timeout: 20000 }).then(function (doc) {
+    var timeout = 20000 + (body.build ? ((briefingState() || {}).syncTimeoutSec || 120) * 1000 : 0);
+    bkJson('/api/briefing', { method: 'POST', body: JSON.stringify(body), timeout: timeout }).then(function (doc) {
       if (doc && doc.briefing) {
         BK.health = BK.health || {};
         BK.health.briefing = doc.briefing;
@@ -3271,6 +3277,10 @@
       case 'watchdog-more': bkWatchdogMore(); break;
       case 'watchdog-tick': bkWatchdogTick(); break;
       case 'briefing-toggle': bkBriefingToggle(); break;
+      case 'briefing-sync-toggle':
+        if (!BK.briefingBusy) bkBriefingPost({ syncBefore: (briefingState() || {}).syncBefore === false },
+          '브리핑 전 동기화 설정을 바꿨어요');
+        break;
       case 'briefing-make': bkBriefingMake(); break;
       case 'briefing-send': bkBriefingSend(); break;
       case 'phone-view-copy': {
