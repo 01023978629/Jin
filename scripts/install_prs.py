@@ -146,7 +146,7 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
                 raise RuntimeError(f"PR #{number} 앞선 기반 PR 필요")
             branches.add(info["headRefName"])
         steps.append("main 및 PR 상태와 검사 통과")
-        folder = Path(backup_root).resolve() / datetime.now().strftime("_보관_github-jin_%Y%m%d_%H%M")
+        folder = Path(backup_root).resolve() / ("_보관_github-jin_" + datetime.now().strftime("%Y%m%d_%H%M"))
         if root.resolve() in folder.parents or folder.exists():
             raise RuntimeError("저장소 밖의 새 백업 폴더 필요")
         result["backup"] = str(folder)
