@@ -3257,3 +3257,8 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
 .dp-reply .rm-help{margin:0}
 .dp-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .dp-acts .rm-radio{margin-top:0}
+
+.rm-pr-editor{display:grid;gap:8px;font-size:13px;overflow-wrap:anywhere}
+.rm-pr-editor>div{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.rm-pr-editor input{flex:1;min-width:0;padding:8px;border:1px solid currentColor;border-radius:8px;background:transparent;color:inherit}
+.rm-pr-editor small{opacity:.8}
