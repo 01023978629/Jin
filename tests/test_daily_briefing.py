@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
@@ -38,6 +39,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import daily_briefing as db     # noqa: E402
 import rooms                   # noqa: E402
 import test_api                # noqa: E402
+import server                  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 NODE = shutil.which("node")
@@ -100,6 +102,120 @@ class Base(unittest.TestCase):
         for path in self.notices():
             out.append(json.loads(path.read_text(encoding="utf-8"))["args"]["text"])
         return out
+
+
+class BeforeSyncTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.live["live"] = {"generatedAt": (self.now - timedelta(days=1)).isoformat()}
+        self.br = self.make(schedule={"morning": "06:17", "evening": "21:00"})
+        self.br.sync = server.briefing_sync
+        self.logs = []
+        self.br.log_fn = self.logs.append
+
+    def check_once(self, reason):
+        with mock.patch.object(db.kakaobot_notify, "send_notice",
+                               wraps=db.kakaobot_notify.send_notice) as send:
+            self.assertTrue(self.br.tick()["queued"])
+            self.assertEqual(self.br.tick()["slot"], "")
+            send.assert_called_once()
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(len(self.logs), 1)
+        self.assertTrue(self.logs[0].startswith("브리핑 전 동기화 "))
+        result = self.make().status()["lastSyncBefore"]
+        self.assertEqual(result["reason"], reason)
+        self.assertEqual(result["ok"], not reason)
+        self.assertEqual(result["at"], self.now.isoformat())
+        self.assertGreaterEqual(result["elapsedMs"], 0)
+        if reason:
+            self.assertIn("자료가 오래됨", self.notice_texts()[0])
+        else:
+            self.assertNotIn("자료가 오래됨", self.notice_texts()[0])
+
+    def test_refresh_before_sending(self):
+        def refresh(quick, deadline):
+            self.live = live_doc([pr_out(n=99)])
+            self.live["generatedAt"] = self.now.isoformat()
+            return {"ok": True}
+
+        with mock.patch.object(server, "do_sync", side_effect=refresh) as sync:
+            self.check_once("")
+            sync.assert_called_once_with(quick=True, deadline=mock.ANY)
+        self.assertIn("Jin #99", self.notice_texts()[0])
+
+    def test_threshold_and_missing_timestamp(self):
+        self.br.sync = mock.Mock(return_value={"ok": False})
+        self.live["live"]["generatedAt"] = (self.now - timedelta(minutes=60)).isoformat()
+        self.br.build_now()
+        self.br.sync.assert_not_called()
+        self.assertEqual(self.br.status()["lastSyncBefore"]["reason"], "fresh")
+        self.br.update_settings(sync_before_min=59)
+        self.br.build_now()
+        self.br.sync.assert_called_once_with(120)
+        self.live = {}
+        self.br.build_now()
+        self.assertEqual(self.br.sync.call_count, 2)
+        self.assertFalse(self.notices())
+
+    def test_disabled(self):
+        self.br.update_settings(sync_before=False)
+        with mock.patch.object(server, "do_sync") as sync:
+            self.check_once("disabled")
+            sync.assert_not_called()
+
+    def test_manual_send_during_sync_uses_key_once(self):
+        def concurrent_send(timeout):
+            self.br.sync = mock.Mock(return_value={"ok": False, "reason": "busy"})
+            self.br.build_now("morning", send=True)
+            return {"ok": False}
+
+        self.br.sync = concurrent_send
+        with mock.patch.object(db.kakaobot_notify, "send_notice",
+                               wraps=db.kakaobot_notify.send_notice) as send:
+            self.assertEqual(self.br.tick()["slot"], "")
+            send.assert_called_once()
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_evening_follows_schedule(self):
+        self.br.sync = mock.Mock(return_value={"ok": False})
+        self.assertEqual(self.br.tick(at(hour=6, minute=17))["slot"], "morning")
+        self.assertEqual(self.br.tick(at(hour=20, minute=59))["slot"], "")
+        self.assertEqual(self.br.tick(at(hour=21, minute=0))["slot"], "evening")
+        self.assertEqual(self.br.sync.call_count, 2)
+        self.assertEqual(len(self.notices()), 2)
+
+    def test_busy(self):
+        with server.SYNC_LOCK, mock.patch.object(server, "do_sync") as sync:
+            self.check_once("busy")
+            sync.assert_not_called()
+
+    def test_failed(self):
+        with mock.patch.object(server, "do_sync", return_value={"ok": False}) as sync:
+            self.check_once("failed")
+            sync.assert_called_once()
+
+    def test_fallback_is_not_success(self):
+        with mock.patch.object(server, "do_sync", return_value={
+                "ok": True, "fallback": True, "reason": "sources_missing"}):
+            self.check_once("sources_missing")
+
+    def test_timeout_keeps_lock_until_worker_finishes(self):
+        release = threading.Event()
+        self.br.update_settings(sync_timeout_sec=1)
+
+        def slow(**kwargs):
+            release.wait(5)
+            return {"ok": True}
+
+        with mock.patch.object(server, "do_sync", side_effect=slow) as sync:
+            try:
+                self.check_once("timeout")
+                self.assertEqual(server.briefing_sync(1)["reason"], "busy")
+                sync.assert_called_once()
+            finally:
+                release.set()
+                self.assertTrue(server.SYNC_LOCK.acquire(timeout=2))
+                server.SYNC_LOCK.release()
 
 
 class SettingsTest(Base):
@@ -672,6 +788,19 @@ class ServerApiTest(unittest.TestCase):
         self.assertIn("Jin #3", built["text"])                 # 커밋된 LIVE 의 열린 PR
         self.assertNotIn("send", built)                        # 미리보기는 카톡을 보내지 않습니다
         self.assertIn("morning", doc["briefing"]["latest"])
+        self.assertIn("elapsedMs", doc["briefing"]["lastSyncBefore"])
+
+    def test_sync_settings(self):
+        path = "/api/briefing"
+        values = {"syncBefore": False, "syncBeforeMin": 45, "syncTimeoutSec": 15}
+        defaults = {"syncBefore": True, "syncBeforeMin": 60, "syncTimeoutSec": 120}
+        self.addCleanup(self.srv.json, path, "POST", defaults)
+        for expected, args in [(defaults, ()), (values, ("POST", values)), (values, ())]:
+            status, doc = self.srv.json(path, *args)
+            self.assertEqual(status, 200)
+            self.assertEqual({k: doc["briefing"][k] for k in expected}, expected)
+        for bad in ({"syncBefore": 1}, {"syncBeforeMin": 0}, {"syncTimeoutSec": -1}):
+            self.assertEqual(self.srv.json(path, "POST", bad)[0], 400)
 
     def test_build_and_send_without_kakao_folder(self):
         status, doc = self.srv.json("/api/briefing", "POST",
@@ -774,6 +903,8 @@ class UiTest(unittest.TestCase):
                        "evening": None}}})
         html = out["html"]
         self.assertIn('id="briefing-card"', html)
+        self.assertIn('data-act="briefing-sync-toggle"', html)
+        self.assertIn('60분보다 오래되면', html)
         self.assertIn('aria-checked="true"', html)
         self.assertIn("Jin #3", html)
         self.assertIn("오늘 카톡 보냄 06:20", html)

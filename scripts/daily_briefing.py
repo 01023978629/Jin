@@ -34,7 +34,8 @@
   · 설정 `data/briefing.json` — 켜기/끄기 · 카톡 보내기 · 슬롯 시각 직접 지정(비우면 루프 시간표를 따름)
   · 상태 `data/briefing-state.json` — 보낸 기록 · 최근 미리보기 (둘 다 Git 제외 · 정적 서빙 차단)
 
-표준 라이브러리만 씁니다. 밖으로 나가는 통신은 없습니다(같은 PC 의 폴더에 파일만 씁니다).
+서버에서는 브리핑 직전 LIVE 기준 시각이 없거나 syncBeforeMin(기본 60분)을 넘으면
+기존 원천으로 빠른 동기화를 한 번 시도합니다. 독립 실행은 저장된 자료만 읽습니다.
 
     python scripts/daily_briefing.py                  # 지금 설정 · 최근 브리핑을 사람이 읽는 줄글
     python scripts/daily_briefing.py --json           # 화면 · API 가 읽는 JSON
@@ -431,7 +432,7 @@ class Briefing:
     """
 
     def __init__(self, data_dir, live=None, rooms=None, watchdog_obj=None, drive=None,
-                 notify_dirs=None, log=None, errlog=None, clock=time.time, schedule=None):
+                 notify_dirs=None, log=None, errlog=None, clock=time.time, schedule=None, sync=None):
         self.data = Path(data_dir)
         self.live = live
         self.rooms = rooms
@@ -442,6 +443,7 @@ class Briefing:
         self.errlog = errlog                  # 오류 한 줄 (없으면 log_fn 으로)
         self.clock = clock
         self.schedule = schedule
+        self.sync = sync
         self.lock = threading.RLock()
         self._said = set()
         self.settings_file = self.data / SETTINGS_NAME
@@ -451,6 +453,7 @@ class Briefing:
     @staticmethod
     def _defaults():
         return {"schema": SCHEMA_SETTINGS, "enabled": True, "sendKakao": True,
+                "syncBefore": True, "syncBeforeMin": 60, "syncTimeoutSec": 120,
                 "morningAt": "", "eveningAt": "", "pollSec": DEFAULT_POLL_SEC, "savedAt": ""}
 
     def settings(self):
@@ -467,6 +470,10 @@ class Briefing:
                 out["enabled"] = False
             if doc.get("sendKakao") is False:
                 out["sendKakao"] = False
+            out["syncBefore"] = doc.get("syncBefore") is not False
+            for key in ("syncBeforeMin", "syncTimeoutSec"):
+                if type(doc.get(key)) is int and 0 < doc[key] <= threading.TIMEOUT_MAX:
+                    out[key] = doc[key]
             for key in ("morningAt", "eveningAt"):
                 if _hhmm(doc.get(key)) is not None:
                     out[key] = _mmss(_hhmm(doc[key]))
@@ -490,10 +497,19 @@ class Briefing:
         os.replace(tmp, self.settings_file)
 
     def update_settings(self, enabled=None, send_kakao=None, morning_at=None, evening_at=None,
-                        poll_sec=None):
+                        poll_sec=None, sync_before=None, sync_before_min=None, sync_timeout_sec=None):
         """브리핑 설정을 바꿉니다 — 값이 틀리면 BriefingError. 바뀐 설정을 돌려줍니다."""
         with self.lock:
             doc = dict(self.settings())
+            if sync_before is not None:
+                if type(sync_before) is not bool:
+                    raise BriefingError("bad_sync_before", "syncBefore는 true 또는 false여야 합니다")
+                doc["syncBefore"] = sync_before
+            for key, value in (("syncBeforeMin", sync_before_min), ("syncTimeoutSec", sync_timeout_sec)):
+                if value is not None:
+                    if type(value) is not int or not 0 < value <= threading.TIMEOUT_MAX:
+                        raise BriefingError("bad_sync_limit", "%s 값은 양의 정수여야 합니다" % key)
+                    doc[key] = value
             if enabled is not None:
                 if type(enabled) is not bool:
                     raise BriefingError("bad_enabled", "켜기 값은 true 또는 false 여야 합니다")
@@ -682,9 +698,10 @@ class Briefing:
         prs, rooms, wd, _ref, _live = self.collect_all(now)
         return prs, rooms, wd
 
-    def collect_all(self, now):
+    def collect_all(self, now, live=None):
         """collect + 자료 기준 시각 + LIVE 상태 그 자체 (build 안에서 한 번만 읽게)."""
-        live = self._live_doc()
+        if live is None:
+            live = self._live_doc()
         has_data = bool(isinstance(live, dict) and live)
         prs = pr_stats(live.get("outputs"), now)
         prs["noData"] = not has_data
@@ -692,12 +709,45 @@ class Briefing:
         return prs, rooms, wd_snapshot(self._wd_status()), live_reference(live, now), has_data
 
     # ── 만들기 · 보내기 ──
+    def _before_build(self, now):
+        """동기화가 끝난 경우만 LIVE를 다시 읽고, 그 외에는 처음 읽은 자료를 씁니다."""
+        live = self._live_doc()
+        if self.sync is None:
+            return live, None
+        settings = self.settings()
+        at = parse_iso(live_reference(live, now)["at"])
+        start = time.monotonic()
+        if not settings["syncBefore"]:
+            reason = "disabled"
+        elif at is not None and now.timestamp() - at <= settings["syncBeforeMin"] * 60:
+            reason = "fresh"
+        else:
+            try:
+                result = self.sync(settings["syncTimeoutSec"])
+                if result.get("ok") and not result.get("fallback"):
+                    updated = self._live_doc()
+                    reason = "" if updated else "failed"
+                    live = updated or live
+                else:
+                    reason = result.get("reason") or "failed"
+            except Exception as exc:
+                record_swallowed_error("briefing.sync", exc)
+                reason = "failed"
+        ms = round((time.monotonic() - start) * 1000)
+        labels = {"": "완료", "disabled": "건너뜀 · 설정 꺼짐", "fresh": "건너뜀 · 최신 자료",
+                  "busy": "건너뜀 · 동기화 중", "timeout": "시간 초과",
+                  "sources_missing": "건너뜀 · 원천 자료 없음", "source_gap": "건너뜀 · 원천 자료 부족"}
+        self._log("브리핑 전 동기화 %s · %dms" % (labels.get(reason, "실패"), ms))
+        return live, {"at": now_iso(now.timestamp()), "ok": not reason, "elapsedMs": ms,
+                      "reason": reason}
+
     def build(self, slot, now=None, save_preview=True):
         """브리핑 한 장을 만듭니다 — 카톡은 보내지 않습니다."""
         if slot not in SLOTS:
             raise BriefingError("bad_slot", "slot 은 morning 또는 evening 이어야 합니다")
         now = now or datetime.fromtimestamp(float(self.clock()), KST)
-        prs, rooms, wd, ref, _has_data = self.collect_all(now)
+        live, sync_result = self._before_build(now)
+        prs, rooms, wd, ref, _has_data = self.collect_all(now, live)
         drive = self._drive_snapshot()
         times, _source, off = self.times(now)
         text = briefing_text(slot, now, prs, rooms, wd, times.get(slot, ""), drive, ref)
@@ -716,6 +766,8 @@ class Briefing:
                                 "title": doc["title"], "text": text, "lines": doc["lines"],
                                 "counts": doc["counts"]}
                 st["latest"] = latest
+                if sync_result is not None:
+                    st["lastSyncBefore"] = sync_result
                 self._save_state(st)
         return doc
 
@@ -950,13 +1002,21 @@ class Briefing:
             record_swallowed_error("briefing.due_slot", e)
             self._log_once("브리핑 시각을 보지 못했어요 (%s)" % type(e).__name__)
             slot = ""
+        # 동기화를 기다리는 동안 상태 조회와 설정 저장을 막지 않습니다.
+        built = self.build(slot, now) if slot else None
         with self.lock:
+            # 대기 중 수동 발송이나 설정 변경이 있었으면 같은 열쇠를 다시 넣지 않습니다.
+            if slot:
+                st = self.settings()
+                res.update(enabled=st["enabled"], sendKakao=st["sendKakao"])
+                if self.due_slot(now) != slot:
+                    slot = ""
             doc = self.state()
             doc["lastTickAt"] = res["at"]
             if slot:
                 res["slot"] = slot
                 if st["sendKakao"] is True:
-                    out = self.send(slot, now)
+                    out = self._send_built(built, now)
                     res["sent"] = bool(out.get("sentAt"))            # 카톡으로 실제 간 때만
                     res["queued"] = bool(out.get("queuedAt")) and not bool(out.get("sentAt"))
                     res["pending"] = bool(out.get("pending"))
@@ -964,8 +1024,6 @@ class Briefing:
                     doc = self.state()         # send 가 기록한 것을 그대로 다시 읽습니다
                     doc["lastTickAt"] = res["at"]
                 else:
-                    self.build(slot, now)      # 카톡은 끄고 화면 미리보기만 새로
-                    doc = self.state()
                     day = doc["sent"].setdefault(day_key(now), {})
                     if isinstance(day, dict):
                         day[slot] = {"at": res["at"], "key": "briefing:%s:%s" % (day_key(now), slot),
@@ -1002,6 +1060,8 @@ class Briefing:
             record_swallowed_error("briefing.due_slot", e)
             due = ""
         out = {"enabled": st["enabled"] is True, "sendKakao": st["sendKakao"] is True,
+               "syncBefore": st["syncBefore"], "syncBeforeMin": st["syncBeforeMin"],
+               "syncTimeoutSec": st["syncTimeoutSec"], "lastSyncBefore": doc.get("lastSyncBefore"),
                "times": times, "source": source, "off": off,
                "morningAt": st.get("morningAt") or "", "eveningAt": st.get("eveningAt") or "",
                "pollSec": st.get("pollSec"), "pollMin": POLL_MIN, "pollMax": POLL_MAX,
