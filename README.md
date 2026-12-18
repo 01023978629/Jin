@@ -759,3 +759,15 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
   같은 테스트를 콘솔 글자판을 cp949 로 바꿔 한 번 더 돌립니다 — 한글 윈도우에서 출력을 파일 · 다른 프로그램으로 넘길 때
   `—` · `✓` 같은 글자로 멈추는 일을 미리 잡습니다(`PYTHONIOENCODING=cp949 python -m unittest discover -s tests`).
 - 화면(Playwright) 전수 검사 스크립트(`test_v56_ui.py` 등)는 아직 저장소 밖에 있습니다. 찾으면 `tests/ui/` 로 옮겨 주세요.
+
+## 아침 설치 도우미
+
+Windows 설치본의 깨끗한 main에서 검토한 PR을 기반 PR부터 적습니다. 각 SHA는 40자리 전체 값으로 바꾸고, 백업은 저장소 밖의 비공개 폴더에 둡니다.
+
+```powershell
+py -3 scripts/install_prs.py --pr 46:<HEAD_SHA> --pr 47:<HEAD_SHA> --backup-root D:\JinBackup --json
+```
+
+기본은 main과 GitHub 상태를 읽고 계획만 보여 줍니다. 설치 승인을 받은 뒤에만 `--apply`를 붙입니다. PR마다 합친 상태로 UTF-8과 CP949 전체 시험을 하고, 재시작 가능 여부를 확인한 뒤 저장소와 data, 설정을 백업합니다. 병합 후 fast-forward와 재시작, 진단을 거쳐 백업 폴더에 `설치결과.md`를 남깁니다. 설정 차이는 경고로 표시합니다. 설치 후 실패하면 로컬 코드를 이전 커밋으로 되돌리고 재시작합니다. GitHub 병합은 유지되며 data는 자동으로 덮어쓰지 않습니다.
+
+저장소 루트에서 `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/restart_jin.ps1 -WhatIf`로 같은 설치본의 허브인지 확인할 수 있습니다. 실행 정책 예외는 해당 PowerShell 프로세스에만 적용됩니다. 기본 포트는 8765이며 바쁘면 최대 10분 기다립니다(`-Port`, `-WaitMinutes`).
