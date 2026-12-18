@@ -7,6 +7,10 @@ $server = Join-Path $root 'server.py'
 . (Join-Path $PSScriptRoot 'keeper_hold.ps1')
 $owners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
 if ($owners.Count -eq 0) {
+    if ($WhatIfPreference) {
+        [ordered]@{ok=$true; port=$Port; oldPid=$null; message='WhatIf: would hold Jin.'} | ConvertTo-Json -Compress
+        return
+    }
     if ($PSCmdlet.ShouldProcess("Jin on port $Port", 'Hold')) {
         $holdStream = New-JinHold 'stop'
         $holdStream.Dispose()
@@ -32,6 +36,10 @@ if (!$process -or $process.Name -notin @('python.exe', 'pythonw.exe') -or
 $current = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
 if ($current.Count -ne 1 -or $current[0].OwningProcess -ne $listenerId) {
     throw 'The listener changed during verification.'
+}
+if ($WhatIfPreference) {
+    [ordered]@{ok=$true; port=$Port; oldPid=$listenerId; message='WhatIf: would stop Jin.'} | ConvertTo-Json -Compress
+    return
 }
 if ($PSCmdlet.ShouldProcess("Jin on port $Port (PID $listenerId)", 'Stop')) {
     $holdStream = New-JinHold 'stop'

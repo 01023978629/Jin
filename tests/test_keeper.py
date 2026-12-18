@@ -1,7 +1,10 @@
-"""JinKeeper decisions use fake connections and processes only."""
+"""JinKeeper decisions and Windows PowerShell dry-run output."""
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +15,33 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import doctor
 import keeper
 import server
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows PowerShell only")
+class PowerShellPreviewTests(unittest.TestCase):
+    def test_empty_port_previews_emit_only_json_without_writing_hold(self):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", 8781)) == 0:
+                self.skipTest("Test hub already running")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            scripts = root / "scripts"
+            scripts.mkdir()
+            for name in ("keeper_hold", "restart_jin", "stop_jin"):
+                shutil.copy(ROOT / "scripts" / (name + ".ps1"), scripts)
+            for name, code in (("restart_jin", 1), ("stop_jin", 0)):
+                with self.subTest(script=name):
+                    result = subprocess.run([
+                        "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                        "Bypass", "-File", str(scripts / (name + ".ps1")), "-Port", "8781", "-WhatIf",
+                    ], cwd=root, capture_output=True, timeout=45)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual(len(result.stdout.splitlines()), 1)
+                    preview = json.loads(result.stdout)
+                    self.assertEqual(preview["ok"], code == 0)
+                    self.assertIsNone(preview["oldPid"])
+                    self.assertFalse((root / "data" / "keeper-hold.local.json").exists())
 
 
 class KeeperTests(unittest.TestCase):

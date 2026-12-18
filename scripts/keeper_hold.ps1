@@ -1,3 +1,14 @@
+# NetTCPIP creates aliases on import. Keep its WhatIf chatter out of stdout
+# and restore the caller's preference before any process or file operations.
+if ($WhatIfPreference) {
+    try {
+        $WhatIfPreference = $false
+        Import-Module NetTCPIP, CimCmdlets -WarningAction SilentlyContinue
+    } finally {
+        $WhatIfPreference = $true
+    }
+}
+
 # Hold the file open through shutdown so a concurrent healthy probe cannot delete it.
 $holdPath = Join-Path $root 'data\keeper-hold.local.json'
 function New-JinHold([string]$Reason) {

@@ -9,7 +9,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $server = Join-Path $root 'server.py'
-. (Join-Path $PSScriptRoot 'keeper_hold.ps1')
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $result = [ordered]@{ok=$false; oldPid=$null; newPid=$null; startedAt=$null; waitedSec=0; message=''}
 
@@ -28,6 +27,7 @@ function Get-JinHealth {
 }
 
 try {
+    . (Join-Path $PSScriptRoot 'keeper_hold.ps1')
     $result.oldPid = Get-JinListener
     while ($true) {
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($result.oldPid)"
