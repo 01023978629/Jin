@@ -42,6 +42,7 @@ Jin 은 대표님 윈도우 PC 에서 `server.py` 하나로 돕니다(24시 워�
 - **한글 깨짐 막기** — `gh` 출력과 하위 파이썬 출력을 UTF-8 로 읽습니다(윈도우 기본 cp949 로 읽으면 한글 PR 제목에서 수집이 실패했습니다).
   작업 스케줄러로 돌 때 `gh` · `git` · CLI 창이 깜빡이지 않게 합니다.
 - **PR 검사 상태** — 수집기가 PR 마다 자동 검사 결과(`statusCheckRollup`)를 같이 가져와 PR 카드에 통과 · 실패 · 대기로 보여 줍니다.
+- **모으는 저장소** — `Jin` · `manmool` · `hyeonjang` · `mm-kakaobot`. 저장소 하나가 권한 · 네트워크로 막히면 그 저장소만 지난 `sources/github.json` 값을 두고 나머지는 그대로 모읍니다(한 곳이 터져도 수집이 멈추지 않음). `mm-kakaobot` 은 비공개 저장소라, 공개 저장소에 올릴 `data/live-state.json` 을 손으로 다시 만들 때는 `--public` 을 붙여 PR 제목을 가립니다.
 - **깃허브를 하나도 못 읽으면**(인터넷 끊김 · `gh` 로그인 풀림) 지난 `sources/github.json` 을 그대로 둡니다.
 - **카톡봇이 켜져 있는지** — `scripts/kakaobot_status.py` 가 카톡봇의 `status.json`(5초마다 씀 · v1.9.15 부터 `%LOCALAPPDATA%\mm-kakaobot\run`, 예전 판은 `data`)과 `data\pause.json`(`until` 이 안 지났을 때만 멈춤) 을 **읽기만** 해서
   켜짐 · 멈춤 중 · 꺼짐, 읽기 오류 난 방 개수, 사진 작업 대기 · 실패 건수만 만듭니다. **방 이름 · 보낸 사람 · 오류 글은 내보내지 않습니다.**
@@ -89,6 +90,8 @@ PC 화면에서 그 휴대폰에 켜 둔 때만 되고, 미리보기의 [만들�
 작업방이 모든 단계를 마치면 휴대폰으로 **완료 알림**이 가고, `/결과 r1` 이나 [답 전체 받기] 로 **답 전체를 휴대폰에서 받습니다**
 (휴대폰마다 PC 화면에서 끌 수 있습니다).
 - 카톡 나와의 채팅 `피클 <할 일>` 로 만든 작업방(`origin`)에 **피클1 답**이 등록되면, 카톡봇 요청 폴더(`문서\mm-kakaobot\data\requests`)에 notify 한 장을 써서 나와의 채팅으로 알립니다 — 한 답에 한 번만(보낸 기록 `data/rooms-kakao-notify.json`), 화면 · 텔레그램에서 만든 방은 알리지 않습니다(`scripts/kakaobot_notify.py`).
+- **작업방 ↔ PR · 검사 배지** — 요청 · 답 · 수정 요청 글의 깃허브 PR 주소(`https://github.com/<owner>/<repo>/pull/<n>`), `owner/repo#<n>`, `PR #<n>` 을 찾아 방에 `linkedPrs` 로 남기고, 목록 카드 · 방 머리 · 칸반 카드에 `#번호` 배지로 보여 줍니다(`scripts/rooms.py`). LIVE 상태(`data/live-state.json`)에 같은 저장소 · 번호의 PR 이 있으면 검사 결과를 **통과(초록) · 실패(빨강) · 도는 중(호박)** 으로 붙입니다(`server.py` 의 `live_pr_ci` · `with_pr_ci`).
+  저장소를 모르는 `PR #<n>` 은 번호만 보여 주고 링크를 지어내지 않으며, 그 글이 저장소를 하나만 말할 때만 그 저장소로 붙입니다. 예전에 받은 답에는 새 배지가 소급되지 않고, 그 뒤에 오는 글부터 붙습니다.
 자세한 내용은 [docs/ROOMS.md](docs/ROOMS.md).
 
 ## 휴대폰에서 Jin 화면 보기 (2026-12-15)
@@ -287,7 +290,8 @@ data/pickle-drive.json   (서버가 만듦 · Git 제외) 피클 드라이브 �
 - 상단 배지: LIVE면 `LIVE · 12/12 14:22`, 데모면 `DEMO`.
 - **설정 → 데이터 모드**에서 `LIVE 데이터 / 데모 데이터` 를 고르고, `지금 새로고침` 으로 `data/live-state.json` 만 다시 읽습니다.
 - LIVE 갱신: 화면의 `↻ 지금 동기화`(서버가 `data/live-state.local.json` 에 씀). 저장소 파일을 손으로 다시 만들 때는
-  `python scripts/collect_live_sources.py --out sources --skip kakaobot && python scripts/build_live_state.py --sources sources`
+  `python scripts/collect_live_sources.py --out sources --skip kakaobot && python scripts/build_live_state.py --sources sources --public`
+  (`--public` 은 비공개 저장소 `mm-kakaobot` PR 제목을 '비공개 저장소 PR' 로 가립니다. PC 화면용 `live-state.local.json` 은 붙이지 않습니다.)
 - 서버가 LIVE 파일을 새로 만들면(24시 자동 루프 · 루프 1회 · 큐의 동기화 지시) **열려 있는 화면이 몇 초 안에 따라갑니다.**
   2.5초마다 받는 `/api/queue` 의 `liveAt`(파일 도장)이 바뀌면 파일을 다시 읽고, 내용이 다를 때만 화면을 바꿉니다.
   글을 쓰는 중이거나 시트가 열려 있으면 끝날 때까지 미룹니다. 다시 연 화면도 저장본이 옛 파일을 바탕으로 했으면 새 파일을 씁니다.
@@ -619,6 +623,7 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
 | `tests/test_loop_engine.py` · `tests/test_server_loop.py` | v5.6 루프 규칙 · 판정 · 일시정지 (함수 단위) |
 | `tests/test_account_usage.py` | 계정 사용량 읽기 (PR #2) |
 | `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일 차단 · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 · 이 PC 의 `live-state.local.json` 을 대신 내보내고 저장소 파일은 그대로 |
+| `tests/test_pr_ci_tracking.py` | PR · 검사 추적 (Jin 계획 1차) — 수집기가 `mm-kakaobot` 을 검사 상태와 함께 모으고 한 저장소가 터져도 나머지를 마저 모으는지(가짜 `gh`) · 카톡봇 PR 이 결과물 · 개발·점검팀 루프에 들어가는지 · 공개용(`--public`) 제목 가리기 · 작업방 답 · 요청 · 수정 요청 글의 PR 주소 · `owner/repo#n` · `PR #n` 추출과 중복 · 상한 · 알 수 없는 번호는 링크를 지어내지 않음 · 실제 서버에서 LIVE 검사 배지(통과 · 실패) |
 | `tests/test_rooms_followups.py` | 작업방 · 텔레그램 뒷손질 — 한 휴대폰이 막혀도 다른 휴대폰 · 받기는 계속 · 화면을 닫아도 답 파일 반영(실제 서버) · cp949 콘솔에서 서버 · 진단 스크립트가 멈추지 않음. 와이파이 공개 모드에서 이 PC 화면만 통과하는지는 `tests/test_rooms_review.py` |
 | `tests/test_rooms_autorun.py` | 작업방 자동 실행 — 진짜 AI 는 부르지 않고 가짜 `claude` · `codex` 로 확인. 스위치가 꺼져 있으면 부르지 않음 · 한 번에 하나씩 오래 기다린 순서 · 수정 요청/중단/화면 등록 뒤 늦게 온 답은 버림 · 일시 정지 중 답은 두었다가 반영 · 실패하면 스스로 다시 하지 않음 · 코덱스는 읽기 전용 · 실제 서버에서 답 등록까지 |
 | `tests/test_rooms_phone_create.py` | 휴대폰(텔레그램)에서 새 작업방 만들기 — 가짜 텔레그램으로만 확인. 켜지 않은 휴대폰 · 연결 안 된 대화방은 못 만듦 · 미리보기의 [만들기] 를 눌러야 만들어짐 · 지난 미리보기 · 30분 지난 미리보기는 듣지 않음 · `단계:` · `승인:` 읽기 · 자동 실행으로 만들기는 따로 켜고 '실제 AI 실행 허용' 이 켜져 있을 때만 · 한 시간에 12개까지 · 설정 API 는 이 PC 에서만 |

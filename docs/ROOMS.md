@@ -22,6 +22,18 @@
 5. 아래 입력칸(@담당자)에 적으면 **수정 요청** — 같은 단계에 고칠 점을 붙여 다시 요청합니다.
 6. [일시 정지] 중에는 답 파일을 그대로 두었다가 다시 시작할 때 반영합니다. [작업 중단] 은 두 번 눌러야 됩니다.
 
+## PR · 검사 배지 — 답에 적힌 PR 을 LIVE 와 맞추기
+
+답 · 요청 · 수정 요청 글에서 깃허브 PR 참조를 찾아 방에 `linkedPrs`(`repo` · `number` · `url`)로 남깁니다(`scripts/rooms.py`).
+찾는 꼴은 셋입니다 — `https://github.com/<owner>/<repo>/pull/<n>`, `owner/repo#<n>`, `PR #<n>`.
+
+- 화면: 목록 카드 · 방 머리 · 칸반 카드에 `#번호` 배지가 붙고, 방 머리에서는 배지를 누르면 PR 이 열립니다.
+- `GET /api/rooms` · `GET /api/rooms/<id>` 가 LIVE 파일(`data/live-state.local.json` → 없으면 `data/live-state.json`)의 같은 저장소 · 번호 PR 을 찾아
+  `ci`(`pass` · `fail` · `run` · `none`) · `ciLabel` · `checks` · `ok` · `state` · `draft` 를 덧붙입니다(초록 · 빨강 · 호박).
+  저장소는 `01023978629/Jin` 과 `Jin` 을 같은 저장소로 보도록 짧은 이름으로 견줍니다.
+- LIVE 에 없는 번호는 `ci` 없이 번호 · 링크만 남습니다. 저장소를 모르는 `PR #<n>` 은 링크를 지어내지 않고, 그 글이 저장소를 하나만 말했을 때만 그 저장소로 붙입니다.
+- 뽑는 시점은 글을 받을 때입니다 — 이미 받아 둔 예전 답에는 소급하지 않습니다(`data/rooms.json` 을 손으로 고치지 않습니다).
+
 ## 자동 실행 — 클로드 · 코덱스 단계를 Jin 이 직접 실행 (scripts/rooms_runner.py)
 
 작업방을 만들 때 **자동 실행**을 켜면(만든 뒤에는 오른쪽 '작업 관리' 의 [켜기] · [끄기]),
@@ -190,7 +202,7 @@ args = ["-3", "C:\\work\\github-jin\\scripts\\rooms_mcp.py"]
 
 | 길 | 하는 일 |
 | --- | --- |
-| `GET /api/rooms` | 수신함 답 반영 → 작업방 요약 · 카드 · 에이전트 · 승인 대기 수 · 자동 실행 상태 `auto{available, allowed, busy, agents}` |
+| `GET /api/rooms` | 수신함 답 반영 → 작업방 요약(각 방 `linkedPrs` + LIVE 검사 배지) · 카드 · 에이전트 · 승인 대기 수 · 자동 실행 상태 `auto{available, allowed, busy, agents}` |
 | `GET /api/rooms/<id>` | 작업방 전체(대화 · 결과물 · 활동 · 지금 요청 글) |
 | `POST /api/rooms` | 만들기 `{title, request, steps[{name, agent}], approval: each/auto, newCard, autoRun}` |
 | `POST /api/rooms/<id>/answer` | 답 등록 `{text, step}` |

@@ -3026,6 +3026,15 @@ html:not([data-theme="dark"]){--ink-3:#647186}
 .rm-done{background:var(--green-soft);color:var(--green)}
 .rm-hold{background:var(--violet-soft);color:var(--violet)}
 .rm-off{background:var(--red-soft);color:var(--red)}
+/* 작업방에 붙은 PR · 검사 배지 (rooms.py linkedPrs · server.py LIVE 매칭) */
+.rm-prs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:5px}
+.rm-chip.rm-pr{gap:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-decoration:none;background:var(--surface-3,#eef1f6);color:var(--ink-2)}
+.rm-chip.rm-pr b{font-weight:800}
+.rm-chip.rm-pr svg{width:11px;height:11px;stroke-width:2.5;flex:none}
+.rm-chip.rm-pr.rm-done{background:var(--green-soft);color:var(--green)}
+.rm-chip.rm-pr.rm-off{background:var(--red-soft);color:var(--red)}
+.rm-chip.rm-pr.rm-live{background:var(--amber-soft);color:var(--amber)}
+.rm-chip.rm-pr:hover{filter:brightness(.97)}
 .rm-main{display:flex;flex-direction:column;gap:14px;min-width:0}
 .rm-main-h{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .rm-main-h h2{font-size:17px;margin:0 8px 4px 0;display:inline}

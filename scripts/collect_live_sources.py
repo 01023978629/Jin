@@ -9,7 +9,7 @@
   python scripts/collect_live_sources.py --out sources --days 14
 
 수집하는 것
-  github.json          Jin / manmool / hyeonjang PR(검사 상태 포함) · Jin 커밋
+  github.json          Jin / manmool / hyeonjang / mm-kakaobot PR(검사 상태 포함) · Jin 커밋
   kakaobot.json        이 PC 의 카톡봇이 켜져 있는지 (개수만 · 방 이름 없음)
   meta.json            수집 시각 · 기간
 
@@ -40,7 +40,12 @@ from console import safe_console                            # noqa: E402
 KST = timezone(timedelta(hours=9))
 
 JIN_REPO = "01023978629/Jin"
-REPOS = [JIN_REPO, "01023978629/manmool", "01023978629/hyeonjang"]
+# 수집하는 저장소 — 하나가 권한 · 네트워크로 막혀도 나머지는 그대로 모읍니다.
+REPOS = [JIN_REPO, "01023978629/manmool", "01023978629/hyeonjang", "01023978629/mm-kakaobot"]
+
+# PR 한 건에 같이 받는 값 — 검사 상태(statusCheckRollup)까지 받아 화면의 PR 카드에 씁니다.
+PR_FIELDS = ("number,title,state,isDraft,mergedAt,createdAt,url,"
+             "additions,deletions,changedFiles,headRefName,baseRefName,statusCheckRollup")
 
 
 def run(cmd, timeout=120):
@@ -84,6 +89,21 @@ def load_previous(path):
     return doc if isinstance(doc, dict) else {}
 
 
+def fetch_repo_prs(repo):
+    """저장소 하나의 PR 목록 → (ok, rows 또는 실패 이유). 저장소 하나가 실패해도 예외를 올리지 않습니다."""
+    ok, raw = run(["gh", "pr", "list", "-R", repo, "--state", "all", "--limit", "40",
+                   "--json", PR_FIELDS])
+    if not ok:
+        return False, raw
+    try:
+        rows = json.loads(raw)
+        if not isinstance(rows, list):
+            raise ValueError("PR 목록 형식이 올바르지 않습니다")
+    except Exception as e:                                  # noqa: BLE001
+        return False, "PR 목록 형식 오류: %s" % e
+    return True, rows
+
+
 def collect_github(out):
     """PR 목록을 저장소마다 새로 읽고, 못 읽은 저장소는 지난 값을 그대로 둡니다."""
     path = os.path.join(out, "github.json")
@@ -92,20 +112,15 @@ def collect_github(out):
         doc["repos"] = {}
     updated = 0
     for repo in REPOS:
-        ok, raw = run(["gh", "pr", "list", "-R", repo, "--state", "all", "--limit", "40",
-                       "--json", "number,title,state,isDraft,mergedAt,createdAt,url,"
-                                 "additions,deletions,changedFiles,headRefName,baseRefName,statusCheckRollup"])
-        if not ok:
-            print("  ! pr", repo, raw)
-            continue
         try:
-            rows = json.loads(raw)
-            if not isinstance(rows, list):
-                raise ValueError("PR 목록 형식이 올바르지 않습니다")
-            doc["repos"][repo] = {"prs": rows}
-            updated += 1
-        except Exception as e:                              # noqa: BLE001
-            print("  ! pr parse", repo, e)
+            ok, got = fetch_repo_prs(repo)
+        except Exception as e:                              # noqa: BLE001 — 한 저장소가 터져도 나머지는 계속
+            ok, got = False, e
+        if not ok:
+            print("  ! pr", repo, got)
+            continue                                        # 지난 값이 있으면 그대로 둡니다
+        doc["repos"][repo] = {"prs": got}
+        updated += 1
     ok, raw = run(["gh", "api", "repos/%s/commits?per_page=30" % JIN_REPO,
                    "--jq", '[.[] | {sha: .sha, at: .commit.committer.date, msg: (.commit.message | split("\\n")[0])}]'])
     if ok:
