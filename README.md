@@ -365,6 +365,35 @@ Jin 은 그 휴대폰에 온 알림(기본은 카카오톡만)을 받아 PC 화�
 - 파일로 바로 열기: `index.html`을 브라우저로 엽니다 (DEMO).
 - GitHub Pages: **Settings → Pages → Branch `main` / `/ (root)`** 를 켜면 <https://01023978629.github.io/Jin/> 에서 열립니다.
 
+## r11 개발 1 — 반복 예약 저장 · 시각 맞춰 넘기기
+
+`data/routines.example.json`을 `data/routines.local.json`으로 복사해 이 PC에서 편집합니다.
+예시 항목은 모두 꺼져 있습니다. 설정은 `{"schema":"jin-routines/1","items":[...]}` 또는 항목 배열로 읽습니다.
+
+| 필드 | 값 |
+| --- | --- |
+| `id`, `title` | 고유 id `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`와 비어 있지 않은 제목 |
+| `time`, `rule` | KST 24시간제 `HH:MM`. `"daily"`, `{"weekdays":["mon","fri"]}`, `{"monthlyNth":{"weekday":"fri","nth":1}}` 중 하나. 요일은 `mon`~`sun`, 주차는 1~5. 해당 월에 N번째 요일이 없으면 실행하지 않습니다. |
+| `team` | `pickle1`, `claude`, `jin` 중 하나 |
+| `text`, `promptFile` | 지시 글 또는 `data/routine-prompts/` 아래의 `.md` 파일 이름. 파일이 우선하며 경로 구분자, 드라이브 문자, `..`, 폴더 밖 링크는 허용하지 않습니다. |
+| `cwd`, `model`, `timeoutMin` | 클로드는 작업 폴더와 프롬프트가 필수입니다. 모델 기본값은 `claude-opus-5-5`, 시간 제한 기본값은 60분(양수)입니다. |
+| `enabled` | 불리언, 기본값 `true` |
+
+- 30초마다 KST 예약을 확인합니다. 예정일과 id로 먼저 상태를 저장한 후 한 번만 넘기며, 정확히 2시간까지 늦게 넘깁니다. 자정을 넘겼어도 2시간 창 안에 있으면 어제 날짜에 기록합니다. 오늘 예약이 2시간을 넘기면 `missed`(놓침), 같은 항목이 앞서 실행 중이면 `skipped`(건너뜀)으로 기록합니다.
+- 피클1은 `[반복] ` 제목, `반복 예약` 출처, 단계마다 승인인 작업방을 받습니다. 방을 만들면 `sent`(넘김)로 표시하고, 이후 방의 완료·중단을 `done`(완료)·`failed`(실패)에 반영합니다.
+- 클로드는 예약 전용 FIFO에서 한 번에 하나씩 실행합니다. `pending`(대기) → `running`(실행 중) → `done`·`failed`·`timeout`(시간 초과) 순으로 기록합니다. `allowLiveCli`가 꺼져 있거나 `pausedTeams`에 `lead`가 있으면 건너뜁니다. 예약한 담당 그대로 작업 폴더에서 실행하며 프롬프트를 표준 입력으로 보냅니다. 종료 시 마스킹한 출력 끝 4,096바이트 이내를 `data/ai-runs/`에 남깁니다.
+- Jin은 시각에 맞춰 `done`으로 표시합니다. 브리핑 시각은 기존 설정을 따릅니다.
+- `data/routine-state.local.json`에는 예약과 수동 실행을 따로 저장합니다. 종료된 기록은 약 30일 보관합니다. 재시작 시 남은 클로드 대기·실행 기록은 실패로 정리합니다. 잘못된 항목은 건너뛰고 `/api/health`의 `errors`에 남깁니다.
+- `--no-worker` 또는 `JIN_ROUTINES_OFF`로 자동 확인을 끌 수 있습니다. 설정, 상태, 프롬프트 폴더는 Git과 정적 서빙에서 제외합니다. 반복 예약 API와 상태에는 `text`, 프롬프트 파일 본문, 실제 `cwd`를 싣지 않습니다.
+
+| API | 동작 |
+| --- | --- |
+| `GET /api/routines` | 설정 요약, 오늘, 내일부터 7일, 최근 최대 20건. 프롬프트 파일 이름 및 `hasText`·`hasCwd`만 표시합니다. |
+| `POST /api/routines/{id}/toggle` | `{"enabled":true}` 또는 `{"enabled":false}` 저장. 값을 생략하면 반전합니다. |
+| `POST /api/routines/{id}/run-now` | 시각·규칙·켜짐 여부와 관계없이 지금 한 번. 예약 기록과 별도로 `manual:true`로 저장하며 앞 실행이 진행 중이면 409입니다. |
+
+POST는 이 PC의 로컬 Jin 화면에서만 받습니다. 다른 기기는 기존 `local_only` 403을 받습니다.
+
 ## 구조
 ```
 index.html             화면 골격 (아이콘 스프라이트 · 사이드바 · 하단 탭바 · 시트 · 팔레트 · 퀵 액션)
@@ -376,9 +405,12 @@ data/boot.js           시작할 데이터 고르기 (LIVE fetch → 실패하�
 data/live-state.json   깃허브에서 만든 상태 (LIVE · 커밋됨)
 data/live-state.local.json  (서버가 만듦 · Git 제외) 이 PC 에서 동기화한 상태 — 있으면 이쪽을 내보냄
 data/mock-state.js     데모 데이터 (DEMO)
+data/routines.example.json  반복 예약 공개 예시 (모두 꺼짐)
+data/routine-prompts/      반복 예약 프롬프트 (Git 제외 · 정적 차단)
 scripts/collect_live_sources.py   원천 수집 (깃허브 PR · 검사 · Jin 커밋 → sources/)
 scripts/build_live_state.py       LIVE 상태 생성 + 개인정보 검사 (sources/ → data/live-state.json)
 scripts/ai_runner.py              AI 실행 엔진 (코딩 · 동기화 · PC 진단 · CLI 점검 · T3 라운드 루프)
+scripts/routines.py               반복 예약 · 상태 저장 · 담당별 넘기기
 scripts/account_usage.py          계정 사용량 읽기 (로컬 전용)
 scripts/doctor.py                 PC 환경 자가 진단 (python · git · gh · CLI · LIVE 데이터 · 원천 · 상태 백업 · 쓰기 · 포트 · HTTP 가드)
 scripts/state_backup.py           런타임 상태 JSON 롤링 백업(7일 보존) · --restore 안전 복구 (계획 12차)
@@ -736,6 +768,7 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
 | --- | --- |
 | `tests/test_loop_engine.py` · `tests/test_server_loop.py` | v5.6 루프 규칙 · 판정 · 일시정지 (함수 단위) |
 | `tests/test_account_usage.py` | 계정 사용량 읽기 (PR #2) |
+| `tests/test_routines.py` | 반복 예약 규칙 · 자정/2시간 경계 · 선점/재시작 · 담당별 넘기기 · 클로드 직렬/시간 제한 · 상태/HTTP 응답 및 정적 차단 · 로컬 POST 가드 |
 | `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일·`data/backups/` 차단(403) · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 · 이 PC 의 `live-state.local.json` 을 대신 내보내고 저장소 파일은 그대로 · `/api/health` `errors`(24시간 필터 · 최대 5건 · 경로 가림 · 휴대폰 보기 `recent` 생략) · `read_json` 깨진 파일 기록 |
 | `tests/test_state_backup.py` | 런타임 상태 자동 백업 · 복구 (Jin 계획 12차) — 누락 · 깨진 JSON 혼합 백업(`skipped`) · 같은 분 재백업 교체 · 7일 보존 경계(8일 전 삭제 · 7일 경계 · 6일 23시간 전 · 비정규 폴더 유지) · `--restore` 안전장치(`../` 거부 · 손상된 백업이 하나라도 있으면 덮어쓰지 않고 중단 · 빈 백업 거부 · `manifest.json` 미복사 · dry-run 무변경 · latest 선택) · CLI `--json` · `--restore` · `--dry-run` |
 | `tests/test_error_log.py` | 공용 기록 한도 · 경로 가림 · 24시간 요약 · 서버와 같은 객체 사용 |

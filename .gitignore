@@ -47,3 +47,7 @@ data/briefing.json
 data/briefing-state.json
 # 런타임 상태 자동 백업(계획 12차) — 백업 사본에는 토큰 · 경로가 들어갈 수 있어 Git 제외 · 정적 차단
 data/backups/
+# 반복 예약 설정 · 상태 · 프롬프트는 이 PC에만 둡니다.
+data/routines.local.json
+data/routine-state.local.json
+data/routine-prompts/

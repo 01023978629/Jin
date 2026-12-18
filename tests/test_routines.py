@@ -1,0 +1,334 @@
+"""반복 예약 시험. 파일과 작업 폴더는 임시 사본만 사용합니다."""
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import test_api
+
+sys.path.insert(0, str(test_api.ROOT / "scripts"))
+import ai_runner
+import routines
+
+
+def item(rid="demo", **fields):
+    return dict({"id": rid, "title": "예시", "time": "10:00", "rule": "daily", "team": "jin"}, **fields)
+
+
+class RoutineTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name)
+        self.config = self.data / "routines.local.json"
+        self.state = self.data / "routine-state.local.json"
+        self.now = datetime(2026, 12, 4, 10, tzinfo=routines.KST)
+        self.settings = {"allowLiveCli": True}
+        self.calls, self.wakes, self.errors = [], [], []
+        self.rooms = {}
+        runs = patch.object(ai_runner, "RUNS_DIR", self.data / "ai-runs")
+        runs.start()
+        self.addCleanup(runs.stop)
+        contact = patch.object(ai_runner, "allowed_contact", return_value="")
+        contact.start()
+        self.addCleanup(contact.stop)
+
+    def scheduler(self, **options):
+        def create(*args, **kwargs):
+            # 작업방을 만들기 전에 날짜가 디스크에 선점되어 있어야 합니다.
+            state = json.loads(self.state.read_text(encoding="utf-8"))
+            self.assertTrue(any(r.get("claimedAt") and r["status"] == "sent"
+                                for group in ("runs", "manual") for day in state[group].values()
+                                for r in day.values()))
+            self.calls.append((args, kwargs))
+            rid = "r%d" % len(self.calls)
+            self.rooms[rid] = "running"
+            return {"id": rid}
+
+        deps = dict(settings=lambda: self.settings, create_room=create, room_status=self.rooms.__getitem__,
+                    wake_rooms=lambda: self.wakes.append(True), save_run=ai_runner.save_run,
+                    mask=lambda text, cwd: ai_runner.mask_text(ai_runner.mask_repo_paths(text, cwd)),
+                    kill_windows=ai_runner.kill_tree, error=lambda *e: self.errors.append(e),
+                    log=lambda _: None, now=lambda: self.now, which=lambda _: "claude")
+        scheduler = routines.Routines(self.config, self.state, **dict(deps, **options))
+
+        def stop():
+            scheduler.stop.set()
+            if scheduler.worker:
+                scheduler.worker.join(6)
+                self.assertFalse(scheduler.worker.is_alive())
+
+        self.addCleanup(stop)
+        return scheduler
+
+    def write(self, *items):
+        routines.atomic_json(self.config, list(items))
+
+    def record(self, rid="demo", day=None, group="runs"):
+        doc = json.loads(self.state.read_text(encoding="utf-8"))
+        return doc[group][day or self.now.date().isoformat()][rid]
+
+    def claude(self, rid="demo", **fields):
+        return item(rid, **dict(dict(team="claude", cwd=str(self.data), text="텍스트 예시"), **fields))
+
+    def test_rules(self):
+        for day in (date(2026, 12, 4), date(2027, 1, 1), date(2027, 2, 5)):
+            self.assertTrue(routines.matches("daily", day))
+            self.assertTrue(routines.matches({"weekdays": ["mon", "fri"]}, day))
+            self.assertFalse(routines.matches({"weekdays": ["sun"]}, day))
+            self.assertTrue(routines.matches({"monthlyNth": {"weekday": "fri", "nth": 1}}, day))
+            self.assertFalse(routines.matches({"monthlyNth": {"weekday": "fri", "nth": 1}}, day + 7 * routines.DAY))
+        feb = date(2027, 2, 1)
+        self.assertFalse(any(routines.matches({"monthlyNth": {"weekday": "fri", "nth": 5}}, feb + i * routines.DAY)
+                             for i in range(28)))
+
+    def test_pickle_once_restart_completion_and_overlap(self):
+        self.write(item(team="pickle1", text="예시 지시"))
+        scheduler = self.scheduler()
+        scheduler.tick()
+        scheduler.tick()
+        self.assertEqual(self.calls, [(("[반복] 예시", "예시 지시", [{"name": "작업", "agent": "pickle1"}]),
+                                       {"approval": "each", "origin": "반복 예약"})])
+        self.assertEqual(self.wakes, [True])
+        self.assertEqual(self.record()["status"], "sent")
+        scheduler = self.scheduler()
+        scheduler.tick()
+        before = self.state.read_bytes()
+        with self.assertRaises(routines.AlreadyRunning):
+            scheduler.run_now("demo")
+        self.assertEqual(self.state.read_bytes(), before)
+        self.now += routines.DAY
+        scheduler.tick()
+        self.assertEqual((self.record()["status"], self.record()["reason"]), ("skipped", "앞 실행 중"))
+        self.rooms["r1"] = "done"
+        scheduler.tick()
+        self.assertEqual(self.record(day="2026-12-04")["status"], "done")
+        scheduler.run_now("demo")
+        self.rooms["r2"] = "stopped"
+        scheduler.tick()
+        latest = self.record(group="manual")
+        self.assertEqual((latest["status"], latest["reason"]), ("failed", "방 중단"))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_lateness_and_midnight(self):
+        self.write(item("within", time="08:10"), item("edge", time="08:00"), item("late", time="07:59"),
+                   item("yesterday", time="23:30"))
+        scheduler = self.scheduler()
+        scheduler.tick()
+        self.assertEqual([self.record(key)["status"] for key in ("within", "edge", "late")],
+                         ["done", "done", "missed"])
+        self.assertEqual(self.record("within")["reason"], "표시만")
+        self.now += timedelta(hours=14, minutes=40)
+        scheduler.tick()
+        self.assertEqual(self.record("yesterday", day="2026-12-04")["status"], "done")
+        self.assertFalse(self.calls)
+        self.write()
+        self.now += 31 * routines.DAY
+        scheduler.tick()
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["runs"], {})
+
+    def test_claude_fifo_prompt_command_output_and_timeout(self):
+        first = threading.Event()
+        release = threading.Event()
+        calls = []
+        phone = "-".join(("010", "0000", "0000"))
+        location = "/workspace/" + "FAKE-PATH"
+        output = ("old-marker" + "한" * 1500 + " " + phone + " " + location + " 파일 예시").encode()
+
+        def runner(args, **kwargs):
+            calls.append((args, kwargs))
+            claimed = self.record("first" if len(calls) == 1 else "second")
+            self.assertEqual(claimed["status"], "running")
+            self.assertIn("claimedAt", claimed)
+            if len(calls) == 1:
+                first.set()
+                self.assertTrue(release.wait(6))
+                return "done", 0, output
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        (self.data / "routine-prompts").mkdir()
+        (self.data / "routine-prompts" / "sample.md").write_text("파일 예시", encoding="utf-8")
+        self.write(self.claude("first", promptFile="sample.md"), self.claude("second", timeoutMin=0.5))
+        scheduler = self.scheduler(runner=runner)
+        try:
+            scheduler.tick()
+            self.assertTrue(first.wait(6))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.record("second")["status"], "pending")
+            self.now += routines.DAY
+            scheduler.tick()
+            self.assertEqual(self.record("second")["reason"], "앞 실행 중")
+            self.now -= routines.DAY
+        finally:
+            release.set()
+        scheduler.jobs.join()
+        args, kw = calls[0]
+        self.assertEqual(args, ["claude", "-p", "--model", "claude-opus-5-5",
+                                "--permission-mode", "bypassPermissions"])
+        self.assertEqual((kw["prompt"], kw["cwd"]), ("파일 예시", str(self.data)))
+        self.assertEqual(calls[1][1]["timeout"], 30)
+        self.assertEqual(self.record("second")["status"], "timeout")
+        run = ai_runner.load_run(self.record("first")["runId"])
+        self.assertEqual((run["kind"], run["status"], run["routineId"]), ("routine", "done", "first"))
+        self.assertNotIn("cwd", run)
+        self.assertNotIn("파일 예시", json.dumps(run, ensure_ascii=False))
+        self.assertLessEqual(len(run["outputTail"].encode()), 4096)
+        self.assertIn("한", run["outputTail"])
+        self.assertIn("****", run["outputTail"])
+        for marker in (phone, location, "FAKE-PATH", "old-marker", "\ufffd"):
+            self.assertNotIn(marker, run["outputTail"])
+        self.assertEqual(routines.claude_command("claude.cmd", "example", True)[:3], ["cmd", "/c", "claude.cmd"])
+
+    def test_claude_skip_conditions(self):
+        self.write(self.claude())
+        runner = unittest.mock.Mock()
+        scheduler = self.scheduler(runner=runner)
+        self.settings["allowLiveCli"] = False
+        scheduler.tick()
+        self.assertEqual(self.record()["reason"], "실제 AI 실행 꺼짐")
+        self.settings.update(allowLiveCli=True, pausedTeams=["lead"])
+        self.assertEqual(scheduler.run_now("demo")["reason"], "일시정지")
+        runner.assert_not_called()
+
+    def test_orphaned_claims_are_failed_without_retry(self):
+        self.write(self.claude("x"), self.claude("y"))
+        now = self.now.isoformat()
+        day = self.now.date().isoformat()
+        records = {rid: dict(id=rid, title="예시", time="10:00", team="claude", date=day, at=now,
+                             manual=False, claimedAt=now, status=status)
+                   for rid, status in (("x", "pending"), ("y", "running"))}
+        routines.atomic_json(self.state, dict(schema=routines.STATE_SCHEMA, runs={day: records}, manual={}))
+        runner = unittest.mock.Mock()
+        scheduler = self.scheduler(runner=runner)
+        scheduler.tick()
+        for rid in records:
+            rec = self.record(rid)
+            self.assertEqual((rec["status"], rec["reason"]), ("failed", "서버 재시작"))
+        runner.assert_not_called()
+
+    def test_symlink_escape_rejected(self):
+        self.write(item(team="pickle1", promptFile="escape.md"))
+        (self.data / "outside.md").write_text("FAKE-SECRET", encoding="utf-8")
+        prompts = self.data / "routine-prompts"
+        prompts.mkdir()
+        try:
+            (prompts / "escape.md").symlink_to(self.data / "outside.md")
+        except OSError:
+            self.skipTest("심볼릭 링크를 만들 수 없습니다")
+        self.scheduler().tick()
+        self.assertEqual(self.record()["reason"], "프롬프트 파일 없음")
+        self.assertFalse(self.calls)
+
+    def test_invalid_entries_and_tick_recovery(self):
+        self.write(item(time="24:00"), item("rule", rule={"weekdays": []}), item("team", team="invalid"),
+                   item("win", promptFile="C:escape.md"), item("dot", promptFile="a..b.md"),
+                   item("slash", promptFile="a/b.md"), item("backslash", promptFile="a\\b.md"),
+                   self.claude("no-prompt", text=""), item("ok"), item("ok"), {"title": "예시"})
+        scheduler = self.scheduler()
+        scheduler.tick()
+        self.assertEqual(self.record("ok")["status"], "done")
+        self.assertEqual(len(self.errors), 10)
+        self.assertTrue(all(k.startswith("routines.item.") and isinstance(e, ValueError) for k, e in self.errors))
+
+        class TwoTicks:
+            count = 0
+
+            def is_set(self):
+                return self.count == 2
+
+            def wait(self, _):
+                self.count += 1
+
+        with patch.object(scheduler, "stop", TwoTicks()), patch.object(
+                scheduler, "tick", side_effect=[RuntimeError("FAKE-SECRET"), None]) as tick:
+            scheduler.run_forever()
+        self.assertEqual(tick.call_count, 2)
+        self.assertEqual(self.errors[-1][0], "routines.tick")
+
+    def test_process_stdin_and_timeout(self):
+        fake = self.data / "fake.py"
+        fake.write_text("import sys, time\nprint(sys.stdin.buffer.read().decode('utf-8'), flush=True)\n"
+                        "time.sleep(float(sys.argv[1]))\n", encoding="utf-8")
+        for wait, timeout, expected in (("0", 6, "done"), ("10", 0.5, "timeout")):
+            with self.subTest(expected=expected):
+                status, code, tail = routines.run_claude([sys.executable, "-X", "utf8", str(fake), wait],
+                    cwd=self.data, prompt="입력 예시", timeout=timeout, stop=threading.Event(),
+                    kill_windows=ai_runner.kill_tree)
+                self.assertEqual(status, expected)
+                if status == "done":
+                    self.assertEqual(code, 0)
+                    self.assertIn("입력 예시", tail.decode())
+
+
+class RoutineHttpTest(unittest.TestCase):
+    def test_api_and_static_guards(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = test_api.make_copy(Path(folder))
+            data = base / "data"
+            config = data / "routines.local.json"
+            state = data / "routine-state.local.json"
+            shutil.copy2(test_api.ROOT / "data" / "routines.example.json", data)
+            (data / "routine-prompts").mkdir()
+            (data / "routine-prompts" / "x.md").write_text("SECRET-BODY", encoding="utf-8")
+            now = datetime.now(routines.KST)
+            today = now.date().isoformat()
+            stamp = now.isoformat()
+            scheduled = dict(id="demo", title="예시", time="10:00", team="jin", date=today,
+                             manual=False, status="done", statusLabel="완료", reason="표시만",
+                             at=stamp, updatedAt=stamp)
+            routines.atomic_json(state, dict(schema=routines.STATE_SCHEMA, runs={today: {"demo": scheduled}},
+                                             manual={}, note="SECRET-STATE"))
+            srv = test_api.ServerProcess(base, worker=False, extra=("--host", "0.0.0.0"))
+            try:
+                self.assertEqual(srv.json("/api/routines")[1]["items"], [])
+                routines.atomic_json(config, [item(text="SECRET-TEXT", cwd="C:/work/SECRET-CWD", promptFile="x.md"),
+                                              item("bad", time="invalid")])
+                status, doc = srv.json("/api/routines")
+                self.assertEqual(status, 200)
+                self.assertNotIn("SECRET-", json.dumps(doc))
+                self.assertEqual(len(doc["items"]), 1)
+                self.assertEqual(doc["items"][0]["promptFile"], "x.md")
+                self.assertTrue(doc["items"][0]["hasText"] and doc["items"][0]["hasCwd"])
+                self.assertEqual(doc["today"]["items"][0]["status"], "done")
+                self.assertEqual(len(doc["upcoming"]), 7)
+                self.assertEqual(doc["recent"][0]["date"], today)
+                self.assertIn("routines.item.bad", json.dumps(srv.json("/api/health")[1]["errors"]))
+                for path in ("routines.local.json", "routine-state.local.json", "routine-prompts/x.md"):
+                    for variant in (path, path.upper()):
+                        code, raw = srv.get("/data/" + variant)
+                        self.assertIn(code, (403, 404))
+                        self.assertNotIn(b"SECRET-", raw)
+                self.assertEqual(srv.get("/data/routines.example.json")[0], 200)
+                url = "/api/routines/demo/"
+                self.assertEqual(srv.json(url + "toggle", "POST", {})[1]["enabled"], False)
+                self.assertFalse(json.loads(config.read_text(encoding="utf-8"))["items"][0]["enabled"])
+                code, result = srv.json(url + "run-now", "POST")
+                self.assertEqual(code, 200)
+                self.assertTrue(result["manual"] and result["record"]["manual"])
+                self.assertNotIn("SECRET-", json.dumps(result))
+                saved = json.loads(state.read_text(encoding="utf-8"))
+                self.assertEqual(saved["runs"][today]["demo"], scheduled)
+                self.assertTrue(saved["manual"][today]["demo"]["manual"])
+                self.assertEqual(srv.json(url + "toggle", "POST", {"enabled": True})[1]["enabled"], True)
+                self.assertEqual(srv.json(url + "toggle", "POST", {"enabled": None})[0], 400)
+                self.assertEqual(srv.json(url + "run-now", "POST", [])[0], 400)
+                self.assertEqual(srv.json(url + "run-now", "POST", {}, {"Content-Type": "text/plain"})[0], 403)
+                code, doc = srv.json("/api/routines/missing/toggle", "POST", {})
+                self.assertEqual((code, doc["error"]), (404, "not_found"))
+                for verb in ("toggle", "run-now"):
+                    code, doc = srv.json(url + verb, "POST", {}, {"Host": "192.0.2.1:%d" % srv.port})
+                    self.assertEqual((code, doc["error"]), (403, "local_only"))
+            finally:
+                srv.stop()
+            srv = test_api.ServerProcess(base, worker=False)
+            try:
+                self.assertEqual(srv.json(url + "toggle", "POST", {}, {"Content-Type": "text/plain"})[0], 415)
+            finally:
+                srv.stop()

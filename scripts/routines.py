@@ -1,0 +1,551 @@
+"""KST 반복 예약. 서버의 런타임 설정과 실행 경로는 호출자가 연결합니다."""
+
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+KST = timezone(timedelta(hours=9))
+POLL_SEC = 30
+LATE = timedelta(hours=2)
+DAY = timedelta(days=1)
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+MAX_TIMEOUT_MIN = float.fromhex("0x1.fffffffffffffp+1023") / 60
+TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+CONFIG_SCHEMA = "jin-routines/1"
+STATE_SCHEMA = "jin-routine-state/1"
+LABELS = dict(pending="대기", sent="넘김", running="실행 중", done="완료",
+              failed="실패", timeout="시간 초과", missed="놓침", skipped="건너뜀")
+ACTIVE = {"pending", "sent", "running"}
+ITEM_FIELDS = ("id", "title", "time", "rule", "team", "enabled", "model", "timeoutMin", "promptFile")
+TODAY_FIELDS = ("id", "title", "time", "team", "enabled", "status", "statusLabel", "reason", "manual")
+RECORD_FIELDS = ("date", "id", "title", "time", "team", "status", "statusLabel", "reason", "manual",
+                 "at", "updatedAt", "claimedAt", "startedAt", "finishedAt", "roomId", "runId",
+                 "exitCode", "durationMs", "model")
+
+
+def valid_rule(rule):
+    if rule == "daily":
+        return True
+    if not isinstance(rule, dict):
+        return False
+    if rule.keys() == {"weekdays"}:
+        days = rule["weekdays"]
+        return isinstance(days, list) and bool(days) and all(day in WEEKDAYS for day in days)
+    if rule.keys() == {"monthlyNth"}:
+        nth = rule["monthlyNth"]
+        return (isinstance(nth, dict) and nth.keys() == {"weekday", "nth"}
+                and nth["weekday"] in WEEKDAYS and type(nth["nth"]) is int and 1 <= nth["nth"] <= 5)
+    return False
+
+
+def matches(rule, day):
+    if rule == "daily":
+        return True
+    weekday = WEEKDAYS[day.weekday()]
+    if "weekdays" in rule:
+        return weekday in rule["weekdays"]
+    nth = rule["monthlyNth"]
+    return weekday == nth["weekday"] and (day.day - 1) // 7 + 1 == nth["nth"]
+
+
+def validate(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("항목은 JSON 객체여야 합니다")
+    rid, title, when, rule, team = (raw.get(k) for k in ("id", "title", "time", "rule", "team"))
+    if not isinstance(rid, str) or not ID.fullmatch(rid):
+        raise ValueError("id 형식 오류")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("title이 비어 있습니다")
+    if not isinstance(when, str) or not TIME.fullmatch(when):
+        raise ValueError("time은 HH:MM이어야 합니다")
+    if not valid_rule(rule):
+        raise ValueError("rule 형식 오류")
+    if team not in ("claude", "pickle1", "jin"):
+        raise ValueError("team 형식 오류")
+    text, cwd, model = (raw.get(k, default) for k, default in
+                        (("text", ""), ("cwd", ""), ("model", "claude-opus-5-5")))
+    if not all(isinstance(v, str) and "\0" not in v for v in (text, cwd, model)) or not model.strip():
+        raise ValueError("text, cwd 또는 model 형식 오류")
+    prompt = raw.get("promptFile")
+    if "promptFile" in raw and (not isinstance(prompt, str) or not prompt.endswith(".md")
+                                or ".." in prompt or re.search(r'[<>:"/\\|?*\x00-\x1f]', prompt)):
+        raise ValueError("promptFile은 .md 파일 이름만 허용합니다")
+    if team == "claude" and (not cwd.strip() or not (prompt or text.strip())):
+        raise ValueError("claude에는 cwd와 프롬프트가 필요합니다")
+    timeout = raw.get("timeoutMin", 60)
+    if (type(timeout) not in (int, float) or not 0 < timeout
+            or timeout > MAX_TIMEOUT_MIN):
+        raise ValueError("timeoutMin은 유한한 양수여야 합니다")
+    enabled = raw.get("enabled", True)
+    if type(enabled) is not bool:
+        raise ValueError("enabled는 true 또는 false여야 합니다")
+    try:
+        for value in (title, text, cwd, model, prompt or ""):
+            value.encode("utf-8")
+    except UnicodeError:
+        raise ValueError("문자열은 UTF-8로 표현할 수 있어야 합니다") from None
+    return dict(id=rid, title=title.strip(), time=when, rule=rule, team=team, text=text, cwd=cwd,
+                model=model, promptFile=prompt, timeoutMin=timeout, enabled=enabled)
+
+
+def atomic_json(path, doc):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", suffix=".tmp",
+                                    mode="w", encoding="utf-8", newline="\n", delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
+            json.dump(doc, f, ensure_ascii=True, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def claude_command(executable, model, windows):
+    args = [executable, "-p", "--model", model, "--permission-mode", "bypassPermissions"]
+    if windows and executable.lower().endswith((".cmd", ".bat")):
+        # cmd.exe도 모델을 해석하므로 셸 구문을 포함한 모델은 이 경로에서 거절합니다.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", model):
+            raise ValueError("Windows CLI 모델 이름 형식 오류")
+        return ["cmd", "/c"] + args
+    return args
+
+
+def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows):
+    env = dict(os.environ, CI="1", NO_COLOR="1", PYTHONDONTWRITEBYTECODE="1",
+               PYTHONIOENCODING="utf-8")
+    options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+               else {"start_new_session": True})
+    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as output:
+        stdin.write(prompt.encode("utf-8"))
+        stdin.seek(0)
+        deadline = time.monotonic() + timeout
+        with subprocess.Popen(args, cwd=cwd, stdin=stdin, stdout=output,
+                              stderr=subprocess.STDOUT, env=env, **options) as proc:
+            status = "failed"
+            try:
+                while not stop.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        status = "timeout"
+                        break
+                    try:
+                        code = proc.wait(timeout=min(remaining, 0.25))
+                        status = "done" if code == 0 else "failed"
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                if proc.returncode is None:
+                    if os.name == "nt":
+                        kill_windows(proc)
+                    else:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    proc.wait()
+            output.seek(max(0, output.seek(0, os.SEEK_END) - 4096))
+            return status, None if status == "timeout" or stop.is_set() else proc.returncode, output.read()
+
+
+class AlreadyRunning(Exception):
+    pass
+
+
+class UnknownRoutine(Exception):
+    pass
+
+
+class Routines:
+    def __init__(self, config_path, state_path, *, settings, create_room, room_status, wake_rooms,
+                 save_run, mask, kill_windows, error, log, stop=None, now=None,
+                 runner=run_claude, which=shutil.which):
+        self.config_path = Path(config_path)
+        self.state_path = Path(state_path)
+        self.settings = settings
+        self.create_room = create_room
+        self.room_status = room_status
+        self.wake_rooms = wake_rooms
+        self.save_run = save_run
+        self.mask = mask
+        self.kill_windows = kill_windows
+        self.error = error
+        self.log = log
+        self.stop = stop if stop is not None else threading.Event()
+        self.now = now or (lambda: datetime.now(KST))
+        self.runner = runner
+        self.which = which
+        self.lock = threading.RLock()
+        self.jobs = queue.Queue()
+        self.worker = None
+        self.state = None
+        self.config_source = None
+        self.config_cache = ([], {})
+
+    def _now(self):
+        value = self.now()
+        return value.astimezone(KST) if value.tzinfo is not None else value.replace(tzinfo=KST)
+
+    def _report(self, where, exc):
+        # 예외에는 프롬프트·cwd·파일 경로가 섞일 수 있어 종류만 전달합니다.
+        self.error("routines." + where, RuntimeError(type(exc).__name__))
+        try:
+            self.log("반복 예약 오류 (" + where + ")")
+        except Exception as log_exc:
+            self.error("routines.log", RuntimeError(type(log_exc).__name__))
+
+    def _config(self):
+        try:
+            source = self.config_path.read_bytes()
+        except FileNotFoundError:
+            source = b'[]'
+        except OSError as exc:
+            self._report("config", exc)
+            self.config_source = None
+            return [], {}
+        if source == self.config_source:
+            return self.config_cache
+        items, valid = [], {}
+        try:
+            doc = json.loads(source)
+            items = doc.get("items") if isinstance(doc, dict) and doc.get("schema") == CONFIG_SCHEMA else doc
+            if not isinstance(items, list):
+                raise ValueError("반복 예약 설정 형식 오류")
+        except (ValueError, RecursionError) as exc:
+            self._report("config", exc)
+            items = []
+        for index, raw in enumerate(items, 1):
+            rid = raw.get("id") if isinstance(raw, dict) else None
+            key = rid if isinstance(rid, str) and ID.fullmatch(rid) else "#%d" % index
+            try:
+                item = validate(raw)
+                if item["id"] in valid:
+                    raise ValueError("id 중복")
+                valid[item["id"]] = (index - 1, item)
+            except ValueError as exc:
+                self.error("routines.item." + key, exc)
+        self.config_source = source
+        self.config_cache = items, valid
+        return self.config_cache
+
+    @staticmethod
+    def _pruned_state(state, now):
+        cutoff = (now.date() - 30 * DAY).isoformat()
+        return dict(state, **{
+            group: {day: records for day, records in state[group].items()
+                    if day >= cutoff or any(r["status"] in ACTIVE for r in records.values())}
+            for group in ("runs", "manual")
+        })
+
+    def _save_state(self, state, now):
+        state = self._pruned_state(state, now)
+        state["updatedAt"] = now.isoformat(timespec="seconds")
+        atomic_json(self.state_path, state)
+        self.state = state
+
+    def _load_state(self, now):
+        if self.state is not None:
+            return
+        try:
+            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self.state = dict(schema=STATE_SCHEMA, runs={}, manual={})
+            return
+        # 읽을 수 없는 기록을 덮어쓰면 이미 넘긴 예약도 다시 넘기게 됩니다.
+        if not isinstance(state, dict) or state.get("schema") != STATE_SCHEMA:
+            raise ValueError("반복 예약 상태 형식 오류")
+        changed = False
+        for group in ("runs", "manual"):
+            for records in state[group].values():
+                for record in records.values():
+                    orphan_claude = record["team"] == "claude" and record["status"] in ("pending", "running")
+                    orphan_room = record["team"] == "pickle1" and record["status"] == "sent" and not record.get("roomId")
+                    if orphan_claude or orphan_room:
+                        self._set_status(record, "failed", now, "서버 재시작",
+                                         finishedAt=now.isoformat(timespec="seconds"))
+                        changed = True
+        if changed:
+            self._save_state(state, now)
+        else:
+            self.state = state
+
+    @staticmethod
+    def _set_status(record, status, now, reason="", **extra):
+        record.update(status=status, statusLabel=LABELS[status], reason=reason,
+                      updatedAt=now.isoformat(timespec="seconds"), **extra)
+        return record
+
+    def _put(self, record, now):
+        group = "manual" if record["manual"] else "runs"
+        day = record["date"]
+        state = dict(self.state)
+        dates = state[group] = dict(state[group])
+        records = dates[day] = dict(dates.get(day, {}))
+        records[record["id"]] = record
+        self._save_state(state, now)
+        return record
+
+    def _records(self):
+        return [record for group in ("runs", "manual") for records in self.state[group].values()
+                for record in records.values()]
+
+    def _poll_rooms(self, now):
+        for record in self._records():
+            if record["team"] != "pickle1" or record["status"] != "sent" or not record.get("roomId"):
+                continue
+            try:
+                status = self.room_status(record["roomId"])
+                if status in ("done", "stopped"):
+                    self._put(self._set_status(dict(record), "done" if status == "done" else "failed", now,
+                                               "" if status == "done" else "방 중단",
+                                               finishedAt=now.isoformat(timespec="seconds")), now)
+            except Exception as exc:
+                self._report("room", exc)
+
+    def _active(self, rid):
+        return any(r["id"] == rid and r["status"] in ACTIVE for r in self._records())
+
+    def _claude_target(self, item):
+        settings = self.settings()
+        if settings.get("allowLiveCli") is not True:
+            return None, "실제 AI 실행 꺼짐"
+        paused = settings.get("pausedTeams")
+        if isinstance(paused, list) and "lead" in paused:
+            return None, "일시정지"
+        if not Path(item["cwd"]).is_dir():
+            return None, "작업 폴더 없음"
+        executable = self.which("claude")
+        return executable, "" if executable else "클로드 CLI 없음"
+
+    def _prompt(self, item):
+        if not item["promptFile"]:
+            return item["text"]
+        root = self.config_path.parent.resolve() / "routine-prompts"
+        target = (root / item["promptFile"]).resolve(strict=True)
+        if target.parent != root:
+            raise ValueError("프롬프트 경로 오류")
+        return target.read_text(encoding="utf-8")
+
+    def _dispatch(self, item, day, now, *, manual=False, status="pending", reason=""):
+        stamp = now.isoformat(timespec="seconds")
+        record = {key: item[key] for key in ("id", "title", "time", "team", "model")}
+        record.update(date=day, manual=manual, at=stamp)
+        if status != "pending":
+            return self._put(self._set_status(record, status, now, reason), now)
+        if item["team"] == "jin":
+            return self._put(self._set_status(record, "done", now, "표시만", finishedAt=stamp), now)
+        try:
+            if item["team"] == "claude":
+                _, reason = self._claude_target(item)
+                if reason:
+                    return self._put(self._set_status(record, "skipped", now, reason), now)
+            try:
+                prompt = self._prompt(item)
+            except (OSError, ValueError, RuntimeError):
+                return self._put(self._set_status(record, "skipped", now, "프롬프트 파일 없음"), now)
+            if item["team"] == "claude":
+                run_id = "routine-%s-%s-%s" % (now.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:12], item["id"][:27])
+                claimed = self._put(self._set_status(dict(record), "pending", now, claimedAt=stamp, runId=run_id), now)
+                if self.worker is None:
+                    worker = threading.Thread(target=self._work, name="jin-routine-claude", daemon=True)
+                    worker.start()
+                    self.worker = worker
+                self.jobs.put((item, prompt, claimed))
+                return claimed
+            # 방을 만들기 전에 선점합니다. 중간에 재시작돼도 같은 날 다시 넘기지 않습니다.
+            self._put(self._set_status(dict(record), "sent", now, claimedAt=stamp), now)
+            room = self.create_room(("[반복] " + item["title"])[:60], prompt,
+                                    [{"name": "작업", "agent": "pickle1"}], approval="each", origin="반복 예약")
+            sent_at = self._now()
+            sent = self._put(self._set_status(record, "sent", sent_at, startedAt=stamp,
+                                             claimedAt=stamp, roomId=room["id"]), sent_at)
+        except Exception as exc:
+            self._report("dispatch", exc)
+            finished = self._now()
+            return self._put(self._set_status(record, "failed", finished, "넘기기 오류",
+                                               finishedAt=finished.isoformat(timespec="seconds")), finished)
+        try:
+            self.wake_rooms()
+        except Exception as exc:
+            self._report("wake_rooms", exc)
+        return sent
+
+    def _work(self):
+        while not self.stop.is_set():
+            try:
+                item, prompt, claimed = self.jobs.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            try:
+                self._run_job(item, prompt, claimed)
+            except Exception as exc:
+                self._report("worker", exc)
+                with self.lock:
+                    now = self._now()
+                    try:
+                        self._put(self._set_status(dict(claimed), "failed", now, "실행 오류",
+                                                   finishedAt=now.isoformat(timespec="seconds")), now)
+                    except Exception as save_exc:
+                        self._report("state", save_exc)
+            finally:
+                self.jobs.task_done()
+
+    def _run_job(self, item, prompt, claimed):
+        record = dict(claimed)
+        now = self._now()
+        executable, reason = self._claude_target(item)
+        if reason:
+            with self.lock:
+                self._put(self._set_status(record, "skipped", now, reason), now)
+            return
+
+        started = now.isoformat(timespec="seconds")
+        with self.lock:
+            self._put(self._set_status(dict(record), "running", now, startedAt=started), now)
+        t0 = time.monotonic()
+        try:
+            args = claude_command(executable, item["model"], os.name == "nt")
+            status, code, output = self.runner(args, cwd=item["cwd"], prompt=prompt,
+                                                timeout=item["timeoutMin"] * 60,
+                                                stop=self.stop, kill_windows=self.kill_windows)
+            reason = "종료코드 %d" % code if status == "failed" and code is not None else ""
+            if status == "failed" and self.stop.is_set():
+                reason = "서버 종료"
+        except subprocess.TimeoutExpired as exc:
+            status, code, output = "timeout", None, exc.output or b""
+        except Exception as exc:
+            self._report("claude", exc)
+            status, code, output, reason = "failed", None, b"", "실행 오류"
+        duration = round((time.monotonic() - t0) * 1000)
+        now = self._now()
+        finished = now.isoformat(timespec="seconds")
+        try:
+            tail = output[-4096:].decode("utf-8", "ignore")
+            if prompt:
+                prompt_tail = prompt.encode("utf-8")[-4096:].decode("utf-8", "ignore")
+                tail = tail.replace(prompt_tail, "[프롬프트 가림]")
+            tail = self.mask(tail, item["cwd"])
+            self.save_run(dict(id=record["runId"], kind="routine", routineId=item["id"],
+                               title=item["title"], team=item["team"], model=item["model"],
+                               status=status, ok=status == "done", exitCode=code, durationMs=duration, startedAt=started,
+                               finishedAt=finished, timeoutMin=item["timeoutMin"], manual=record["manual"],
+                               outputTail=tail.encode("utf-8")[-4096:].decode("utf-8", "ignore")))
+        except Exception as exc:
+            self._report("save_run", exc)
+        with self.lock:
+            self._put(self._set_status(record, status, now, reason, startedAt=started, finishedAt=finished,
+                                       exitCode=code, durationMs=duration), now)
+
+    def tick(self):
+        with self.lock:
+            now = self._now()
+            self._load_state(now)
+            self._poll_rooms(now)
+            pruned = self._pruned_state(self.state, now)
+            if pruned != self.state:
+                self._save_state(pruned, now)
+            _, valid = self._config()
+            for day in (now.date() - DAY, now.date()):
+                key = day.isoformat()
+                for _, item in sorted(valid.values(), key=lambda pair: pair[1]["time"]):
+                    if not item["enabled"] or not matches(item["rule"], day):
+                        continue
+                    if item["id"] in self.state["runs"].get(key, {}):
+                        continue
+                    due = datetime.fromisoformat(key + "T" + item["time"]).replace(tzinfo=KST)
+                    age = now - due
+                    if age < timedelta(0) or (day != now.date() and age > LATE):
+                        continue
+                    if age > LATE:
+                        self._dispatch(item, key, now, status="missed")
+                    elif self._active(item["id"]):
+                        self._dispatch(item, key, now, status="skipped", reason="앞 실행 중")
+                    else:
+                        self._dispatch(item, key, now)
+
+    def run_forever(self):
+        while not self.stop.is_set():
+            try:
+                self.tick()
+            except Exception as exc:
+                self._report("tick", exc)
+            self.stop.wait(POLL_SEC)
+
+    def wait_for_worker(self):
+        worker = self.worker
+        if worker is not None:
+            worker.join(timeout=15)
+
+    def toggle(self, rid, enabled):
+        with self.lock:
+            items, valid = self._config()
+            if rid not in valid:
+                raise UnknownRoutine
+            index, item = valid[rid]
+            enabled = not item["enabled"] if enabled is None else enabled
+            items = list(items)
+            items[index] = dict(items[index], enabled=enabled)
+            atomic_json(self.config_path, dict(schema=CONFIG_SCHEMA, items=items))
+            return enabled
+
+    def run_now(self, rid):
+        with self.lock:
+            now = self._now()
+            _, valid = self._config()
+            if rid not in valid:
+                raise UnknownRoutine
+            _, item = valid[rid]
+            self._load_state(now)
+            self._poll_rooms(now)
+            if self._active(rid):
+                raise AlreadyRunning
+            record = self._dispatch(item, now.date().isoformat(), now, manual=True)
+            return {key: record[key] for key in RECORD_FIELDS if key in record}
+
+    def view(self):
+        with self.lock:
+            now = self._now()
+            _, valid = self._config()
+            try:
+                self._load_state(now)
+            except Exception as exc:
+                self._report("state", exc)
+            if self.state is not None:
+                self._poll_rooms(now)
+            items = [item for _, item in sorted(valid.values(), key=lambda pair: pair[1]["time"])]
+            today = now.date().isoformat()
+            scheduled = self.state["runs"].get(today, {}) if self.state is not None else {}
+            today_items = []
+            upcoming = []
+            for item in items:
+                if matches(item["rule"], now.date()):
+                    record = dict(item, status="pending", statusLabel=LABELS["pending"], reason="", manual=False)
+                    record.update(scheduled.get(item["id"], {}))
+                    today_items.append({key: record[key] for key in TODAY_FIELDS})
+            for offset in range(1, 8):
+                day = now.date() + offset * DAY
+                upcoming.append(dict(date=day.isoformat(), weekday=WEEKDAYS[day.weekday()],
+                                     items=[{k: i[k] for k in ("id", "title", "time", "team")} for i in items
+                                            if i["enabled"] and matches(i["rule"], day)]))
+            recent = sorted(reversed(self._records()), key=lambda r: r["at"], reverse=True) if self.state else []
+            return dict(ok=True, now=now.isoformat(timespec="seconds"), pollSec=POLL_SEC,
+                        items=[dict({k: i[k] for k in ITEM_FIELDS}, hasText=bool(i["text"].strip()),
+                                    hasCwd=bool(i["cwd"].strip())) for i in items],
+                        today=dict(date=today, weekday=WEEKDAYS[now.weekday()], items=today_items),
+                        upcoming=upcoming,
+                        recent=[{k: r[k] for k in RECORD_FIELDS if k in r} for r in recent[:20]])
