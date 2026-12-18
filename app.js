@@ -717,6 +717,7 @@
       '<div class="loop stack">' +
         heroCard(dateKey) +
         dateCard() +
+        (isToday ? briefingCard() : '') +
         '<div class="steps" role="list">' + [1, 2, 3, 4, 5].map(function (n) {
           return stepCard(dateKey, n, isToday);
         }).join('') + '</div>' +
@@ -1679,6 +1680,125 @@
   function bkWatchdogTick() {
     if (BK.state !== 'server' || viewOnly() || BK.watchdogBusy) return;
     bkWatchdogPost({ tick: true }, '점검했어요');
+  }
+
+  /* 아침·저녁 자동 브리핑 (scripts/daily_briefing.py) */
+  function briefingState() { return (BK.health && BK.health.briefing) || null; }
+
+  function briefingStatusText(b) {
+    if (!b) return BK.state === 'server' ? '상태를 읽지 못했어요' : '서버를 켜면 쓸 수 있어요';
+    if (b.enabled !== true) return '꺼짐';
+    var times = b.times || {};
+    var today = b.sentToday || {};
+    var bits = ['아침 ' + (times.morning || '—') + (today.morning ? ' 보냄' : ' 대기')];
+    bits.push('저녁 ' + (times.evening || '—') + (today.evening ? ' 보냄' : ' 대기'));
+    if (b.sendKakao !== true) bits.push('카톡은 미리보기만');
+    return bits.join(' · ');
+  }
+
+  function briefingBlock(b, slot, label, at) {
+    var latest = (b.latest || {})[slot] || null;
+    var today = b.sentToday || {};
+    var sentAt = String(today[slot] || '');
+    return '<div class="bf-block" data-slot="' + esc(slot) + '">' +
+      '<div class="bf-head"><b>' + esc(label) + '</b><em>' + esc(at) + '</em>' +
+        '<span class="bf-tag' + (sentAt ? ' on' : '') + '">' +
+          (sentAt ? '오늘 카톡 보냄 ' + esc(sentAt.slice(11, 16)) : '오늘 아직') + '</span></div>' +
+      (latest && latest.text
+        ? '<pre class="bf-text">' + esc(latest.text) + '</pre>'
+        : '<p class="order-hint">아직 만든 브리핑이 없습니다 — 아래 [지금 브리핑 만들기] 로 미리 볼 수 있습니다.</p>') +
+      '</div>';
+  }
+
+  function briefingCard() {
+    if (viewOnly()) return '';
+    var b = briefingState() || {};
+    var on = b.enabled === true;
+    var busy = BK.briefingBusy === true;
+    var off = BK.state !== 'server' || busy;
+    var times = b.times || {};
+    var body;
+    if (BK.state !== 'server') {
+      body = '<p class="order-hint">server.py 를 켜면 아침 점검 · 저녁 검수 시각에 맞춰 브리핑이 만들어집니다.</p>';
+    } else {
+      body = briefingBlock(b, 'morning', '아침 브리핑', times.morning || '—') +
+        briefingBlock(b, 'evening', '저녁 브리핑', times.evening || '—') +
+        '<p class="order-hint">시각은 5단계 시간표의 <b>2단계 아침 점검 · 4단계 저녁 검수·승인</b> 시작 시각을 그대로 따릅니다. 같은 날 같은 브리핑은 한 번만 보내고, [지금 브리핑 만들기] 는 미리보기만 만듭니다.</p>' +
+        '<div class="bf-foot">' +
+          '<button class="btn btn-sm btn-ghost" data-act="briefing-make"' + (off ? ' disabled' : '') + '>' +
+            icon('refresh') + '지금 브리핑 만들기</button>' +
+          '<button class="btn btn-sm btn-ghost" data-act="briefing-send"' + (off || b.sendKakao !== true ? ' disabled' : '') + '>' +
+            icon('bell') + '카톡으로 받기</button>' +
+        '</div>';
+    }
+    return '<section class="card" id="briefing-card">' +
+      '<div class="card-head"><h2>' + icon('sun') + '아침 · 저녁 브리핑</h2><span class="sub">' +
+        esc(briefingStatusText(briefingState())) + '</span></div>' +
+      '<div class="rule-row"><span class="rule-ico">' + icon('clock') + '</span>' +
+        '<span class="set-body"><strong>아침 · 저녁 자동 브리핑</strong>' +
+          '<small>열린 PR 과 검사 결과, 답 · 승인을 기다리는 작업방, 자동 감시 이상, 오늘 머지 건수를 짧게 모아 카톡 나와의 채팅으로 아침 · 저녁 한 번씩 남깁니다. 방 제목 · 동·호수 · 전화번호는 넣지 않습니다.</small></span>' +
+        '<button class="switch" role="switch" aria-label="아침 · 저녁 자동 브리핑" aria-checked="' + on + '"' +
+          (off ? ' disabled' : '') + ' data-act="briefing-toggle"></button></div>' +
+      body +
+      '</section>';
+  }
+
+  function bkLoadBriefing() {
+    if (BK.state !== 'server') return Promise.resolve();
+    BK.briefingAt = Date.now();
+    return bkJson('/api/briefing').then(function (doc) {
+      if (doc && doc.ok && doc.briefing) {
+        BK.health = BK.health || {};
+        BK.health.briefing = doc.briefing;
+        render();
+      }
+    }).catch(function () {});
+  }
+
+  function bkBriefingPost(body, okText) {
+    if (BK.state !== 'server' || viewOnly()) return;
+    BK.briefingBusy = true;
+    render();
+    bkJson('/api/briefing', { method: 'POST', body: JSON.stringify(body), timeout: 20000 }).then(function (doc) {
+      if (doc && doc.briefing) {
+        BK.health = BK.health || {};
+        BK.health.briefing = doc.briefing;
+      }
+      if (!doc || !doc.ok) { toast((doc && doc.message) || '브리핑을 만들지 못했어요', 'alert'); return; }
+      if (doc.built) {
+        var send = doc.built.send || null;
+        var when = doc.built.time ? ' (' + doc.built.time + ')' : '';
+        if (send && send.sentAt) toast('브리핑을 카톡으로 보냈어요' + when);
+        else if (send) toast('브리핑은 만들었지만 카톡은 보내지 못했어요 — 카톡봇 폴더를 확인해 주세요', 'alert');
+        else toast('브리핑을 만들었어요' + when + ' — 카톡은 시각이 되면 자동으로 갑니다');
+        bkLog('briefing', (doc.built.title || '브리핑') + ' 미리보기', String(doc.built.text || '').split('\n')[0]);
+      } else {
+        toast(okText);
+      }
+    }).catch(function () {
+      toast('브리핑을 만들지 못했어요 — 서버 연결을 확인해 주세요', 'alert');
+    }).then(function () {
+      BK.briefingBusy = false;
+      render();
+    });
+  }
+
+  function bkBriefingToggle() {
+    if (BK.state !== 'server' || viewOnly() || BK.briefingBusy) return;
+    var b = briefingState() || {};
+    bkBriefingPost({ enabled: b.enabled !== true },
+      b.enabled !== true ? '아침 · 저녁 브리핑을 켰어요' : '아침 · 저녁 브리핑을 껐어요');
+  }
+
+  function bkBriefingMake() {
+    if (BK.state !== 'server' || viewOnly() || BK.briefingBusy) return;
+    bkBriefingPost({ build: true, slot: 'auto' }, '브리핑을 만들었어요');
+  }
+
+  function bkBriefingSend() {
+    if (BK.state !== 'server' || viewOnly() || BK.briefingBusy) return;
+    if (!window.confirm('지금 브리핑을 카톡 나와의 채팅으로 보낼까요?\n\n오늘 그 슬롯은 다시 보내지 않습니다.')) return;
+    bkBriefingPost({ build: true, slot: 'auto', send: true }, '브리핑을 카톡으로 보냈어요');
   }
 
   function agentSettingsRows() {
@@ -3022,6 +3142,9 @@
       case 'watchdog-toggle': bkWatchdogToggle(); break;
       case 'watchdog-kakao-off': bkWatchdogKakaoOff(); break;
       case 'watchdog-tick': bkWatchdogTick(); break;
+      case 'briefing-toggle': bkBriefingToggle(); break;
+      case 'briefing-make': bkBriefingMake(); break;
+      case 'briefing-send': bkBriefingSend(); break;
       case 'phone-view-copy': {
         var pvUrl = t.getAttribute('data-url') || '';
         copyText(pvUrl).then(function (ok) {
@@ -3445,6 +3568,8 @@
     phoneBusy: false,
     watchdogBusy: false,
     watchdogAt: 0,
+    briefingBusy: false,
+    briefingAt: 0,
     liveAt: '',             /* /api/queue 가 알려 준 LIVE 파일 도장 — 바뀌면 화면이 새 데이터를 다시 읽습니다 */
     livePending: false,
     liveBusy: false,
@@ -3917,6 +4042,7 @@
       bkLoadQueue();
       if (Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
       if (Date.now() - BK.watchdogAt >= 30000) bkLoadWatchdog();
+      if (Date.now() - BK.briefingAt >= 60000) bkLoadBriefing();
     }, 2500);
   }
 
