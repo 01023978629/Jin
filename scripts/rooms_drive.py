@@ -15,7 +15,8 @@
 - `<폴더>\\답\\rN-k.answer.md` 가 있으면 수신함(data/rooms-inbox/)으로 넘겨 **기존 수신 길**로 반영합니다.
   카톡 알림(#29) · 승인 · 다음 단계는 예전 그대로입니다. 넘긴 원본은 `<폴더>\\_처리함\\` 으로 옮기고 지우지 않습니다.
 - 단계가 끝나거나 중단되면 요청 폴더의 그 요청도 `_처리함` 으로 옮깁니다.
-- 답은 이름이 `rN-k.answer.md` 꼴이고, 지금 피클1 몫으로 기다리는 단계 것만, 20KB(20480바이트) 이하만 받습니다.
+- 답은 이름이 `rN-k.answer.md` 꼴이고, 지금 피클1 몫으로 기다리는 단계 것만, 20KB(20480바이트)까지 읽고 초과하면 안내를 붙입니다.
+  다시 연 단계는 요청과 답 이름에 -r2, -r3 등을 붙입니다.
   나머지는 그대로 두고 실행 로그에 한 줄만 남깁니다(같은 파일로 다시 시끄럽지 않게 한 번만).
 - 드라이브 폴더가 없거나 못 쓰면 로그 한 줄 + 화면 상태만 바뀌고, 서버는 그대로 돕니다.
 - 클로드 · 코덱스 · 다츠 · 피클2~4 방은 드라이브로 보내지 않습니다.
@@ -23,6 +24,7 @@
 표준 라이브러리만 씁니다.
 """
 
+import codecs
 import json
 import os
 import re
@@ -49,6 +51,7 @@ DEFAULT_FOLDER = "G:\\내 드라이브\\Jin_피클"          # Drive for desktop
 POLL_DEFAULT = 30                                    # 확인 주기(초) — 설정에서 바꿀 수 있습니다
 POLL_MIN = 5
 POLL_MAX = 3600
+RETRY_MAX = 300
 ANSWER_MAX_BYTES = 20 * 1024                         # 답 파일 크기 상한 (20480바이트)
 PROBE_TTL = 10.0                                     # 폴더 확인 결과를 기억하는 시간(초) — 끊긴 드라이브를 계속 찌르지 않게
 
@@ -56,9 +59,9 @@ REQUEST_DIR = "요청"
 ANSWER_DIR = "답"
 DONE_DIR = "_처리함"
 
-# 수신함 이름 규칙(rooms.py 의 ANSWER_RE 와 같습니다) — 방 id 는 영소문자로 시작, 단계는 1~9
-ANSWER_NAME_RE = re.compile(r"^(?P<base>[a-z][a-z0-9]{0,15}-[1-9])\.answer\.md$")
-REQUEST_NAME_RE = re.compile(r"^(?P<base>[a-z][a-z0-9]{0,15}-[1-9])\.request\.md$")
+# 다시 열기 번호는 드라이브에서만 붙입니다. 기본 이름은 수신함 이름 규칙(rooms.py 의 ANSWER_RE 와 같습니다) — 방 id 는 영소문자로 시작, 단계는 1~9
+ANSWER_NAME_RE = re.compile(r"^(?P<base>[a-z][a-z0-9]{0,15}-[1-9](?:-r[1-9][0-9]*)?)\.answer\.md$")
+REQUEST_NAME_RE = re.compile(r"^(?P<base>[a-z][a-z0-9]{0,15}-[1-9](?:-r[1-9][0-9]*)?)\.request\.md$")
 
 # 계좌번호 · (하이픈 없는) 전화번호 꼴 — 가린 뒤에는 '***-***-****'
 ACCOUNT_RE = re.compile(r"(?<![\d-])\d{2,6}[-\s]?\d{2,6}[-\s]?\d{4,7}(?:[-\s]?\d{2,3})?(?![\d-])")
@@ -156,6 +159,8 @@ class PickleDrive:
         self.last_at = ""
         self.last_ok_at = ""
         self.last_error = ""
+        self._missing_since = None
+        self._retry_sec = 0
 
     # ── 설정 파일 ──
     @staticmethod
@@ -263,6 +268,8 @@ class PickleDrive:
             doc["folder"] = want_folder
             doc["enabled"] = want_on
             self._save(doc)
+            self._missing_since = None
+            self._retry_sec = 0
             self._probe = (0.0, False, "", ())       # 폴더가 바뀌었을 수 있으니 다시 확인합니다
             return self.status()
 
@@ -271,9 +278,19 @@ class PickleDrive:
         with self.lock:
             doc = self._load()
         ready, why = False, "드라이브 폴더가 설정되어 있지 않습니다"
-        if doc["folder"]:
+        since = self._missing_since
+        if since is not None:
+            # 화면과 감시가 자주 상태를 읽어도 재시도 간격은 지킵니다.
+            why = self.last_error or self._probe[2]
+        elif doc["folder"]:
             ready, why, _ = self.probe(doc["folder"], write=False)
+            if doc["enabled"] and not ready:
+                since = self._missing_since = time.monotonic()
+        missing = int((time.monotonic() - since) // 60) if since is not None else None
         out = {
+            "retrySec": self._retry_sec or doc["pollSec"],
+            "folderMissingMinutes": missing,
+            "folderStatus": "폴더 안 보임 %d분째" % missing if missing is not None else "",
             "agent": AGENT, "agentName": AGENT_NAME,
             "enabled": doc["enabled"] is True,
             "pollSec": doc["pollSec"], "pollMin": POLL_MIN, "pollMax": POLL_MAX,
@@ -299,6 +316,14 @@ class PickleDrive:
         except Exception:                               # noqa: BLE001 — 못 세도 서버는 그대로 돕니다
             return 0
 
+    def _retry(self, result, why, poll, folder=False):
+        result["error"] = why
+        self._fail(why)
+        if folder and self._missing_since is None:
+            self._missing_since = time.monotonic()
+        self._retry_sec = min(RETRY_MAX, max(poll, self._retry_sec * 2))
+        return float(self._retry_sec)
+
     def tick(self):
         """요청 복사 → 답 넘기기 → 끝난 요청 정리. 다음 확인까지 기다릴 초를 돌려줍니다."""
         doc = self.settings()
@@ -306,15 +331,12 @@ class PickleDrive:
         self.last_result = result
         if not doc["enabled"]:
             return float(doc["pollSec"])
+        self.last_at = result["at"]
         if self.rooms is None:
-            self._fail("작업방(rooms)을 불러오지 못해 드라이브로 보내지 못합니다")
-            result["error"] = self.last_error
-            return float(doc["pollSec"])
+            return self._retry(result, "작업방(rooms)을 불러오지 못해 드라이브로 보내지 못합니다", doc["pollSec"])
         ok, why, dirs = self.probe(doc["folder"], write=False)
         if not ok:
-            result["error"] = why
-            self._fail(why)
-            return float(doc["pollSec"])
+            return self._retry(result, why, doc["pollSec"], folder=True)
         req_dir, ans_dir, done_dir = dirs
         try:
             waiting = self._waiting()
@@ -323,16 +345,13 @@ class PickleDrive:
             result["moved"] = self._sweep_requests(waiting, req_dir, done_dir)
         except OSError as e:
             why = "드라이브 폴더를 읽거나 쓰지 못했습니다 (%s)" % (getattr(e, "strerror", None) or type(e).__name__)
-            result["error"] = why
             self._probe = (0.0, False, "", ())       # 다음 확인 때 폴더부터 다시 봅니다
-            self._fail(why)
-            return float(doc["pollSec"])
+            return self._retry(result, why, doc["pollSec"], folder=True)
         except Exception as e:                       # noqa: BLE001 — 작업방 파일이 깨져도 서버는 그대로 돕니다
             why = "작업방 상태를 읽지 못했습니다 (%s)" % type(e).__name__
-            result["error"] = why
-            self._fail(why)
-            return float(doc["pollSec"])
-        self.last_at = result["at"]
+            return self._retry(result, why, doc["pollSec"])
+        self._missing_since = None
+        self._retry_sec = 0
         self.last_ok_at = result["at"]
         if self.last_error:
             self.last_error = ""
@@ -348,11 +367,14 @@ class PickleDrive:
         for item in self.rooms.open_requests(AGENT):
             if item.get("paused"):
                 continue
-            out["%s-%d" % (item["room"], item["step"])] = item
+            base = "%s-%d" % (item["room"], item["step"])
+            if item["driveRound"] > 1:
+                base += "-r%d" % item["driveRound"]
+            out[base] = item
         return out
 
-    def _request_text(self, base, item):
-        path = self.rooms.inbox / (base + ".request.md")
+    def _request_text(self, item):
+        path = self.rooms.inbox / Path(item["requestFile"]).name
         try:
             with open(path, encoding="utf-8", newline="") as f:
                 return f.read()
@@ -361,19 +383,21 @@ class PickleDrive:
 
     def _copy_requests(self, waiting, req_dir):
         copied = 0
+        sent = []
         for base, item in waiting.items():
             try:
-                text = self._request_text(base, item)
+                text = self._request_text(item)
             except Exception:                       # noqa: BLE001 — 사이에 답이 와서 단계가 넘어갔을 수 있습니다
                 continue
             text = rewrite_answer_hint(mask_copy(text), base)
             if not text.endswith("\n"):
                 text += "\n"
             dest = req_dir / (base + ".request.md")
-            if self._same(dest, text):
-                continue                            # 내용이 같으면 건너뜁니다
-            self._write_text(dest, text)
-            copied += 1
+            if not self._same(dest, text):
+                self._write_text(dest, text)
+                copied += 1
+            sent.append(item)
+        self.rooms.mark_drive_sent(sent)
         return copied
 
     def _take_answers(self, waiting, ans_dir, done_dir, result):
@@ -397,22 +421,17 @@ class PickleDrive:
                 self._note_once(name, "답 폴더에 지금 피클1 몫으로 기다리는 단계가 아닌 답이 있어 무시했습니다")
                 continue
             try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-            if size > ANSWER_MAX_BYTES:
-                result["ignored"] += 1
-                self._note_once(name, "답 파일이 20KB(%d바이트)를 넘어 무시했습니다" % ANSWER_MAX_BYTES)
-                continue
-            try:
                 with open(path, "rb") as f:
                     raw = f.read(ANSWER_MAX_BYTES + 1)
             except OSError:
+                continue  # 동기화 중 잠긴 답은 다음 확인 때 다시 읽습니다.
+            if len(raw) > ANSWER_MAX_BYTES:
+                # 마지막 글자의 일부만 읽었다면 그 글자만 빼고 원본은 통째로 보관합니다.
+                prefix, _ = codecs.utf_8_decode(raw[:ANSWER_MAX_BYTES], "replace", False)
+                note = "답이 커서 %d바이트에서 잘랐어요 — 전체는 드라이브 _처리함 의 답 파일" % ANSWER_MAX_BYTES
+                raw = (prefix + "\n\n" + note).encode("utf-8")
+            if not raw.strip() or not self.rooms.queue_drive_answer(waiting[base], raw):
                 continue
-            if not raw.strip():
-                continue                            # 아직 올리는 중일 수 있습니다 — 다음 확인 때 다시
-            self.rooms.inbox.mkdir(parents=True, exist_ok=True)
-            self._write_bytes(self.rooms.inbox / (base + ".answer.md"), raw)
             taken += 1
             self._move(path, done_dir)              # 원본은 지우지 않고 _처리함 으로
         self._forget(names)
@@ -450,13 +469,6 @@ class PickleDrive:
         tmp = path.with_name(path.name + ".tmp")
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(tmp, path)
-
-    @staticmethod
-    def _write_bytes(path, raw):
-        tmp = path.with_name(path.name + ".tmp")
-        with open(tmp, "wb") as f:
-            f.write(raw)
         os.replace(tmp, path)
 
     @staticmethod

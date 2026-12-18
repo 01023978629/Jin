@@ -10,6 +10,7 @@ README 의 'API 통합' 검사를 저장소 밖 스크립트 대신 여기서 �
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -35,6 +36,21 @@ def free_port():
     return port
 
 
+def stub_default_folder(path, folder):
+    """서버 사본의 rooms_drive.py 에서 DEFAULT_FOLDER 한 줄을 folder 로 바꿉니다.
+
+    윈도우 경로의 역슬래시를 re.sub 의 치환 문자열이 먹지 않도록 함수로 바꿔 넣습니다
+    (그대로 넣으면 역슬래시가 이스케이프로 읽혀 사본 모듈이 문법 오류로 죽습니다).
+    """
+    text, n = re.subn(r"(?m)^DEFAULT_FOLDER = .*$",
+                      lambda m: "DEFAULT_FOLDER = %r" % str(folder),
+                      path.read_text(encoding="utf-8"), count=1)
+    if n != 1:
+        raise AssertionError("사본에서 DEFAULT_FOLDER 줄을 찾지 못했습니다: %s" % path)
+    path.write_text(text, encoding="utf-8")
+    return str(folder)
+
+
 def make_copy(base):
     """서버가 쓸 저장소 사본. 런타임 파일은 스케줄러를 끈 상태로 미리 둡니다."""
     for name in COPY_TOP:
@@ -43,6 +59,8 @@ def make_copy(base):
             shutil.copytree(src, base / name, ignore=shutil.ignore_patterns("__pycache__"))
         else:
             shutil.copy2(src, base / name)
+    # 임시 서버의 /api/health 가 실제 드라이브를 확인하거나 폴더를 만들지 않게 합니다.
+    stub_default_folder(base / "scripts" / "rooms_drive.py", base / "test-drive")
     (base / "data").mkdir()
     for name in COPY_DATA:
         shutil.copy2(ROOT / "data" / name, base / "data" / name)

@@ -65,6 +65,12 @@ class DoctorCase(unittest.TestCase):
 
 
 class PickleDriveCheckTest(DoctorCase):
+    def test_drive_missing_during_startup_is_warning(self):
+        for seconds in (0, 599):
+            row = doctor.check_pickle_drive({"uptimeSec": seconds, "pickleDrive": {
+                "enabled": True, "ready": False, "folderError": "폴더 안 보임"}})
+            self.assertEqual(row["status"], "warn")
+
     def test_no_settings_means_off(self):
         row = doctor.check_pickle_drive(None)
         self.assertEqual((row["id"], row["label"]), ("drive", "피클 드라이브"))

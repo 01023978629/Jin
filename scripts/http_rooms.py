@@ -1,6 +1,21 @@
 """작업방과 자동 감시의 HTTP 응답. 상태와 콜백은 호출자가 넘깁니다."""
 
 import os
+from datetime import datetime, timezone
+
+
+def _drive_wait(room, drive):
+    if not room.get("waiting"):
+        return room
+    step = room["steps"][room["current"] - 1]
+    if step["agent"] == "pickle1":
+        sent = step.get("driveSentAt")
+        minutes = None
+        if sent:
+            elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(sent)
+            minutes = max(0, int(elapsed.total_seconds() // 60))
+        room["driveWait"] = {"minutes": minutes, "lastAt": drive.last_at if drive else ""}
+    return room
 
 
 def api_rooms(handler, method, path, ctx):
@@ -13,7 +28,7 @@ def api_rooms(handler, method, path, ctx):
         if method in ("GET", "HEAD"):
             if parts == ["rooms"]:
                 doc, auto = store.overview(), ctx.rooms_auto_view()
-                doc["rooms"] = [ctx.with_pr_ci(r) for r in doc.get("rooms") or []]   # PR · 검사 배지
+                doc["rooms"] = [_drive_wait(ctx.with_pr_ci(r), ctx.drive) for r in doc.get("rooms") or []]   # PR · 검사 배지
                 if not handler._this_pc:
                     doc, auto = ctx.rooms_for_others(doc), ctx.rooms_auto_for_others(auto)
                 return handler._json({"ok": True, **doc, "auto": auto})
@@ -21,7 +36,7 @@ def api_rooms(handler, method, path, ctx):
                 if not handler._this_pc and store.pc_only(parts[1]):
                     # 이 PC 에서만 다루는 방(손님 글이 든 답장 초안)은 다른 기기에는 없는 방처럼 둡니다.
                     return handler._err(404, "not_found", "없는 작업방입니다: %s" % parts[1])
-                return handler._json({"ok": True, "room": ctx.with_pr_ci(store.detail(parts[1]))})
+                return handler._json({"ok": True, "room": _drive_wait(ctx.with_pr_ci(store.detail(parts[1])), ctx.drive)})
             return handler._err(405, "method_not_allowed", "POST 로 불러 주세요")
         if not handler._this_pc:
             return handler._err(403, "local_only", "작업방은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
@@ -63,7 +78,7 @@ def api_rooms(handler, method, path, ctx):
                 room = store.approve(rid)
             elif act == "revise":
                 room = store.revise(rid, body.get("text"))
-            elif act in ("pause", "resume", "stop"):
+            elif act in ("pause", "resume", "stop", "reopen"):
                 room = store.set_state(rid, act)
             elif act == "auto":                         # 이 작업방의 자동 실행 켜기/끄기
                 room = store.set_auto(rid, body.get("on"))
