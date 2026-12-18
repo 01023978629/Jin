@@ -27,6 +27,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -71,10 +72,10 @@ class Base(unittest.TestCase):
         self.store = rooms.RoomStore(self.data)
         self.wd = watchdog.Watchdog(self.data, self.store, notify_dirs=[self.kakao],
                                     kakaobot=lambda: {"found": False})
-        self.now = time.time()
+        self.now = datetime(2026, 12, 18, 12, tzinfo=KST).timestamp()
 
     # ── 도우미 ──
-    def room(self, agent="pickle1", title="시험 작업", approval="each"):
+    def room(self, agent="claude", title="시험 작업", approval="each"):
         return self.store.create_room(title, "요청 글", [{"name": "검토", "agent": agent}], approval=approval)
 
     def age_room(self, room_id, minutes):
@@ -98,7 +99,8 @@ class Base(unittest.TestCase):
         path.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
 
     def notices(self):
-        return sorted(p.name for p in (self.kakao / "data" / "requests").glob("*.json"))
+        folder = self.kakao / "data" / "requests"
+        return sorted(p.name for p in folder.glob("*.json") if not p.name.endswith(".result.json"))
 
     def watch(self, **kwargs):
         """연결 가짜를 끼운 감시 — 방은 같은 저장소를 봅니다."""
@@ -120,6 +122,18 @@ class DefaultsTest(Base):
         self.assertEqual(status["count"], 0)
         self.assertEqual(status["summary"], "이상 없음")
         self.assertEqual(status["lastTickAt"], "")
+
+    def test_new_settings_default_and_clamp_old_files(self):
+        for saved, expected in (
+                ({"staleMin": 45}, (180, 3)),
+                ({"pickleStaleMin": "오류", "alertStreak": True}, (180, 3)),
+                ({"pickleStaleMin": True, "alertStreak": 3.5}, (180, 3)),
+                ({"pickleStaleMin": 1, "alertStreak": -1}, (30, 1)),
+                ({"pickleStaleMin": 9999, "alertStreak": 100}, (1440, 10))):
+            with self.subTest(saved=saved):
+                self.wd.settings_file.write_text(json.dumps(saved), encoding="utf-8")
+                settings = self.wd.settings()
+                self.assertEqual((settings["pickleStaleMin"], settings["alertStreak"]), expected)
 
     def test_settings_file_only_when_changed(self):
         self.assertFalse((self.data / "watchdog.json").exists())
@@ -163,6 +177,7 @@ class StaleRoomTest(Base):
         self.assertEqual(self.notices(), [])
 
     def test_old_room_waiting_is_reported_once(self):
+        self.wd.update_settings(alert_streak=1)
         room = self.room()
         self.age_room(room["id"], 45)
         res = self.wd.tick(self.now)
@@ -178,6 +193,7 @@ class StaleRoomTest(Base):
         self.assertTrue(files[0].startswith("pickle1-notice-"))
         body = json.loads((self.kakao / "data" / "requests" / files[0]).read_text(encoding="utf-8"))
         self.assertEqual(body["cmd"], "notify")
+        self.assertEqual(body["until"], iso(60, self.now))
         self.assertIn(room["id"], body["args"]["text"])
 
     def test_paused_room_is_not_reported(self):
@@ -216,13 +232,31 @@ class StaleRoomTest(Base):
         res = self.wd.tick(self.now)
         self.assertEqual(len([i for i in res["issues"] if i["kind"] == "room"]), 1)
 
+    def test_pickle_threshold_only_changes_waiting_steps(self):
+        waiting = [self.room("pickle%d" % n) for n in range(1, 5)]
+        review = self.room("pickle4")
+        self.store.submit_answer(review["id"], "답")
+        other = self.room("claude")
+        for room in waiting + [review, other]:
+            self.age_room(room["id"], 75)
+        self.assertEqual({i["key"] for i in self.wd.scan(self.now)},
+                         {"room:" + review["id"], "room:" + other["id"]})
+        self.wd.update_settings(pickle_stale_min=60)
+        self.assertEqual(len(self.wd.scan(self.now)), 6)
+
     def test_watch_rooms_hides_titles(self):
-        room = self.room(title="둔산동 수정타운 15동 604호 배관")
+        room = self.room(agent="pickle4", title="둔산동 수정타운 15동 604호 배관")
         items = self.store.watch_rooms()
         self.assertEqual(len(items), 1)
         self.assertNotIn("604", json.dumps(items, ensure_ascii=False))
         self.assertEqual(items[0]["id"], room["id"])
         self.assertTrue(items[0]["lastAt"])
+        self.assertEqual(items[0]["agent"], "pickle4")
+        self.assertNotIn("title", items[0])
+        self.assertNotIn("messages", items[0])
+        self.store.submit_answer(room["id"], "답")
+        self.store.approve(room["id"])
+        self.assertEqual(self.store.watch_rooms()[0]["agent"], "")
 
 
 class ConnectionTest(Base):
@@ -280,6 +314,7 @@ class ConnectionTest(Base):
         self.assertIn("경로 가림", issue["detail"])
 
     def test_tick_reports_only_enabled_connections(self):
+        self.wd.update_settings(alert_streak=1)
         wd = self.watch(drive=Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"}),
                         droidpod=Fake({"enabled": False, "paired": False}))
         res = wd.tick(self.now)
@@ -292,6 +327,7 @@ class ConnectionTest(Base):
 class CooldownTest(Base):
     def setUp(self):
         super().setUp()
+        self.wd.update_settings(alert_streak=1)
         self.wd = self.watch(drive=Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"}))
 
     def test_same_problem_is_not_repeated_within_cooldown(self):
@@ -368,10 +404,57 @@ class CooldownTest(Base):
         self.assertIs(self.wd.status()["enabled"], False)
 
 
+class StreakTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.key = "conn:pickle-drive"
+        self.wd.drive = Fake({"enabled": True, "ready": False})
+
+    def test_first_alert_needs_three_consecutive_ticks_and_resets_on_recovery(self):
+        self.assertEqual(self.wd.tick(self.now)["notified"], 0)
+        self.assertEqual(self.wd.state()["alerts"][self.key]["streak"], 1)
+        self.wd.drive.st["ready"] = True
+        self.assertEqual(self.wd.tick(self.now + 60)["resolved"], [self.key])
+        self.assertEqual(self.wd.state()["alerts"][self.key]["streak"], 0)
+        self.wd.drive.st["ready"] = False
+        self.assertEqual(self.wd.tick(self.now + 120)["notified"], 0)
+        self.assertEqual(self.wd.tick(self.now + 180)["notified"], 0)
+        self.assertEqual(self.wd.tick(self.now + 240)["notified"], 1)
+
+    def test_cooldown_repeat_does_not_wait_for_a_new_streak_after_recovery(self):
+        self.wd.update_settings(alert_streak=1)
+        self.assertEqual(self.wd.tick(self.now)["notified"], 1)
+        self.wd.drive.st["ready"] = True
+        self.wd.tick(self.now + 60)
+        self.wd.update_settings(alert_streak=10)
+        self.wd.drive.st["ready"] = False
+        self.assertEqual(self.wd.tick(self.now + 3600)["notified"], 1)
+        self.assertEqual(self.wd.state()["alerts"][self.key]["streak"], 1)
+
+    def test_pending_first_alert_bypasses_streak_if_setting_changes(self):
+        self.wd.update_settings(alert_streak=1, max_per_hour=1)
+        self.wd.telegram = Fake({"configured": True, "lastError": "중계 오류"})
+        self.assertEqual(self.wd.tick(self.now)["capped"], 1)
+        pending = self.wd.state()["alerts"]["conn:telegram"]
+        self.assertTrue(pending["pending"])
+        self.assertEqual(pending["count"], 0)
+        self.wd.update_settings(alert_streak=10)
+        self.wd.drive.st["ready"] = True
+        self.assertEqual(self.wd.tick(self.now + 3600)["notified"], 1)
+
+    def test_night_delay_only_holds_an_issue_after_the_streak(self):
+        midnight = self.now + 12 * 60 * 60
+        self.assertEqual(self.wd.tick(midnight)["held"], 0)
+        self.assertEqual(self.wd.tick(midnight + 60)["held"], 0)
+        self.assertEqual(self.wd.state()["quietHeld"], {})
+        self.assertEqual(self.wd.tick(midnight + 120)["held"], 1)
+
+
 class RateLimitTest(Base):
     """한 시간에 알리는 양 — 상한을 넘으면 버리지 않고 다음 시간으로 미룹니다."""
 
     def three_issues(self):
+        self.wd.update_settings(alert_streak=1)
         room = self.room()
         self.age_room(room["id"], 45)
         self.wd.drive = Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"})
@@ -415,6 +498,7 @@ class QuietTest(Base):
         return datetime(2026, 12, 18, hour, minute, tzinfo=KST).timestamp()
 
     def night(self):
+        self.wd.update_settings(alert_streak=1)
         wd = self.watch(drive=Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"}))
         wd.telegram = Fake({"configured": True, "lastError": "중계 오류"})
         return wd
@@ -429,18 +513,21 @@ class QuietTest(Base):
         self.assertTrue(st["quietNow"])
         self.assertEqual(st["quietHeld"], 2)
         # 아침이 되면 한 장으로 모아 보냅니다
-        res = wd.tick(self.at(7, 1))
+        morning = self.at(23, 30) + (7 * 60 + 31) * 60
+        res = wd.tick(morning)
         self.assertTrue(res["digest"])
         self.assertEqual(res["notified"], 1)
         files = self.notices()
         self.assertEqual(len(files), 1)
-        text = json.loads((self.kakao / "data" / "requests" / files[0]).read_text(encoding="utf-8"))["args"]["text"]
+        request = json.loads((self.kakao / "data" / "requests" / files[0]).read_text(encoding="utf-8"))
+        self.assertEqual(request["until"], iso(60, morning))
+        text = request["args"]["text"]
         self.assertIn("밤사이 보류한 알림 2건", text)
         self.assertIn("피클 드라이브", text)
         self.assertIn("텔레그램", text)
-        self.assertEqual(wd.status(self.at(7, 1))["quietHeld"], 0)
+        self.assertEqual(wd.status(morning)["quietHeld"], 0)
         # 같은 문제가 계속 남아 있어도 곧바로 또 알리지 않습니다(쿨다운)
-        self.assertEqual(wd.tick(self.at(7, 30))["notified"], 0)
+        self.assertEqual(wd.tick(morning + 29 * 60)["notified"], 0)
         self.assertEqual(len(self.notices()), 1)
 
     def test_daytime_alerts_are_not_held(self):
@@ -503,7 +590,8 @@ class QuietTest(Base):
     def test_flush_digest_capped_waits_next_hour_and_sends_only_once(self):
         """아침 첫 요약이 한 시간 상한에 걸리면 다음 시간으로 미루고, 그때 한 장만 보냅니다."""
         wd = self.watch(drive=Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"}))
-        wd.update_settings(max_per_hour=1, cooldown_min=180, quiet_start="12:15", quiet_end="12:45")
+        wd.update_settings(max_per_hour=1, cooldown_min=180, quiet_start="12:15", quiet_end="12:45",
+                           alert_streak=1)
         # 12:05 — 아직 조용한 시간 전: 드라이브 문제 하나를 알려 12시 칸을 다 씁니다
         res = wd.tick(self.at(12, 5))
         self.assertEqual(res["notified"], 1)
@@ -535,6 +623,10 @@ class QuietTest(Base):
 
 class DeliveryTest(Base):
     """카톡봇이 꺼져 있어 요청만 넣은 알림은 보냄(sentAt)으로 적지 않고 queued 로 남깁니다."""
+
+    def setUp(self):
+        super().setUp()
+        self.wd.update_settings(alert_streak=1)
 
     def drive_down(self):
         return Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"})
@@ -587,6 +679,53 @@ class DeliveryTest(Base):
         self.assertEqual(wd.status()["queuedCount"], 0)
         self.assertEqual(self.notices(), [])              # 새 요청 파일도 생기지 않았습니다
 
+    def test_direct_stale_result_retries_only_within_original_until(self):
+        wd = self.watch(drive=self.drive_down(), kakaobot={"found": True, "state": "on"})
+        key = "conn:pickle-drive"
+        with mock.patch.object(wd, "_notify", return_value={"ok": False, "skipped": "stale"}) as notify:
+            first = wd.tick(self.now)
+            rec = wd.state()["alerts"][key]
+            self.assertEqual(first["pending"], 1)
+            self.assertFalse(rec["sentAt"])
+            self.assertNotIn("queuedAt", rec)
+            self.assertNotIn("queuedFile", rec)
+            wd.tick(self.now + 60)
+            self.assertEqual([call.kwargs["until"] for call in notify.call_args_list], [iso(60, self.now)] * 2)
+            wd.tick(self.now + 3600)
+            self.assertEqual(notify.call_count, 2)
+            self.assertEqual(wd.state()["alerts"][key]["delivery"], "expired")
+            self.assertFalse(wd.state()["alerts"][key]["pending"])
+
+    def test_queued_stale_is_never_promoted(self):
+        bot = {"found": True, "state": "off"}
+        wd = self.watch(drive=self.drive_down(), kakaobot=lambda: bot)
+        key = "conn:pickle-drive"
+        folder = self.kakao / "data" / "requests"
+        wd.tick(self.now)
+        request = folder / self.notices()[0]
+        done = folder / "done"
+        done.mkdir()
+        request.replace(done / request.name)
+        request.with_suffix(".result.json").write_text('{"ok": false, "skipped": "stale"}', encoding="utf-8")
+        bot["state"] = "on"
+        self.assertEqual(wd.tick(self.now + 3600)["notified"], 0)
+        rec = wd.state()["alerts"][key]
+        self.assertEqual(rec["delivery"], "expired")
+        self.assertFalse(rec["sentAt"])
+        self.assertNotIn("queuedAt", rec)
+        self.assertNotIn("queuedFile", rec)
+        self.assertEqual(wd.status()["queuedCount"], 0)
+
+    def test_seen_result_keeps_existing_delivery_behavior(self):
+        wd = self.watch(drive=self.drive_down(), kakaobot={"found": True, "state": "on"})
+        with mock.patch.object(wd, "_notify", return_value={"ok": True, "skipped": "seen"}):
+            res = wd.tick(self.now)
+        self.assertEqual(res["notified"], 0)
+        rec = wd.state()["alerts"]["conn:pickle-drive"]
+        self.assertTrue(rec["sentAt"])
+        self.assertTrue(rec["queuedAt"])
+        self.assertFalse(rec["pending"])
+
     def test_paused_bot_is_not_sent(self):
         wd = self.watch(drive=self.drive_down(),
                         kakaobot=lambda: {"found": True, "state": "on", "paused": True})
@@ -612,7 +751,7 @@ class AlertTextTest(Base):
         room = self.store.create_room("시험", "요청",
                                       [{"name": "604호 배관 확인 010-1234-5678", "agent": "pickle1"}],
                                       approval="each")
-        self.age_room(room["id"], 45)
+        self.age_room(room["id"], 185)
         issue = self.wd.tick(self.now)["issues"][0]
         self.assertIn("동·호수 가림", issue["label"])
         self.assertNotIn("604", issue["label"])
@@ -669,7 +808,22 @@ class KakaoNoticeTest(Base):
         self.assertEqual(body["cmd"], "notify")
         self.assertEqual(body["args"]["text"], "Jin 자동 감시 — 시험")
         self.assertEqual(body["id"], "watchdog:test:1")
+        self.assertNotIn("until", body)
         self.assertTrue(Path(out["file"]).name.startswith("pickle1-notice-"))
+
+    def test_answer_until_and_stale_result_for_a_reused_key(self):
+        room = {"id": "r1", "origin": kakaobot_notify.ORIGIN}
+        answer = {"step": 1, "agent": "pickle1", "text": "답"}
+        until = iso(60, self.now)
+        out = kakaobot_notify.send(self.data, room, answer, dirs=[self.kakao], until=until)
+        path = Path(out["file"])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["until"], until)
+        self.assertIsNone(kakaobot_notify.notice_result(path.parent, path.name))
+        path.unlink()
+        path.with_suffix(".result.json").write_text('{"ok": false, "skipped": "stale"}', encoding="utf-8")
+        again = kakaobot_notify.send(self.data, room, answer, dirs=[self.kakao])
+        self.assertEqual(again, {"ok": False, "skipped": "stale", "until": until})
+        self.assertEqual(self.notices(), [])
 
     def test_same_key_is_not_sent_twice(self):
         first = kakaobot_notify.send_notice(self.data, "한 번", "watchdog:test:1", dirs=[self.kakao])
@@ -749,6 +903,21 @@ class ServerApiTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(doc["error"], "bad_staleMin")
         self.assertEqual(doc["watchdog"]["staleMin"], 45)      # 틀린 값은 저장되지 않습니다
+
+    def test_pickle_threshold_and_streak_api(self):
+        _, doc = self.srv.json("/api/watchdog")
+        w = doc["watchdog"]
+        self.assertEqual((w["pickleStaleMin"], w["pickleStaleMinMin"], w["pickleStaleMinMax"]), (180, 30, 1440))
+        self.assertEqual((w["alertStreak"], w["alertStreakMin"], w["alertStreakMax"]), (3, 1, 10))
+        status, doc = self.srv.json("/api/watchdog", "POST", {"pickleStaleMin": 215, "alertStreak": 4})
+        self.assertEqual(status, 200)
+        self.assertEqual((doc["watchdog"]["pickleStaleMin"], doc["watchdog"]["alertStreak"]), (215, 4))
+        for key, value in (("pickleStaleMin", 1441), ("alertStreak", 0)):
+            status, doc = self.srv.json("/api/watchdog", "POST", {key: value})
+            self.assertEqual(status, 400)
+            self.assertEqual(doc["error"], "bad_" + key)
+        _, doc = self.srv.json("/api/watchdog")
+        self.assertEqual((doc["watchdog"]["pickleStaleMin"], doc["watchdog"]["alertStreak"]), (215, 4))
 
     def test_manual_tick_then_off(self):
         status, doc = self.srv.json("/api/watchdog", "POST", {"tick": True})
@@ -864,6 +1033,27 @@ class UiTest(unittest.TestCase):
         self.assertIn("아직 가지 않은 알림", html)
         self.assertEqual(html.count('aria-checked="true"'), 2)   # 감시 켜짐 · 밤에는 조용히
 
+    def test_pickle_threshold_and_streak_render_and_post(self):
+        html = self.render({"watchdog": {"enabled": True, "pickleStaleMin": 215, "alertStreak": 4}},
+                           more=True)["html"]
+        self.assertIn('피클 답 대기 <b>215분</b>', html)
+        self.assertIn('첫 알림 <b>연속 4회</b>', html)
+        self.assertRegex(html, r'data-act="watchdog-pickle-stale"[^>]*>(?:<option[^>]*>[^<]*</option>)*'
+                               r'<option value="215" selected>215분</option>')
+        self.assertRegex(html, r'data-act="watchdog-alert-streak"[^>]*>(?:<option[^>]*>[^<]*</option>)*'
+                               r'<option value="4" selected>4회</option>')
+        handler = APP[APP.index("    var wdNumberFields"):APP.index("    if (act === 'watchdog-max'")]
+        script = ("var posted = []; function bkWatchdogPost(body) { posted.push(body); }"
+                  "function change(act, t) {" + handler + "}"
+                  "change('watchdog-pickle-stale', { value: '215' });"
+                  "change('watchdog-alert-streak', { value: '4' });"
+                  "process.stdout.write(JSON.stringify(posted));")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "change.js"
+            path.write_text(script, encoding="utf-8")
+            posted = json.loads(subprocess.check_output([NODE, str(path)], timeout=60))
+        self.assertEqual(posted, [{"pickleStaleMin": 215}, {"alertStreak": 4}])
+
     def test_off_and_static_cards(self):
         out = self.render({"watchdog": {"enabled": False, "count": 0, "issues": [], "staleMin": 30,
                                         "cooldownMin": 60}})
@@ -885,7 +1075,8 @@ class UiTest(unittest.TestCase):
         self.assertIn('aria-expanded="false"', html)
         self.assertIn('id="wd-details" class="wd-details" hidden', html)
         self.assertIn("세부 설정 펼치기", html)
-        self.assertIn("현재 기준 — 멈춤 <b>30분</b> · 같은 문제 다시 알림 <b>60분</b> · 한 시간 <b>3건</b> · 밤 <b>23:00~07:00 조용히</b>", html)
+        self.assertIn("현재 기준 — 멈춤 <b>30분</b> · 피클 답 대기 <b>180분</b> · 첫 알림 <b>연속 3회</b>"
+                      " · 같은 문제 다시 알림 <b>60분</b> · 한 시간 <b>3건</b> · 밤 <b>23:00~07:00 조용히</b>", html)
         # 펼치면 세부 설정이 보입니다
         opened = self.render(w, more=True)["html"]
         self.assertIn('aria-expanded="true"', opened)

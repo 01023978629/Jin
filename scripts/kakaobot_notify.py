@@ -112,9 +112,11 @@ class Notifier:
             return {}
         return doc if isinstance(doc, dict) else {}
 
-    def _remember(self, key, path):
+    def _remember(self, key, path, until=None):
         doc = self._sent()
         doc[key] = {"at": datetime.now(KST).isoformat(timespec="seconds"), "file": Path(path).name}
+        if until:
+            doc[key]["until"] = until
         if len(doc) > KEEP_KEYS:
             for old in list(doc)[: len(doc) - KEEP_KEYS]:
                 doc.pop(old, None)
@@ -134,8 +136,18 @@ class Notifier:
         except Exception:  # noqa: BLE001 — 로그를 못 써도 알림 시도는 계속
             pass
 
+    def _previous_result(self, key, folder):
+        sent = self._sent()
+        if key not in sent:
+            return None
+        previous = sent[key]
+        result = notice_result(folder, previous.get("file")) if isinstance(previous, dict) else None
+        if result and result.get("skipped") == "stale":
+            return {"ok": False, "skipped": "stale", "until": previous.get("until")}
+        return {"ok": True, "skipped": "seen"}
+
     # ── 보내기 ──
-    def send(self, room, answer):
+    def send(self, room, answer, until=None):
         """알림 한 장을 씁니다 — {'ok': True, 'file': …} · 건너뜀 {'ok': True, 'skipped': 'seen'} ·
         못 보냄 {'ok': False, 'why': 'no_dir' | 'write'}. 오류를 밖으로 던지지 않습니다."""
         if not isinstance(room, dict) or not isinstance(answer, dict):
@@ -143,15 +155,18 @@ class Notifier:
         if room.get("origin") != ORIGIN or answer.get("agent") != AGENT:
             return {"ok": False, "why": "not_kakao"}
         key = answer_key(room, answer)
-        if key in self._sent():
-            return {"ok": True, "skipped": "seen"}
         folder = requests_dir(self.dirs)
+        previous = self._previous_result(key, folder)
+        if previous is not None:
+            return previous
         if folder is None:
             self._log("카톡봇 요청 폴더를 찾지 못해 피클1 답 알림을 보내지 못했어요 (%s)" % room.get("id", ""))
             return {"ok": False, "why": "no_dir"}
         name = self._file_name(folder, room, answer)
         path = folder / name
         body = {"cmd": "notify", "args": {"text": notify_text(room, answer)}, "id": key}
+        if until:
+            body["until"] = until
         try:
             tmp = folder / (name + ".tmp")
             with open(tmp, "w", encoding="utf-8") as f:
@@ -162,13 +177,13 @@ class Notifier:
             self._log("카톡봇 요청 폴더에 쓰지 못해 피클1 답 알림을 보내지 못했어요 (%s: %s)" % (room.get("id", ""), e))
             return {"ok": False, "why": "write"}
         try:
-            self._remember(key, path)
+            self._remember(key, path, until=until)
         except OSError as e:      # 파일은 썼는데 기록을 못 남김 — 다음에 또 쓸 수 있어 한 줄 남긴다
             self._log("카톡 알림 보낸 기록을 남기지 못했어요 (%s)" % e)
         return {"ok": True, "file": str(path)}
 
     # ── 감시 알림(자동 감시 — 멈춘 작업방 · 연결 오류) ──
-    def send_notice(self, text, key):
+    def send_notice(self, text, key, until=None):
         """알림 한 장을 씁니다 — 같은 key 는 한 번만(보낸 기록에 남김).
 
         돌려주는 값은 send() 와 같습니다: {'ok': True, 'file': …} · 건너뜀 {'ok': True, 'skipped': 'seen'} ·
@@ -178,15 +193,18 @@ class Notifier:
         if not body_text:
             return {"ok": False, "why": "empty"}
         key = str(key or "notice")[:120]
-        if key in self._sent():
-            return {"ok": True, "skipped": "seen"}
         folder = requests_dir(self.dirs)
+        previous = self._previous_result(key, folder)
+        if previous is not None:
+            return previous
         if folder is None:
             self._log("카톡봇 요청 폴더를 찾지 못해 알림을 넣지 못했어요")
             return {"ok": False, "why": "no_dir"}
         name = self._notice_name(folder, key)
         path = folder / name
         body = {"cmd": "notify", "args": {"text": body_text[:NOTICE_MAX]}, "id": key}
+        if until:
+            body["until"] = until
         try:
             tmp = folder / (name + ".tmp")
             with open(tmp, "w", encoding="utf-8") as f:
@@ -197,7 +215,7 @@ class Notifier:
             self._log("카톡봇 요청 폴더에 쓰지 못해 알림을 넣지 못했어요 (%s)" % e)
             return {"ok": False, "why": "write"}
         try:
-            self._remember(key, path)
+            self._remember(key, path, until=until)
         except OSError as e:
             self._log("카톡 알림 보낸 기록을 남기지 못했어요 (%s)" % e)
         return {"ok": True, "file": str(path)}
@@ -207,22 +225,19 @@ class Notifier:
         # 파일 이름은 앞 세 마디만 — 'watchdog:room:r1:<언제>-<차례>' → 'watchdog-room-r1'
         slug = BASE_NAME_RE.sub("", "-".join(str(key).split(":")[:3]))[:32] or "notice"
         base = "%s-%s-%s" % (NOTICE_HEAD, slug, _stamp())
-        name = base + ".json"
-        n = 2
-        while (folder / name).exists():
-            name = "%s-%d.json" % (base, n)
-            n += 1
-        self._sweep(folder)
-        return name
+        return self._available_name(folder, base)
 
     def _file_name(self, folder, room, answer):
         """`pickle1-<방>-<단계>-<시각>.json` — 같은 초에 겹치면 뒤에 번호."""
         room_id = BASE_NAME_RE.sub("", str(room.get("id") or "r"))[:16] or "r"
         step = str(answer.get("step") or 1)
         base = "%s-%s-%s-%s" % (NAME_HEAD, room_id, step, _stamp())
+        return self._available_name(folder, base)
+
+    def _available_name(self, folder, base):
         name = base + ".json"
         n = 2
-        while (folder / name).exists():
+        while any((folder / candidate).exists() for candidate in _request_names(name) + _result_names(name)):
             name = "%s-%d.json" % (base, n)
             n += 1
         self._sweep(folder)
@@ -257,6 +272,29 @@ def notice_file(data_dir, key):
     return name if name.endswith(".json") else ""
 
 
+def _request_names(name):
+    return name, name + ".inflight", Path(name).stem + ".inflight"
+
+
+def _result_names(name):
+    return Path(name).stem + ".result.json", name + ".result.json"
+
+
+def notice_result(folder, name):
+    """카톡봇이 요청 폴더에 남긴 결과를 읽습니다."""
+    if folder is None or not isinstance(name, str) or not name or Path(name).name != name:
+        return None
+    base = Path(folder)
+    for result_name in _result_names(name):
+        try:
+            doc = json.loads((base / result_name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict):
+            return doc
+    return None
+
+
 def notice_pending(folder, name=""):
     """요청 폴더에 아직 처리되지 않은 알림 파일이 남아 있는지.
 
@@ -268,7 +306,7 @@ def notice_pending(folder, name=""):
     try:
         base = Path(folder)
         if name:
-            return (base / name).exists()
+            return any((base / candidate).exists() for candidate in _request_names(name))
         for p in base.glob(NOTICE_HEAD + "-*.json"):
             if not p.name.endswith(".result.json"):
                 return True
@@ -277,9 +315,9 @@ def notice_pending(folder, name=""):
         return True
 
 
-def send(data_dir, room, answer, dirs=None, log=None):
+def send(data_dir, room, answer, dirs=None, log=None, until=None):
     """한 번 쓰기 — rooms.py 가 부르는 짧은 길."""
-    return Notifier(data_dir, dirs=dirs, log=log).send(room, answer)
+    return Notifier(data_dir, dirs=dirs, log=log).send(room, answer, until=until)
 
 
 def bot_state(summary=None):
@@ -308,6 +346,6 @@ def bot_state(summary=None):
     return "unknown"
 
 
-def send_notice(data_dir, text, key, dirs=None, log=None):
+def send_notice(data_dir, text, key, dirs=None, log=None, until=None):
     """한 번 쓰기 — 자동 감시(scripts/watchdog.py)가 부르는 짧은 길. 같은 key 는 한 번만."""
-    return Notifier(data_dir, dirs=dirs, log=log).send_notice(text, key)
+    return Notifier(data_dir, dirs=dirs, log=log).send_notice(text, key, until=until)

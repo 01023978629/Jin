@@ -453,6 +453,49 @@ class SendTest(Base):
         self.assertEqual(evening["slot"], "evening")
         self.assertEqual(len(self.notices()), 2)
 
+    def test_slot_requests_expire_at_next_enabled_slot_or_midnight(self):
+        br = self.make()
+        br.send("morning", at(hour=6, minute=30))
+        br.send("evening", at(hour=18, minute=5))
+        body = {doc["id"].split(":")[-1]: doc for doc in
+                (json.loads(path.read_text(encoding="utf-8")) for path in self.notices())}
+        self.assertEqual(body["morning"]["until"], "2026-12-18T18:00:00+09:00")
+        self.assertEqual(body["evening"]["until"], "2026-12-19T00:00:00+09:00")
+
+    def test_stale_result_expires_briefing_without_promoting_or_repeating(self):
+        self.bot("off")
+        br = self.make()
+        br.send("morning", at(hour=6, minute=30))
+        request = self.notices()[0]
+        done = request.parent / "done"
+        done.mkdir()
+        request.replace(done / request.name)
+        request.with_suffix(".result.json").write_text('{"ok": false, "skipped": "stale"}', encoding="utf-8")
+        self.bot("on")
+        self.assertEqual(br.promote_queued(at(hour=18, minute=1)), 0)
+        entry = br.sent_today(at(hour=18, minute=1))["morning"]
+        self.assertEqual(entry["delivery"], "expired")
+        self.assertFalse(entry["pending"])
+        self.assertFalse(entry["queuedAt"])
+        self.assertFalse(entry["sentAt"])
+        self.assertFalse(br.state().get("lastSentAt"))
+        self.assertEqual(br.due_slot(at(hour=18, minute=1)), "evening")
+
+    def test_stale_result_before_until_can_retry_the_same_slot(self):
+        self.bot("off")
+        br = self.make()
+        br.send("morning", at(hour=6, minute=30))
+        request = self.notices()[0]
+        request.unlink()
+        request.with_suffix(".result.json").write_text('{"ok": false, "skipped": "stale"}', encoding="utf-8")
+        self.bot("on")
+        self.assertEqual(br.promote_queued(at(hour=6, minute=31)), 0)
+        self.assertTrue(br.sent_today(at(hour=6, minute=31))["morning"]["pending"])
+        retry = br.tick(at(hour=6, minute=32))
+        self.assertTrue(retry["sent"])
+        self.assertEqual(retry["slot"], "morning")
+        self.assertEqual(br.sent_today(at(hour=6, minute=32))["morning"]["until"], "2026-12-18T18:00:00+09:00")
+
     def test_restart_does_not_send_again(self):
         self.bot("on")
         self.make().tick(at(hour=6, minute=30))

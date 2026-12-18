@@ -1110,6 +1110,7 @@ class RoomStore:
                         "step": step["no"] if step else None,
                         "stepName": step["name"] if step else "",
                         "stepStatus": step.get("status") if step else "",
+                        "agent": (step.get("agent") or "") if step else "",
                         "lastAt": self.last_active_at(room),
                         "pcOnly": room.get("pcOnly") is True})
         return out
