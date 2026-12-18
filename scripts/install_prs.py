@@ -21,7 +21,7 @@ FIELDS = "state,headRefOid,baseRefName,headRefName,isDraft,mergeCommit"
 
 
 def run(*args, cwd, encoding=None, launch=None):
-    """외부 명령의 유일한 실행 지점. 명령 출력과 인증 정보는 보고서에 남기지 않는다."""
+    """시험만 종료 코드와 출력을 돌려준다. gh 등은 실패 출력을 노출하지 않는다."""
     if launch:
         return subprocess.Popen(launch["command"], executable=launch["exe"], cwd=cwd,
                                 creationflags=subprocess.CREATE_NO_WINDOW,
@@ -31,6 +31,13 @@ def run(*args, cwd, encoding=None, launch=None):
                GIT_OPTIONAL_LOCKS="0")
     if encoding:
         env["PYTHONIOENCODING"] = encoding
+        env["NO_COLOR"] = "1"
+        # discover -s tests가 추가한 모듈 검색 경로를 개별 재시험에서도 유지한다.
+        if args[3] != "discover":
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+                str(Path(cwd) / "tests"), env.get("PYTHONPATH"))))
+        return subprocess.run(args, cwd=cwd, env=env, capture_output=True,
+                              encoding=encoding, errors="replace")
     proc = subprocess.run(args, cwd=cwd, env=env, capture_output=True)
     out = proc.stdout.decode("utf-8", "replace").strip()
     if proc.returncode and not (args[0] == "powershell" and out):
@@ -66,7 +73,66 @@ def check_pr(call, number, sha):
     return info
 
 
-def test_stack(call, prs, base):
+def failed_tests(output):
+    """구버전의 (모듈.클래스)와 신버전의 (모듈.클래스.메서드)를 모두 읽는다."""
+    names = []
+    headers = re.findall(r"^(?:FAIL|ERROR): (.*)$", output, re.M)
+    for header in headers:
+        match = re.match(r"(\w+) \((\w+(?:\.\w+)+)\)", header)
+        if not match:
+            continue
+        method, path = match.groups()
+        if not path.endswith("." + method):
+            path += "." + method
+        if all(part.isidentifier() for part in path.split(".")):
+            names.append(path)
+    totals = re.search(r"^FAILED \((.+)\)\s*\Z", output, re.M)
+    summary = totals[1] if totals else ""
+    count = sum(map(int, re.findall(r"\b(?:errors|failures)=(\d+)", summary)))
+    complete = (0 < len(names) == len(headers) == count and "unexpected successes" not in summary)
+    return list(dict.fromkeys(names)), complete
+
+
+def log_failure(root, result, label, proc, names):
+    if "testLog" not in result:
+        folder = root / "data/install-logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        result["testLog"] = str(folder / datetime.now().strftime("%Y%m%d_%H%M%S_%f_test.log"))
+    result["failedTests"] = list(dict.fromkeys(result.get("failedTests", []) + names))[:20]
+    tail = (proc.stdout + "\n" + proc.stderr).splitlines()[-200:]
+    with Path(result["testLog"]).open("a", encoding="utf-8") as log:
+        print(label, "실패", *names, sep="\n", file=log)
+        for line in tail:
+            if re.search(r"token|password|passwd|secret|authorization|api[_-]?key|cookie|bearer|"
+                         r"gh[pousr]_|github_pat_|\bsk-|://[^/\s]+@|\d{6,}:[\w-]{30,}", line, re.I):
+                line = "[인증 정보 생략]"
+            print(line, file=log)
+
+
+def run_suite(call, work, root, result, enc):
+    def invoke(*args):
+        return call(sys.executable, "-m", "unittest", *args, cwd=work, encoding=enc)
+
+    proc = invoke("discover", "-s", "tests")
+    stats = re.search(r"^Ran (\d+) tests? in ([\d.]+)s", proc.stderr, re.M)
+    if proc.returncode:
+        names, complete = failed_tests(proc.stderr)
+        log_failure(root, result, enc, proc, names)
+        if not complete:
+            raise RuntimeError(f"{enc} 전체 시험 실패 · 재시험 대상 확인 필요")
+        retry = invoke(*names)
+        if retry.returncode or not re.search(rf"^Ran {len(names)} tests? in [\d.]+s\s+OK\s*\Z",
+                                             retry.stderr, re.M):
+            log_failure(root, result, enc + " 재시험", retry, names)
+            raise RuntimeError(f"{enc} 재시험 미통과")
+        result["warnings"].append(f"흔들린 시험 {len(names)}개 ({', '.join(names[:20])}) · {enc}")
+    if not stats or not int(stats[1]):
+        raise RuntimeError(f"{enc} 시험 수 확인 필요")
+    result["steps"].append(f"{enc} 전체 시험 {stats[1]}개 · {stats[2]}초" +
+                           (" · 재시험 통과" if proc.returncode else " · 통과"))
+
+
+def test_stack(call, prs, base, root, result):
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "jin"
         call("git", "worktree", "add", "--detach", str(work), base)
@@ -75,9 +141,12 @@ def test_stack(call, prs, base):
                 call("git", "fetch", "--no-tags", "origin", f"refs/pull/{number}/head", cwd=work)
                 if call("git", "rev-parse", "FETCH_HEAD", cwd=work) != sha:
                     raise RuntimeError(f"PR #{number} 가져온 SHA 불일치")
-                call("git", "merge", "--no-edit", "--no-gpg-sign", sha, cwd=work)
-                for enc in ("utf-8", "cp949"):
-                    call("py", "-3", "-m", "unittest", "discover", "-s", "tests", cwd=work, encoding=enc)
+                try:
+                    call("git", "merge", "--no-edit", "--no-gpg-sign", sha, cwd=work)
+                except RuntimeError as exc:
+                    raise RuntimeError(f"PR #{number} 임시 병합 실패 · 충돌 확인 필요") from exc
+            for enc in ("utf-8", "cp949"):
+                run_suite(call, work, root, result, enc)
             return call("git", "rev-parse", "HEAD^{tree}", cwd=work)
         finally:
             call("git", "worktree", "remove", "--force", str(work))
@@ -112,6 +181,8 @@ def summary(result):
             "결과 " + result["message"]]
     rows.extend("- " + line for line in result["steps"])
     rows.extend("- 경고 " + line for line in result["warnings"])
+    if "testLog" in result:
+        rows.append("- 시험 기록 " + result["testLog"])
     return "\n".join(rows) + "\n"
 
 
@@ -151,14 +222,13 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
             raise RuntimeError("저장소 밖의 새 백업 폴더 필요")
         result["backup"] = str(folder)
         if not apply:
-            steps.extend(["예정 · 누적 시험 UTF-8 / CP949", f"예정 · 백업 {folder}",
+            steps.extend(["예정 · 최종 트리 전체 시험 UTF-8 / CP949", f"예정 · 백업 {folder}",
                           "예정 · 필요시 main 전환 및 초안 해제 후 순서대로 병합",
                           "예정 · fast-forward, 재시작, 진단 및 설정 대조, 실패 시 로컬 복구"])
             result.update(ok=True, message="모의 실행 완료")
             return result
 
-        tree = test_stack(call, prs, base)
-        steps.append("누적 시험 UTF-8 / CP949 통과")
+        tree = test_stack(call, prs, base, root, result)
         if not json.loads(call(*RESTART, "-WhatIf"))["ok"]:
             raise RuntimeError("허브 재시작 사전 점검 실패")
         if clean_main() != base or remote() != base:

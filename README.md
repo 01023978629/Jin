@@ -778,6 +778,8 @@ Windows 설치본의 깨끗한 main에서 검토한 PR을 기반 PR부터 적습
 py -3 scripts/install_prs.py --pr 46:<HEAD_SHA> --pr 47:<HEAD_SHA> --backup-root D:\JinBackup --json
 ```
 
-기본은 main과 GitHub 상태를 읽고 계획만 보여 줍니다. 설치 승인을 받은 뒤에만 `--apply`를 붙입니다. PR마다 합친 상태로 UTF-8과 CP949 전체 시험을 하고, 재시작 가능 여부를 확인한 뒤 저장소와 data, 설정을 백업합니다. 병합 후 fast-forward와 재시작, 진단을 거쳐 백업 폴더에 `설치결과.md`를 남깁니다. 설정 차이는 경고로 표시합니다. 설치 후 실패하면 로컬 코드를 이전 커밋으로 되돌리고 재시작합니다. GitHub 병합은 유지되며 data는 자동으로 덮어쓰지 않습니다.
+기본은 main과 GitHub 상태를 읽고 계획만 보여 줍니다. 설치 승인을 받은 뒤에만 `--apply`를 붙입니다. 임시 작업 폴더에서 PR을 순서대로 모두 합친 뒤 UTF-8과 CP949로 전체 시험을 한 번씩 실행합니다. 실패하면 `data/install-logs/`에 기록하고 JSON의 `testLog`와 `failedTests`에 경로와 시험 이름을 최대 20개까지 표시합니다. 실패한 시험을 모두 식별할 수 있으면 같은 인코딩으로 한 번만 다시 실행합니다. 모두 통과하면 경고를 남기고 계속합니다.
+
+시험 후 재시작 가능 여부를 확인한 뒤 저장소와 data, 설정을 백업합니다. 병합 후 fast-forward와 재시작, 진단을 거쳐 백업 폴더에 `설치결과.md`를 남깁니다. 설정 차이는 경고로 표시합니다. 설치 후 실패하면 로컬 코드를 이전 커밋으로 되돌리고 재시작합니다. GitHub 병합은 유지되며 data는 자동으로 덮어쓰지 않습니다.
 
 저장소 루트에서 `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/restart_jin.ps1 -WhatIf`로 같은 설치본의 허브인지 확인할 수 있습니다. 실행 정책 예외는 해당 PowerShell 프로세스에만 적용됩니다. 기본 포트는 8765이며 바쁘면 최대 10분 기다립니다(`-Port`, `-WaitMinutes`).
