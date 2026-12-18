@@ -287,6 +287,18 @@ class PickleDrive:
         return out
 
     # ── 한 번 확인 ──
+    def waiting_count(self):
+        """지금 피클1 몫으로 답을 기다리는 요청 수 — 건수만 셉니다.
+
+        드라이브 폴더를 만들거나 읽지 않고, 작업방 파일만 읽습니다(브리핑 · 진단이 부를 때
+        이 PC 사정을 건드리지 않게). 셀 수 없으면 0 입니다."""
+        if self.rooms is None:
+            return 0
+        try:
+            return len(self._waiting())
+        except Exception:                               # noqa: BLE001 — 못 세도 서버는 그대로 돕니다
+            return 0
+
     def tick(self):
         """요청 복사 → 답 넘기기 → 끝난 요청 정리. 다음 확인까지 기다릴 초를 돌려줍니다."""
         doc = self.settings()

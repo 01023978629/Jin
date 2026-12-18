@@ -1696,7 +1696,7 @@
     return bits.join(' · ');
   }
 
-  function briefingBlock(b, slot, label, at) {
+  function briefingBlock(b, slot, label, at, readOnly) {
     var latest = (b.latest || {})[slot] || null;
     var today = b.sentToday || {};
     var sentAt = String(today[slot] || '');
@@ -1706,20 +1706,29 @@
           (sentAt ? '오늘 카톡 보냄 ' + esc(sentAt.slice(11, 16)) : '오늘 아직') + '</span></div>' +
       (latest && latest.text
         ? '<pre class="bf-text">' + esc(latest.text) + '</pre>'
-        : '<p class="order-hint">아직 만든 브리핑이 없습니다 — 아래 [지금 브리핑 만들기] 로 미리 볼 수 있습니다.</p>') +
+        : '<p class="order-hint">아직 만든 브리핑이 없습니다' +
+          (readOnly ? '.' : ' — 아래 [지금 브리핑 만들기] 로 미리 볼 수 있습니다.') + '</p>') +
       '</div>';
   }
 
+  /* 브리핑 카드 — PC 화면에서는 만들기 · 보내기 · 켜기까지, 휴대폰 보기(보기 전용)에서는
+     최근 아침 · 저녁 브리핑과 오늘 발송 상태만 읽습니다(POST /api/briefing 이 막히는 화면이라
+     바꾸는 버튼은 그리지 않습니다). */
   function briefingCard() {
-    if (viewOnly()) return '';
     var b = briefingState() || {};
     var on = b.enabled === true;
     var busy = BK.briefingBusy === true;
-    var off = BK.state !== 'server' || busy;
+    var readOnly = viewOnly();
+    var off = BK.state !== 'server' || readOnly || busy;
     var times = b.times || {};
     var body;
+    var switchRow = '';
     if (BK.state !== 'server') {
       body = '<p class="order-hint">server.py 를 켜면 아침 점검 · 저녁 검수 시각에 맞춰 브리핑이 만들어집니다.</p>';
+    } else if (readOnly) {
+      body = briefingBlock(b, 'morning', '아침 브리핑', times.morning || '—', true) +
+        briefingBlock(b, 'evening', '저녁 브리핑', times.evening || '—', true) +
+        '<p class="order-hint">휴대폰에서는 <b>보기만</b> 됩니다 — [지금 브리핑 만들기] · [카톡으로 받기] · 켜고 끄기는 PC의 Jin 화면에서 해 주세요.</p>';
     } else {
       body = briefingBlock(b, 'morning', '아침 브리핑', times.morning || '—') +
         briefingBlock(b, 'evening', '저녁 브리핑', times.evening || '—') +
@@ -1730,15 +1739,16 @@
           '<button class="btn btn-sm btn-ghost" data-act="briefing-send"' + (off || b.sendKakao !== true ? ' disabled' : '') + '>' +
             icon('bell') + '카톡으로 받기</button>' +
         '</div>';
+      switchRow = '<div class="rule-row"><span class="rule-ico">' + icon('clock') + '</span>' +
+        '<span class="set-body"><strong>아침 · 저녁 자동 브리핑</strong>' +
+          '<small>열린 PR 과 검사 결과, 답 · 승인을 기다리는 작업방, 자동 감시 이상, 오늘 머지 건수를 짧게 모아 카톡 나와의 채팅으로 아침 · 저녁 한 번씩 남깁니다. 방 제목 · 동·호수 · 전화번호는 넣지 않습니다.</small></span>' +
+        '<button class="switch" role="switch" aria-label="아침 · 저녁 자동 브리핑" aria-checked="' + on + '"' +
+          (off ? ' disabled' : '') + ' data-act="briefing-toggle"></button></div>';
     }
     return '<section class="card" id="briefing-card">' +
       '<div class="card-head"><h2>' + icon('sun') + '아침 · 저녁 브리핑</h2><span class="sub">' +
         esc(briefingStatusText(briefingState())) + '</span></div>' +
-      '<div class="rule-row"><span class="rule-ico">' + icon('clock') + '</span>' +
-        '<span class="set-body"><strong>아침 · 저녁 자동 브리핑</strong>' +
-          '<small>열린 PR 과 검사 결과, 답 · 승인을 기다리는 작업방, 자동 감시 이상, 오늘 머지 건수를 짧게 모아 카톡 나와의 채팅으로 아침 · 저녁 한 번씩 남깁니다. 방 제목 · 동·호수 · 전화번호는 넣지 않습니다.</small></span>' +
-        '<button class="switch" role="switch" aria-label="아침 · 저녁 자동 브리핑" aria-checked="' + on + '"' +
-          (off ? ' disabled' : '') + ' data-act="briefing-toggle"></button></div>' +
+      switchRow +
       body +
       '</section>';
   }

@@ -270,6 +270,32 @@ class PhoneDoorReadOnlyTest(PhoneDoorCase):
             self.assertEqual(s, 200, (path, doc))
             self.assertTrue(doc.get("ok"), (path, doc))
 
+    def test_briefing_can_be_read_on_the_phone(self):
+        """현장에서 폰으로 최근 아침 · 저녁 브리핑과 오늘 발송 상태를 읽습니다."""
+        port = self.turn_on()
+        s, doc = self.phone(port, "/api/briefing")
+        self.assertEqual(s, 200, doc)
+        self.assertTrue(doc.get("ok"), doc)
+        for key in ("enabled", "times", "latest", "sentToday"):
+            self.assertIn(key, doc["briefing"])
+        s, health = self.phone(port, "/api/health")               # 카드는 /api/health 로도 그립니다
+        self.assertEqual(s, 200, health)
+        self.assertIn("briefing", health)
+        self.assertIn("times", health["briefing"])
+
+    def test_briefing_changes_are_refused_on_the_phone(self):
+        port = self.turn_on()
+        for body in ({"build": True, "slot": "morning"},
+                     {"build": True, "slot": "morning", "send": True},
+                     {"enabled": False}, {"morningAt": "08:30"}, {"sendKakao": False}):
+            with self.subTest(body=body):
+                self.assert_local_only(self.phone(port, "/api/briefing", "POST", body))
+        s, doc = self.phone(port, "/api/briefing")
+        self.assertIs(doc["briefing"]["enabled"], True)
+        self.assertIs(doc["briefing"]["sendKakao"], True)
+        self.assertEqual(doc["briefing"]["times"]["morning"], "06:17")
+        self.assertIsNone(doc["briefing"]["latest"]["morning"])    # 미리보기도 만들어지지 않았습니다
+
     def test_door_keeps_private_files_closed(self):
         port = self.turn_on()
         for path in ("/data/runtime-state.json", "/data/command-queue.json", "/data/server-logs.json",
@@ -659,6 +685,14 @@ class ScreenViewOnlyListTest(unittest.TestCase):
         self.assertIn("if (BK.viewOnly && opts && opts.method && opts.method !== 'GET')", self.src)
         self.assertIn("BK.viewOnly = doc.viewOnly === true;", self.src)
         self.assertRegex(self.src, r"if \(BK\.state !== 'server' \|\| !BK\.loaded \|\| BK\.viewOnly\) return;")
+
+    def test_briefing_card_is_drawn_on_the_phone_read_only(self):
+        """브리핑 카드는 휴대폰에서도 그려지고(예전에는 viewOnly 면 빈 글자), 바꾸는 버튼은 없습니다."""
+        m = re.search(r"function briefingCard\(\) \{(.{0,160})", self.src, re.S)
+        self.assertIsNotNone(m)
+        self.assertNotIn("viewOnly()) return ''", m.group(1))     # 카드 자체를 숨기지 않습니다
+        self.assertIn("var readOnly = viewOnly();", self.src)
+        self.assertIn("보기만</b> 됩니다", self.src)
 
 
 if __name__ == "__main__":

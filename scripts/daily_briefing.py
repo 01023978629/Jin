@@ -8,6 +8,7 @@
 브리핑에 담는 것 (제목 · 동·호수 · 전화번호 · 경로는 넣지 않습니다)
   ① 열린 PR 목록(저장소 · 번호 · 초안 표시)과 검사 통과 / 실패 / 대기 건수 — 저장소별 요약
   ② 답 · 승인을 기다리는 작업방 수와 멈춘 작업방 수 (방은 id · 단계로만 셉니다)
+  ②-1 피클 드라이브(scripts/rooms_drive.py) — 켜져 있고 대기 · 오류가 있을 때만 건수 한 줄
   ③ 자동 감시(scripts/watchdog.py) 스냅샷 — 감시 중인 문제 · 연결 오류 요약
   ④ 오늘 머지 · 완료 건수 (있을 때만)
 
@@ -245,6 +246,22 @@ def wd_snapshot(status):
             "summary": clean_line(status.get("summary") or "", 80)}
 
 
+def drive_snapshot(status, waiting=0):
+    """피클 드라이브 스냅샷 — 켜짐 · 연결 · 피클1 몫으로 기다리는 요청 건수만.
+
+    폴더 경로는 담지 않습니다(이 PC 의 절대 경로). 글에 쓰는 오류 문구도 경로를 가립니다."""
+    if not isinstance(status, dict):
+        return None
+    try:
+        count = max(0, int(waiting or 0))
+    except (TypeError, ValueError):
+        count = 0
+    return {"enabled": status.get("enabled") is True,
+            "ready": status.get("ready") is True,
+            "error": clean_line(status.get("folderError") or status.get("lastError") or "", 80),
+            "waiting": count}
+
+
 # ── 브리핑 글 ────────────────────────────────────────────────────────────────
 def pr_lines(prs):
     """① 열린 PR · 검사 — 저장소별로 한 줄, 이름은 앞 몇 건만."""
@@ -299,6 +316,20 @@ def wd_line(wd):
     return "감시 중 문제 %d건 — %s" % (wd["count"], wd.get("summary") or "")
 
 
+def drive_line(drive):
+    """②-1 피클 드라이브 — 켜져 있고 기다리는 요청이나 연결 문제가 있을 때만 건수로 한 줄."""
+    if not isinstance(drive, dict) or drive.get("enabled") is not True:
+        return ""
+    bits = []
+    if drive.get("waiting"):
+        bits.append("요청 %d건 대기" % drive["waiting"])
+    if drive.get("error") or drive.get("ready") is not True:
+        bits.append("연결 확인 필요")
+    if not bits:
+        return ""
+    return "피클 드라이브 — " + " · ".join(bits)
+
+
 def merged_line(prs):
     """④ 오늘 머지 — 있을 때만."""
     if not prs.get("mergedToday"):
@@ -306,24 +337,27 @@ def merged_line(prs):
     return "오늘 머지 %d건" % prs["mergedToday"]
 
 
-def briefing_lines(slot, prs, rooms, wd):
+def briefing_lines(slot, prs, rooms, wd, drive=None):
     """브리핑 본문 줄 — 슬롯마다 순서만 조금 다릅니다(저녁은 머지를 앞에)."""
     out = pr_lines(prs)
     merged = merged_line(prs)
     if merged:
         out.insert(1, merged)
     out.append(room_line(rooms))
+    drive_ln = drive_line(drive)
+    if drive_ln:
+        out.append(drive_ln)
     out.append(wd_line(wd))
     return [clean_line(line) for line in out if line]
 
 
-def briefing_text(slot, when, prs, rooms, wd, time_label=""):
+def briefing_text(slot, when, prs, rooms, wd, time_label="", drive=None):
     """카톡 한 장 · 화면 미리보기에 쓰는 글 (머리 + 본문 + 안내 한 줄)."""
     label = SLOT_LABEL.get(slot, "브리핑")
     stamp = "%d/%d(%s) %s" % (when.month, when.day, DOW[when.weekday()],
                               time_label or when.strftime("%H:%M"))
     head = clean_line("Jin %s · %s" % (label, stamp), 120)
-    lines = briefing_lines(slot, prs, rooms, wd)
+    lines = briefing_lines(slot, prs, rooms, wd, drive)
     if lines:
         lines.append("자세한 건 Jin 화면에서")
     return "\n".join([head] + lines)[:TEXT_MAX]
@@ -333,17 +367,18 @@ def briefing_text(slot, when, prs, rooms, wd, time_label=""):
 class Briefing:
     """설정 · 상태 · 브리핑 만들기 · 시각이 되면 한 번 보내기.
 
-    rooms · watchdog 은 서버가 쓰는 모듈 객체이고, 시험에서는 None 이나 가짜를 넣습니다.
+    rooms · watchdog · drive 는 서버가 쓰는 모듈 객체이고, 시험에서는 None 이나 가짜를 넣습니다.
     live 는 LIVE 상태 dict 를 돌려주는 함수(서버: data/live-state.local.json 또는 커밋된 파일),
     schedule 은 슬롯 시각을 돌려주는 함수(서버: 5단계 시간표의 2 · 4단계 시작 시각)입니다.
     """
 
-    def __init__(self, data_dir, live=None, rooms=None, watchdog_obj=None, notify_dirs=None,
-                 log=None, errlog=None, clock=time.time, schedule=None):
+    def __init__(self, data_dir, live=None, rooms=None, watchdog_obj=None, drive=None,
+                 notify_dirs=None, log=None, errlog=None, clock=time.time, schedule=None):
         self.data = Path(data_dir)
         self.live = live
         self.rooms = rooms
         self.wd = watchdog_obj
+        self.drive = drive                         # 피클 드라이브(rooms_drive) — 읽기만 합니다
         self.notify_dirs = notify_dirs        # None 이면 kakaobot_notify 가 폴더를 찾습니다(시험용)
         self.log_fn = log                     # 실행 로그 한 줄
         self.errlog = errlog                  # 오류 한 줄 (없으면 log_fn 으로)
@@ -532,6 +567,38 @@ class Briefing:
             self._log_once("자동 감시 상태를 읽지 못했어요 (%s)" % type(e).__name__)
             return None
 
+    def _drive_status(self):
+        """피클 드라이브 상태 — 폴더 경로는 빼고 읽습니다(드라이브 폴더는 건드리지 않음)."""
+        if self.drive is None:
+            return None
+        try:
+            return self.drive.status(show_folder=False)
+        except TypeError:                      # 경로를 숨기는 인자가 없는 옛 객체
+            try:
+                return self.drive.status()
+            except Exception as e:             # noqa: BLE001
+                self._log_once("피클 드라이브 상태를 읽지 못했어요 (%s)" % type(e).__name__)
+                return None
+        except Exception as e:                 # noqa: BLE001
+            self._log_once("피클 드라이브 상태를 읽지 못했어요 (%s)" % type(e).__name__)
+            return None
+
+    def _drive_waiting(self):
+        """피클1 몫으로 답을 기다리는 요청 수 — 셀 수 없으면 0."""
+        if self.drive is None:
+            return 0
+        fn = getattr(self.drive, "waiting_count", None)
+        if callable(fn):
+            try:
+                return max(0, int(fn()))
+            except Exception:                  # noqa: BLE001 — 못 세도 나머지 줄은 만듭니다
+                return 0
+        return 0
+
+    def _drive_snapshot(self):
+        """브리핑에 실을 피클 드라이브 요약 — 켜짐 · 대기 건수 · 연결 문제(경로 없음)."""
+        return drive_snapshot(self._drive_status(), self._drive_waiting())
+
     def collect(self, now):
         live = self._live_doc()
         prs = pr_stats(live.get("outputs"), now)
@@ -545,14 +612,15 @@ class Briefing:
             raise BriefingError("bad_slot", "slot 은 morning 또는 evening 이어야 합니다")
         now = now or datetime.fromtimestamp(float(self.clock()), KST)
         prs, rooms, wd = self.collect(now)
+        drive = self._drive_snapshot()
         times, _source = self.times(now)
-        text = briefing_text(slot, now, prs, rooms, wd, times.get(slot, ""))
+        text = briefing_text(slot, now, prs, rooms, wd, times.get(slot, ""), drive)
         doc = {"slot": slot, "date": day_key(now), "at": now_iso(now.timestamp()),
                "title": SLOT_LABEL[slot], "step": SLOT_STEP[slot], "time": times.get(slot, ""),
                "text": text, "lines": text.split("\n")[1:],
                "counts": {"pr": {k: prs[k] for k in ("open", "pass", "fail", "pending", "draft",
                                                      "mergedToday")},
-                          "rooms": rooms, "watchdog": wd}}
+                          "rooms": rooms, "watchdog": wd, "drive": drive}}
         if save_preview:
             with self.lock:
                 st = self.state()
@@ -773,13 +841,14 @@ def main():
     ap.add_argument("--data", help="data 폴더 (기본: 저장소의 data)")
     args = ap.parse_args()
     data = Path(args.data) if args.data else SCRIPTS.parent / "data"
-    rooms = None
-    wd = None
+    rooms = wd = drive = None
     try:                                   # 서버와 같은 모듈을 그대로 씁니다
         import rooms as rooms_mod
         rooms = rooms_mod.RoomStore(data)
         import watchdog as wd_mod
         wd = wd_mod.Watchdog(data, rooms)
+        import rooms_drive as drive_mod
+        drive = drive_mod.PickleDrive(data, rooms) if rooms is not None else None
     except Exception as e:                 # noqa: BLE001 — 하나가 없어도 브리핑은 만듭니다
         print("일부 모듈을 불러오지 못했습니다: %s" % e)
 
@@ -795,7 +864,7 @@ def main():
                 return doc
         return {}
 
-    br = Briefing(data, live=live_doc, rooms=rooms, watchdog_obj=wd,
+    br = Briefing(data, live=live_doc, rooms=rooms, watchdog_obj=wd, drive=drive,
                   log=lambda m: print("[briefing]", m))
     if args.slot:
         doc = br.build_now(args.slot, send=args.send)
