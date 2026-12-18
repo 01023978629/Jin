@@ -158,6 +158,16 @@ PC 화면에서 그 휴대폰에 켜 둔 때만 되고, 미리보기의 [만들�
   (둘 다 Git 제외 · 정적 서빙 차단).
 - `--no-worker` 로 띄우면 브리핑 스레드는 돌지 않고, `python scripts/daily_briefing.py --slot morning` 으로 만들어 볼 수 있습니다.
 
+## PC 절전 방지와 자원 점검
+
+Windows에서는 명령 큐나 작업방 AI 실행 중, 동기화 중에 시스템 절전을 막습니다. 화면은 꺼질 수 있습니다.
+시간대도 추가하려면 `data/keepawake.example.json`을 `data/keepawake.local.json`으로 복사하고 PC 시각으로 고치세요.
+`days`는 `"daily"` 또는 시작 요일 목록(`["mon", "fri"]`)입니다. 종료가 시작보다 이르면 다음 날까지 적용됩니다.
+파일이 없거나 `enabled`가 false이면 작업 중에만 적용합니다. 서버 종료 시 해제합니다.
+
+60초마다 갱신하며 `GET /api/keepawake`에서 상태·이유·다음 시간대를, `GET /api/health`의 `pc`에서 메모리와 절전 방지 상태를 봅니다.
+`py -3 scripts/doctor.py`는 물리 메모리 여유 15% 미만, 커밋 사용 90% 초과, 저장소 디스크 여유 5GB 미만일 때 경고합니다.
+
 ## 상태 자동 백업 · 복구 + /api/health 예외 요약 (2026-12-18 · 계획 12차)
 
 24시 루프가 돌면서 `data/` 의 핵심 상태 JSON 이 조용히 덮어써지거나 깨지면 되돌릴 방법이 없었습니다.
