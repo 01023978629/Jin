@@ -91,10 +91,10 @@ import threading
 import time
 import traceback
 import webbrowser
-from collections import deque
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit, parse_qs
 
 KST = timezone(timedelta(hours=9))
@@ -155,13 +155,18 @@ def is_loopback_peer(addr):
 # v5.5 실행 엔진 — scripts/ai_runner.py (표준 라이브러리만)
 sys.path.insert(0, str(SCRIPTS))
 
+import http_rooms
 from account_usage import LiveCodexUsage, account_usage
+from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
+from server_helpers import MAX_BODY, ResponseMixin
+
 # 코덱스 계정 실시간 한도(codex app-server) — 5분마다 한 번, 화면 [새로 확인] 은 바로. JIN_USAGE_LIVE=0 이면 끔
 USAGE_LIVE = None if os.environ.get("JIN_USAGE_LIVE") == "0" else LiveCodexUsage()
 try:
     import ai_runner                                        # noqa: E402
     AI_ENGINE = True
 except Exception as _ai_err:                                # noqa: BLE001
+    record_swallowed_error("import.ai_runner", _ai_err)
     ai_runner = None
     AI_ENGINE = False
     say("[ai_runner] 불러오지 못했습니다: %s" % _ai_err)
@@ -169,6 +174,7 @@ except Exception as _ai_err:                                # noqa: BLE001
 try:
     import state_backup as jin_backup                        # noqa: E402 — 런타임 상태 자동 백업 · 복구(계획 12차)
 except Exception as _backup_err:                            # noqa: BLE001
+    record_swallowed_error("import.state_backup", _backup_err)
     jin_backup = None
     say("[state_backup] 불러오지 못했습니다: %s" % _backup_err)
 
@@ -179,6 +185,7 @@ try:
     import rooms_telegram                                   # noqa: E402 — 작업방 ↔ 텔레그램(여러 휴대폰)
     TELEGRAM = rooms_telegram.TelegramRelay(ROOMS, DATA)
 except Exception as _rooms_err:                             # noqa: BLE001
+    record_swallowed_error("import.rooms", _rooms_err)
     rooms = None
     ROOMS = None
     rooms_telegram = None
@@ -188,6 +195,7 @@ except Exception as _rooms_err:                             # noqa: BLE001
 try:
     import rooms_runner                                     # noqa: E402 — 작업방 자동 실행(클로드 · 코덱스 CLI)
 except Exception as _runner_err:                            # noqa: BLE001
+    record_swallowed_error("import.rooms_runner", _runner_err)
     rooms_runner = None
     say("[rooms_runner] 불러오지 못했습니다: %s" % _runner_err)
 
@@ -195,6 +203,7 @@ try:
     import droidpod_link                                    # noqa: E402 — 휴대폰 공기계(DroidPod) 알림 · 답장
     DROIDPOD = droidpod_link.DroidPodLink(DATA, ROOMS)
 except Exception as _droidpod_err:                          # noqa: BLE001
+    record_swallowed_error("import.droidpod_link", _droidpod_err)
     droidpod_link = None
     DROIDPOD = None
     say("[droidpod] 불러오지 못했습니다: %s" % _droidpod_err)
@@ -203,6 +212,7 @@ try:
     import rooms_drive                                    # noqa: E402 — 작업방 요청 · 답을 구글 드라이브 폴더로(피클1 몫)
     PICKLE_DRIVE = rooms_drive.PickleDrive(DATA, ROOMS) if ROOMS is not None else None
 except Exception as _drive_err:                            # noqa: BLE001
+    record_swallowed_error("import.rooms_drive", _drive_err)
     rooms_drive = None
     PICKLE_DRIVE = None
     say("[rooms_drive] 불러오지 못했습니다: %s" % _drive_err)
@@ -212,6 +222,7 @@ try:
     WATCHDOG = jin_watchdog.Watchdog(DATA, ROOMS, PICKLE_DRIVE, DROIDPOD, TELEGRAM)
     WATCHDOG.errlog = lambda message: add_log("watchdog", "자동 감시 오류", message, ok=False)
 except Exception as _watchdog_err:                          # noqa: BLE001
+    record_swallowed_error("import.watchdog", _watchdog_err)
     jin_watchdog = None
     WATCHDOG = None
     say("[watchdog] 불러오지 못했습니다: %s" % _watchdog_err)
@@ -223,6 +234,7 @@ try:
                                      schedule=lambda: briefing_times())
     BRIEFING.errlog = lambda message: add_log("briefing", "아침·저녁 브리핑 오류", message, ok=False)
 except Exception as _briefing_err:                          # noqa: BLE001
+    record_swallowed_error("import.daily_briefing", _briefing_err)
     jin_briefing = None
     BRIEFING = None
     say("[briefing] 불러오지 못했습니다: %s" % _briefing_err)
@@ -234,7 +246,6 @@ ROOMS_WORK = DATA / "rooms-work"    # 자동 실행이 CLI 를 부르는 빈 작
 SERVER_NAME = "jin-local-backend"
 SERVER_VERSION = "1.6"
 MODE = "local-backend"
-MAX_BODY = 2 * 1024 * 1024          # 2MB — 브라우저 상태 한 덩어리면 충분합니다
 LOG_KEEP = 200
 RUNTIME_KEEP = 200
 
@@ -308,51 +319,6 @@ PAUSE_POLL = 0.2                # 일시정지 중 확인 간격(초)
 # ── 공통 ────────────────────────────────────────────────────────────────────
 def now_iso():
     return datetime.now(KST).isoformat(timespec="seconds")
-
-
-SWALLOWED_LOCK = threading.Lock()
-SWALLOWED_ERRORS = deque(maxlen=100)
-# 절대 경로가 오류 글에 섞여 나가지 않도록 가립니다 (드라이브 문자 · UNC · /Users · /home 등)
-_ERR_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/][^\s]*|(?:\\\\|//)[^\s]*|/(?:Users|home|tmp|var|private|root)/[^\s]*)")
-
-
-def record_swallowed_error(where, exc):
-    """조용히 삼켜진 예외를 최근 100건까지 메모리에 남깁니다 (절대 경로 마스킹)."""
-    msg = " ".join(str(exc or "").split())
-    msg = _ERR_PATH_RE.sub("(경로 가림)", msg)[:120]
-    entry = {
-        "at": now_iso(),
-        "ts": time.time(),
-        "where": str(where or "unknown")[:40],
-        "type": type(exc).__name__ if isinstance(exc, BaseException) else "Error",
-        "message": msg,
-    }
-    with SWALLOWED_LOCK:
-        SWALLOWED_ERRORS.append(entry)
-
-
-def swallowed_errors_summary(now_ts=None, recent_limit=5, include_recent=True):
-    """최근 24시간(86400초) 이내 삼켜진 예외 건수 · 요약. 휴대폰 보기에는 recent 를 빼고 줍니다."""
-    cutoff = (now_ts if now_ts is not None else time.time()) - 86400
-    with SWALLOWED_LOCK:
-        items = [e for e in SWALLOWED_ERRORS if e.get("ts", 0) >= cutoff]
-    out = {"last24h": len(items)}
-    if not items:
-        out["summary"] = "최근 24시간 삼켜진 예외 없음"
-        if include_recent:
-            out["recent"] = []
-        return out
-    by_where = {}
-    for e in items:
-        by_where[e["where"]] = by_where.get(e["where"], 0) + 1
-    top = " · ".join("%s %d" % (k, v) for k, v in sorted(by_where.items(), key=lambda x: -x[1])[:3])
-    out["summary"] = "최근 24시간 예외 %d건 (%s)" % (len(items), top)
-    if include_recent:
-        limit = max(0, int(recent_limit))
-        picked = items[-limit:] if limit else []
-        out["recent"] = [{k: e[k] for k in ("at", "where", "type", "message")}
-                         for e in reversed(picked)]
-    return out
 
 
 def hhmm():
@@ -685,6 +651,7 @@ def run_cmd(args, timeout=240):
     except subprocess.TimeoutExpired:
         return False, "", "%d초 안에 끝나지 않았습니다" % timeout, round((time.time() - t0) * 1000)
     except Exception as e:                              # noqa: BLE001
+        record_swallowed_error("run_cmd", e)
         return False, "", str(e), round((time.time() - t0) * 1000)
     out = (p.stdout or "").strip()
     err = (p.stderr or "").strip()
@@ -1027,7 +994,8 @@ def run_doctor(port=None, cache_sec=3.0):
     doc = None
     try:
         doc = json.loads(out) if out else None
-    except Exception:                                    # noqa: BLE001
+    except Exception as e:                                    # noqa: BLE001
+        record_swallowed_error("run_doctor", e)
         doc = None
     if not isinstance(doc, dict):
         doc = {"ok": False, "schema": "jin-doctor/1", "at": now_iso(), "port": port,
@@ -1231,6 +1199,7 @@ def app_agent_handoff(item, account):
         room = ROOMS.create_room(title, request, [{"name": "작업", "agent": agent}],
                                  approval="each", origin="팀 지시")
     except Exception as e:                                # noqa: BLE001
+        record_swallowed_error("app_agent_handoff", e)
         return False, "error", "작업방을 만들지 못했습니다: " + str(e)[:140], {}
     rooms_wake()
     summary = "작업방 %s · %s에게 넘김(앱에서 답 받기)" % (room["id"], label)
@@ -1375,6 +1344,7 @@ def finish_item(item):
     try:
         ok, mode, summary, detail = run_command_action(item)
     except Exception as e:                                # noqa: BLE001
+        record_swallowed_error("run_command_action", e)
         traceback.print_exc()
         ok, mode, summary, detail = False, "error", "실행 중 오류: " + str(e)[:140], {}
     ms = round((time.time() - t0) * 1000)
@@ -1825,7 +1795,8 @@ def do_sync(days=14, quick=False):
     try:
         prev_outputs = pr_cards(prev)
         new_outputs = pr_cards(new_doc)
-    except Exception:                                    # noqa: BLE001
+    except Exception as e:                                    # noqa: BLE001
+        record_swallowed_error("do_sync.pr_cards", e)
         prev_outputs = new_outputs = 0
     if prev_outputs >= 4 and new_outputs < max(1, int(prev_outputs * 0.4)):
         try:
@@ -1852,6 +1823,7 @@ def do_sync(days=14, quick=False):
             with (SOURCES / "github.json").open(encoding="utf-8") as source:
                 watch = ROOMS.watch_prs(json.load(source))
         except Exception as exc:                            # noqa: BLE001
+            record_swallowed_error("do_sync.watch_prs", exc)
             watch["error"] = type(exc).__name__
             add_log("rooms", "연결 PR 감시 실패", watch["error"], ok=False)
     meta = live_meta()
@@ -1993,7 +1965,7 @@ def phone_view_doc():
             "error": error}
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(ResponseMixin, BaseHTTPRequestHandler):
     server_version = "JinLocalBackend/" + SERVER_VERSION
     protocol_version = "HTTP/1.1"
     phone_door = False                                  # 휴대폰 보기 문(PhoneHandler)만 True
@@ -2005,60 +1977,6 @@ class Handler(BaseHTTPRequestHandler):
         if QUIET or sys.stderr is None:
             return
         sys.stderr.write("  · %s %s\n" % (self.address_string(), fmt % args))
-
-    # ── 응답 도우미 ──
-    def _send(self, status, body, ctype="application/json; charset=utf-8", extra=None):
-        if isinstance(body, str):
-            body = body.encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        for k, v in (extra or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        if self.command != "HEAD":
-            try:
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-
-    def _json(self, obj, status=200):
-        self._send(status, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
-
-    def _err(self, status, code, message, extra=None):
-        body = {"ok": False, "error": code, "message": message}
-        if extra:
-            body.update(extra)
-        self._json(body, status)
-
-    def _read_body(self):
-        """POST 본문을 한 번만 읽어 둡니다 (keep-alive 연결에서 본문이 남아
-        다음 요청의 요청줄을 망치는 일을 막습니다)."""
-        if getattr(self, "_raw", None) is not None:
-            return self._raw
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            n = 0
-        if n <= 0:
-            self._raw = b""
-            return self._raw
-        if n > MAX_BODY:
-            self._raw = None
-            raise ValueError("본문이 너무 큽니다")
-        self._raw = self.rfile.read(n) or b""
-        return self._raw
-
-    def _body(self):
-        raw = self._read_body()
-        if not raw or not raw.strip():
-            return {}
-        doc = json.loads(raw.decode("utf-8"))
-        if not isinstance(doc, dict):
-            raise ValueError("JSON 객체가 아닙니다")
-        return doc
 
     def _local_guard(self, method, path):
         """127.0.0.1 에 묶인 서버는 이 PC 의 Jin 화면에서 온 요청만 받습니다.
@@ -2377,40 +2295,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "status": status})
 
     def _api_watchdog(self, method):
-        """멈춘 작업방 · 연결 오류 자동 감시 — 보기는 어디서나, 바꾸기 · 지금 점검은 이 PC 화면에서만."""
-        if WATCHDOG is None:
-            return self._err(503, "watchdog_off", "자동 감시를 쓸 수 없습니다 — 작업방 모듈을 불러오지 못했습니다")
-        this_pc = getattr(self, "_this_pc", True)
-        if method in ("GET", "HEAD"):
-            return self._json({"ok": True, "watchdog": WATCHDOG.status()})
-        if not this_pc:
-            return self._err(403, "local_only", "자동 감시 설정은 이 PC 의 Jin 화면에서만 바꿀 수 있습니다")
-        try:
-            body = self._body()
-        except ValueError:
-            return self._err(400, "bad_json", "본문을 JSON 으로 보내 주세요")
-        if body.get("tick") is True:
-            res = WATCHDOG.tick()              # 지금 한 번 살펴봅니다(쿨다운 · 보낸 기록은 그대로)
-            add_log("watchdog", "자동 감시 한 번 점검",
-                    "%s%s" % (WATCHDOG.detail_text(), " · 알림 %d건" % res["notified"] if res.get("notified") else ""))
-            return self._json({"ok": True, "watchdog": WATCHDOG.status(), "tick": res})
-        try:
-            status = WATCHDOG.update_settings(body.get("enabled"), body.get("staleMin"), body.get("cooldownMin"),
-                                              body.get("pollSec"), body.get("watchKakaobotOff"),
-                                              body.get("maxPerHour"), body.get("quietStart"),
-                                              body.get("quietEnd"),
-                                              pickle_stale_min=body.get("pickleStaleMin"),
-                                              alert_streak=body.get("alertStreak"))
-        except jin_watchdog.WatchdogError as e:
-            add_log("watchdog", "자동 감시 설정을 바꾸지 못함", e.message, ok=False)
-            return self._err(e.status, e.code, e.message, {"watchdog": WATCHDOG.status()})
-        quiet = "%s~%s" % (status["quietStart"], status["quietEnd"]) if status.get("quietOn") else "밤 쉬는 시간 없음"
-        add_log("watchdog", "자동 감시 설정 바꿈",
-                "%s · 멈춤 %d분 · 피클 답 대기 %d분 · 연속 %d회 · 쿨다운 %d분 · 한 시간 %s · %s" % (
-                    "켜짐" if status["enabled"] else "꺼짐", status["staleMin"], status["pickleStaleMin"],
-                    status["alertStreak"], status["cooldownMin"],
-                    ("%d건" % status["maxPerHour"]) if status["maxPerHour"] else "제한 없음", quiet))
-        return self._json({"ok": True, "watchdog": WATCHDOG.status()})
+        ctx = SimpleNamespace(
+            watchdog=WATCHDOG, watchdog_error=getattr(jin_watchdog, "WatchdogError", ()),
+            add_log=add_log,
+        )
+        return http_rooms.api_watchdog(self, method, ctx)
 
     def _api_briefing(self, method):
         """아침 · 저녁 자동 브리핑 — 보기는 어디서나, 만들기 · 보내기 · 설정은 이 PC 화면에서만."""
@@ -2554,90 +2443,14 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, **doc})
 
     def _api_rooms(self, method, path):
-        """작업방(Agents Room) · 칸반 — 저장과 규칙은 scripts/rooms.py 에 있습니다."""
-        if ROOMS is None:
-            return self._err(503, "rooms_off", "작업방 모듈을 불러오지 못했습니다")
-        parts = [p for p in path.split("/") if p][1:]
-        try:
-            if method in ("GET", "HEAD"):
-                if parts == ["rooms"]:
-                    doc, auto = ROOMS.overview(), rooms_auto_view()
-                    doc["rooms"] = [with_pr_ci(r) for r in doc.get("rooms") or []]   # PR · 검사 배지
-                    if not self._this_pc:
-                        doc, auto = rooms_for_others(doc), rooms_auto_for_others(auto)
-                    return self._json({"ok": True, **doc, "auto": auto})
-                if len(parts) == 2 and parts[0] == "rooms":
-                    if not self._this_pc and ROOMS.pc_only(parts[1]):
-                        # 이 PC 에서만 다루는 방(손님 글이 든 답장 초안)은 다른 기기에는 없는 방처럼 둡니다.
-                        return self._err(404, "not_found", "없는 작업방입니다: %s" % parts[1])
-                    return self._json({"ok": True, "room": with_pr_ci(ROOMS.detail(parts[1]))})
-                return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
-            if not self._this_pc:
-                return self._err(403, "local_only", "작업방은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
-            try:
-                body = self._body()
-            except ValueError:
-                return self._err(400, "bad_body", "JSON 객체로 보내 주세요")
-            if parts == ["rooms"]:
-                # mode(카톡봇 · 다른 도구가 보내는 승인 방식) — approval 이 없으면 mode 로 읽습니다.
-                # origin 은 만든 곳(예: 카톡 나와의 채팅 · 텔레그램 휴대폰) — 방에 남겨 카톡 알림이 봅니다.
-                room = ROOMS.create_room(body.get("title"), body.get("request"), body.get("steps"),
-                                         body.get("approval") or body.get("mode") or "each", new_card=bool(body.get("newCard")),
-                                         auto_run=body.get("autoRun") is True, origin=body.get("origin") or "")
-                add_log("rooms", "작업방 만들기 · " + room["title"])
-                rooms_wake()
-                return self._json({"ok": True, "room": room})
-            if parts == ["rooms", "open-inbox"]:
-                ROOMS.inbox.mkdir(parents=True, exist_ok=True)
-                opened = False
-                if os.name == "nt" and not os.environ.get("JIN_NO_OPEN"):
-                    os.startfile(str(ROOMS.inbox))          # noqa: S606 — 이 PC 의 수신함 폴더만 엽니다
-                    opened = True
-                return self._json({"ok": True, "opened": opened, "inbox": "data/rooms-inbox"})
-            if len(parts) == 3 and parts[0] == "rooms":
-                rid, act = parts[1], parts[2]
-                if act in ("link_pr", "unlink_pr"):
-                    repo, number = parse_room_pr(body)
-                    if act == "link_pr":
-                        ROOMS.link_pr(rid, repo, number, github=read_json(SOURCES / "github.json", {}))
-                    else:
-                        ROOMS.unlink_pr(rid, repo, number)
-                    return self._json({"ok": True, "room": with_pr_ci(ROOMS.detail(rid))})
-                if act == "answer":
-                    step = body.get("step")
-                    if step is not None and type(step) is not int:
-                        return self._err(400, "bad_step", "단계 번호는 정수로 보내 주세요")
-                    room = ROOMS.submit_answer(rid, body.get("text"), step, "manual")
-                elif act == "approve":
-                    room = ROOMS.approve(rid)
-                elif act == "revise":
-                    room = ROOMS.revise(rid, body.get("text"))
-                elif act in ("pause", "resume", "stop"):
-                    room = ROOMS.set_state(rid, act)
-                elif act == "auto":                         # 이 작업방의 자동 실행 켜기/끄기
-                    room = ROOMS.set_auto(rid, body.get("on"))
-                elif act == "run":                          # 못 한 자동 실행 다시 하기
-                    room = ROOMS.auto_retry(rid)
-                else:
-                    return self._err(404, "not_found", "없는 작업방 동작입니다: " + act)
-                add_log("rooms", "작업방 %s · %s" % (act, room["title"]))
-                rooms_wake()
-                return self._json({"ok": True, "room": room})
-            if parts == ["cards"]:
-                card = ROOMS.create_card(body)
-                return self._json({"ok": True, "card": card})
-            if len(parts) == 2 and parts[0] == "cards":
-                card = ROOMS.update_card(parts[1], body)
-                return self._json({"ok": True, "card": card})
-            if len(parts) == 3 and parts[0] == "cards" and parts[2] == "room":
-                room = ROOMS.room_from_card(parts[1], body.get("steps"), body.get("approval") or "each",
-                                            auto_run=body.get("autoRun") is True)
-                add_log("rooms", "카드로 작업방 만들기 · " + room["title"])
-                rooms_wake()
-                return self._json({"ok": True, "room": room})
-            return self._err(404, "not_found", "없는 API 입니다: " + path)
-        except rooms.RoomError as e:
-            return self._err(e.status, e.code, e.message)
+        ctx = SimpleNamespace(
+            rooms=ROOMS, room_error=getattr(rooms, "RoomError", ()),
+            add_log=add_log, rooms_wake=rooms_wake,
+            with_pr_ci=with_pr_ci, parse_room_pr=parse_room_pr,
+            rooms_auto_view=rooms_auto_view, rooms_for_others=rooms_for_others,
+            rooms_auto_for_others=rooms_auto_for_others, read_json=read_json, sources=SOURCES,
+        )
+        return http_rooms.api_rooms(self, method, path, ctx)
 
     def _api_agent_settings(self, method):
         if method == "GET":

@@ -43,6 +43,17 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+try:
+    from error_log import record_swallowed_error
+except Exception:                             # noqa: BLE001 — 기록 모듈 없이도 동작
+    def record_swallowed_error(where, exc):
+        pass
+
+
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -177,7 +188,10 @@ def read_json(path, default=None):
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
-    except Exception:                                    # noqa: BLE001
+    except FileNotFoundError:
+        return default
+    except Exception as e:                                    # noqa: BLE001
+        record_swallowed_error("ai_runner.read_json", e)
         return default
 
 
@@ -227,7 +241,8 @@ def mask_text(text):
     t = WS_RE.sub("<path>", t)
     try:
         t = t.replace(str(ROOT), "<repo>")
-    except Exception:                                    # noqa: BLE001
+    except Exception as e:                                    # noqa: BLE001
+        record_swallowed_error("ai_runner.mask", e)
         pass
     return t
 
@@ -293,6 +308,7 @@ def run_cmd(args, cwd, timeout=30, env=None, input_text=None):
         kill_tree(p)
         return 124, "", "%d초 제한을 넘겨 중단했습니다" % timeout, round((time.time() - t0) * 1000)
     except Exception as ex:                              # noqa: BLE001
+        record_swallowed_error("ai_runner.run_cli", ex)
         kill_tree(p)
         return 1, "", str(ex), round((time.time() - t0) * 1000)
 
@@ -309,15 +325,20 @@ def kill_tree(p, wait=5):
         try:
             subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
                            timeout=10, **NO_WINDOW)
-        except Exception:                                # noqa: BLE001 — 아래 kill 로 넘어갑니다
+        except Exception as e:                                # noqa: BLE001 — 아래 kill 로 넘어갑니다
+            record_swallowed_error("ai_runner.kill_tree", e)
             pass
     try:
         p.kill()
-    except Exception:                                    # noqa: BLE001
+    except ProcessLookupError:
+        pass
+    except Exception as e:                                    # noqa: BLE001
+        record_swallowed_error("ai_runner.kill_tree", e)
         pass
     try:
         p.communicate(timeout=wait)
-    except Exception:                                    # noqa: BLE001
+    except Exception as e:                                    # noqa: BLE001
+        record_swallowed_error("ai_runner.kill_tree", e)
         pass
 
 
@@ -600,7 +621,8 @@ def _call_pause(pause_check, where):
         return False
     try:
         return bool(pause_check(where))
-    except Exception:                                    # noqa: BLE001
+    except Exception as e:                                    # noqa: BLE001
+        record_swallowed_error("ai_runner.pause_check", e)
         return False
 
 
@@ -610,7 +632,8 @@ def _call_stop(should_stop):
         return False
     try:
         return bool(should_stop())
-    except Exception:                                    # noqa: BLE001
+    except Exception as e:                                    # noqa: BLE001
+        record_swallowed_error("ai_runner.stop_check", e)
         return False
 
 
@@ -922,6 +945,7 @@ def _review_pass(path, repo):
                 with open(p, encoding="utf-8") as f:
                     json.load(f)
             except Exception as ex:                      # noqa: BLE001
+                record_swallowed_error("ai_runner.json_check", ex)
                 json_bad.append((p.name, str(ex)[:120]))
     checks.append({"name": "JSON 문법(data/*.json)", "ok": not json_bad,
                    "detail": ("%d개 정상" % json_count) if not json_bad
@@ -1047,6 +1071,7 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
             try:
                 review = hooks(review, n) or review
             except Exception as ex:                      # noqa: BLE001
+                record_swallowed_error("ai_runner.review_hook", ex)
                 review["note"] = "hook 오류: " + str(ex)[:120]
         verdict, reason, problems = _verdict_of(review, rules, prev_issues, n, max_rounds)
         rounds.append({
@@ -1243,6 +1268,7 @@ def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks
     except Exception as ex:                              # noqa: BLE001
         if not live:
             raise
+        record_swallowed_error("ai_runner.coding", ex)
         # 오류가 나도 작업 폴더 정리 결과를 기록하고 경로는 가립니다.
         res = {"ok": False, "mode": "error", "exit_code": 1,
                "summary": "실행 중 오류: " + _worktree_error(str(ex), path, workdir)[:140]}
@@ -1405,6 +1431,7 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
         else:
             res = _dry_run(text)
     except Exception as ex:                              # noqa: BLE001
+        record_swallowed_error("ai_runner.run", ex)
         import traceback
         traceback.print_exc()
         res = {"ok": False, "mode": "error", "exit_code": 1,

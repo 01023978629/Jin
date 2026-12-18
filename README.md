@@ -181,6 +181,25 @@ PC 화면에서 그 휴대폰에 켜 둔 때만 되고, 미리보기의 [만들�
   오류 글의 절대 경로(드라이브 · `/Users` · `/home` 등)는 `(경로 가림)` 으로 가리며, 휴대폰 보기(`viewOnly`)에는 `recent` 목록을 빼고 `last24h` · `summary` 만 내려보냅니다.
 - `--no-worker` 로 띄우면 자동 백업은 돌지 않습니다. `python scripts/state_backup.py --json` 으로 지금 한 번 백업할 수 있습니다.
 
+## 공용 예외 기록과 HTTP 라우트 분리 (계획 13차)
+
+`scripts/error_log.py` 가 서버와 같은 프로세스에서 도는 스크립트의 예외를 최근 100건까지 메모리에 담습니다.
+`GET /api/health` 의 `errors.last24h` 는 최근 24시간 건수, `summary` 는 가장 잦은 `where` 3개, `recent` 는 최신 5건을 보여 줍니다.
+오류 글의 드라이브 경로 · UNC 경로 · `/Users` · `/home` 등은 `(경로 가림)` 으로 바꾼 뒤 120자까지만 남깁니다.
+휴대폰 보기에는 `last24h` 와 `summary` 만 내려보냅니다.
+
+| 기록 위치 | `where` |
+|---|---|
+| 서버 | `read_json`, `backup`, `worker`, `scheduler`, `http_get`, `http_post`, `run_cmd`, `run_doctor`, `run_command_action`, `app_agent_handoff`, `do_sync.pr_cards`, `do_sync.watch_prs` |
+| 서버 모듈 초기화 | `import.ai_runner`, `import.state_backup`, `import.rooms`, `import.rooms_runner`, `import.droidpod_link`, `import.rooms_drive`, `import.watchdog`, `import.daily_briefing` |
+| 자동 감시 | `watchdog.kakaobot_status`, `watchdog.safe_status.<name>`, `watchdog.scan_rooms`, `watchdog.notice_file`, `watchdog.notify`, `watchdog.log`, `watchdog.loop`, `watchdog.loop_settings`, `watchdog.import`, `watchdog.import_notify` |
+| 브리핑 | `briefing.stale_count`, `briefing.schedule`, `briefing.live`, `briefing.rooms`, `briefing.stale_minutes`, `briefing.watchdog_status`, `briefing.drive_status`, `briefing.drive_waiting`, `briefing.bot_state`, `briefing.notice_file`, `briefing.notify`, `briefing.promote_queued`, `briefing.due_slot`, `briefing.log`, `briefing.loop`, `briefing.loop_settings`, `briefing.import`, `briefing.import_notify`, `briefing.import_watchdog` |
+| AI 실행 | `ai_runner.read_json`, `ai_runner.mask`, `ai_runner.run_cli`, `ai_runner.kill_tree`, `ai_runner.pause_check`, `ai_runner.stop_check`, `ai_runner.json_check`, `ai_runner.review_hook`, `ai_runner.coding`, `ai_runner.run` |
+| 작업방 | `rooms.import_notify`, `rooms.notify`, `rooms.log`, `rooms.ingest_loop` |
+
+`scripts/server_helpers.py` 로 HTTP 응답과 JSON 본문 파싱을, `scripts/http_rooms.py` 로 작업방 · 자동 감시 라우트의 구현을 옮겼습니다.
+`server.py` 는 요청마다 현재 의존성을 넘기며 기존 동작 · API 계약 · 비PC 쓰기 요청의 `403 local_only` 가드를 유지합니다.
+
 ## 휴대폰에서 Jin 화면 보기 (2026-12-15)
 
 같은 와이파이에 연결한 휴대폰에서 Jin 화면을 **보기 전용**으로 엽니다. 인터넷에는 열지 않습니다.
@@ -363,6 +382,9 @@ scripts/ai_runner.py              AI 실행 엔진 (코딩 · 동기화 · PC �
 scripts/account_usage.py          계정 사용량 읽기 (로컬 전용)
 scripts/doctor.py                 PC 환경 자가 진단 (python · git · gh · CLI · LIVE 데이터 · 원천 · 상태 백업 · 쓰기 · 포트 · HTTP 가드)
 scripts/state_backup.py           런타임 상태 JSON 롤링 백업(7일 보존) · --restore 안전 복구 (계획 12차)
+scripts/error_log.py              공용 예외 기록 · 경로 가림 · /api/health 요약
+scripts/server_helpers.py         HTTP 응답 · JSON 본문 파싱 믹스인
+scripts/http_rooms.py             작업방 · 자동 감시 HTTP 라우트
 scripts/kakaobot_status.py        카톡봇 켜짐 · 멈춤 · 방 오류 개수 요약 (읽기만 · 이름 없음)
 scripts/console.py                콘솔 출력 도우미 — cp949 콘솔이 못 찍는 글자로 스크립트가 멈추지 않게
 scripts/rooms_drive.py            피클1 작업방 요청 · 답을 구글 드라이브 폴더로 (가림 · 20KB · _처리함)
@@ -716,6 +738,9 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
 | `tests/test_account_usage.py` | 계정 사용량 읽기 (PR #2) |
 | `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일·`data/backups/` 차단(403) · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 · 이 PC 의 `live-state.local.json` 을 대신 내보내고 저장소 파일은 그대로 · `/api/health` `errors`(24시간 필터 · 최대 5건 · 경로 가림 · 휴대폰 보기 `recent` 생략) · `read_json` 깨진 파일 기록 |
 | `tests/test_state_backup.py` | 런타임 상태 자동 백업 · 복구 (Jin 계획 12차) — 누락 · 깨진 JSON 혼합 백업(`skipped`) · 같은 분 재백업 교체 · 7일 보존 경계(8일 전 삭제 · 7일 경계 · 6일 23시간 전 · 비정규 폴더 유지) · `--restore` 안전장치(`../` 거부 · 손상된 백업이 하나라도 있으면 덮어쓰지 않고 중단 · 빈 백업 거부 · `manifest.json` 미복사 · dry-run 무변경 · latest 선택) · CLI `--json` · `--restore` · `--dry-run` |
+| `tests/test_error_log.py` | 공용 기록 한도 · 경로 가림 · 24시간 요약 · 서버와 같은 객체 사용 |
+| `tests/test_error_wiring.py` | 스크립트의 예외 시 반환값과 실제 `/api/health`의 예외 기록 |
+| `tests/test_server_split.py` | HTTP 응답 헤더 · 본문 오류 · 호출 시점 의존성 · 비PC POST 403 |
 | `tests/test_pr_ci_tracking.py` | PR · 검사 추적 (Jin 계획 1차 · 6차 보완) — 수집기가 `mm-kakaobot` 을 검사 상태와 함께 모으고 한 저장소가 터져도 나머지를 마저 모으는지(가짜 `gh`) · 카톡봇 PR 이 결과물 · 개발·점검팀 루프에 들어가는지 · 기본값(공개본)과 `--local` 의 제목 · 작업 브랜치 이름(`headRefName`) 가리기(명령줄까지) · 작업방 답 · 요청 · 수정 요청 글의 PR 주소 · `owner/repo#n` · `PR #n` 추출과 중복 · **상한 12개는 최신 참조 우선**(오래된 것부터 빠짐) · 알 수 없는 번호는 링크를 지어내지 않음 · 실제 서버에서 LIVE 검사 배지(통과 · 실패) |
 | `tests/test_rooms_followups.py` | 작업방 · 텔레그램 뒷손질 — 한 휴대폰이 막혀도 다른 휴대폰 · 받기는 계속 · 화면을 닫아도 답 파일 반영(실제 서버) · cp949 콘솔에서 서버 · 진단 스크립트가 멈추지 않음. 와이파이 공개 모드에서 이 PC 화면만 통과하는지는 `tests/test_rooms_review.py` |
 | `tests/test_rooms_autorun.py` | 작업방 자동 실행 — 진짜 AI 는 부르지 않고 가짜 `claude` · `codex` 로 확인. 스위치가 꺼져 있으면 부르지 않음 · 한 번에 하나씩 오래 기다린 순서 · 수정 요청/중단/화면 등록 뒤 늦게 온 답은 버림 · 일시 정지 중 답은 두었다가 반영 · 실패하면 스스로 다시 하지 않음 · 코덱스는 읽기 전용 · 실제 서버에서 답 등록까지 |

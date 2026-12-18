@@ -57,13 +57,22 @@ if str(SCRIPTS) not in sys.path:              # 같은 폴더 모듈(kakaobot_no
     sys.path.insert(0, str(SCRIPTS))
 
 try:
+    from error_log import record_swallowed_error
+except Exception:                             # noqa: BLE001 — 기록 모듈 없이도 동작
+    def record_swallowed_error(where, exc):
+        pass
+
+
+try:
     import kakaobot_notify                    # 카톡봇 요청 폴더에 notify 한 장
-except Exception:                             # noqa: BLE001 — 알림 모듈이 없어도 브리핑 조립은 돕니다
+except Exception as e:                             # noqa: BLE001 — 알림 모듈이 없어도 브리핑 조립은 돕니다
+    record_swallowed_error("briefing.import_notify", e)
     kakaobot_notify = None
 
 try:
     import watchdog                           # 멈춘 작업방을 세는 규칙을 그대로 씁니다
-except Exception:                             # noqa: BLE001
+except Exception as e:                             # noqa: BLE001
+    record_swallowed_error("briefing.import_watchdog", e)
     watchdog = None
 
 KST = timezone(timedelta(hours=9))
@@ -270,7 +279,8 @@ def room_stats(items, when, stale_min=STALE_MIN_DEFAULT, pickle_stale_min=PICKLE
     if watchdog is not None and hasattr(watchdog, "stale_rooms"):
         try:
             stale = len(watchdog.stale_rooms(items, float(when), int(stale_min) * 60, int(pickle_stale_min) * 60))
-        except Exception:                      # noqa: BLE001 — 세지 못해도 나머지 줄은 만듭니다
+        except Exception as e:                      # noqa: BLE001 — 세지 못해도 나머지 줄은 만듭니다
+            record_swallowed_error("briefing.stale_count", e)
             stale = 0
     return {"waiting": waiting, "review": review, "stale": stale,
             "total": waiting + review}
@@ -529,7 +539,8 @@ class Briefing:
         if callable(self.schedule):
             try:
                 sch = self.schedule()
-            except Exception:                  # noqa: BLE001 — 시간표를 못 읽어도 브리핑은 돕니다
+            except Exception as e:                  # noqa: BLE001 — 시간표를 못 읽어도 브리핑은 돕니다
+                record_swallowed_error("briefing.schedule", e)
                 sch = None
             if isinstance(sch, dict):
                 for slot in SLOTS:
@@ -595,6 +606,7 @@ class Briefing:
         try:
             doc = self.live()
         except Exception as e:                 # noqa: BLE001 — LIVE 를 못 읽어도 나머지 줄은 만듭니다
+            record_swallowed_error("briefing.live", e)
             self._log_once("LIVE 상태를 읽지 못했어요 (%s)" % type(e).__name__)
             return {}
         return doc if isinstance(doc, dict) else {}
@@ -605,6 +617,7 @@ class Briefing:
         try:
             return self.rooms.watch_rooms()
         except Exception as e:                 # noqa: BLE001
+            record_swallowed_error("briefing.rooms", e)
             self._log_once("작업방 상태를 읽지 못해 방 수를 세지 못했어요 (%s)" % type(e).__name__)
             return None
 
@@ -614,7 +627,8 @@ class Briefing:
                 settings = self.wd.settings()
                 return (int(settings.get("staleMin") or STALE_MIN_DEFAULT),
                         int(settings.get("pickleStaleMin") or PICKLE_STALE_MIN_DEFAULT))
-            except Exception:                  # noqa: BLE001
+            except Exception as e:                  # noqa: BLE001
+                record_swallowed_error("briefing.stale_minutes", e)
                 pass
         return STALE_MIN_DEFAULT, PICKLE_STALE_MIN_DEFAULT
 
@@ -624,6 +638,7 @@ class Briefing:
         try:
             return self.wd.status()
         except Exception as e:                 # noqa: BLE001
+            record_swallowed_error("briefing.watchdog_status", e)
             self._log_once("자동 감시 상태를 읽지 못했어요 (%s)" % type(e).__name__)
             return None
 
@@ -637,9 +652,11 @@ class Briefing:
             try:
                 return self.drive.status()
             except Exception as e:             # noqa: BLE001
+                record_swallowed_error("briefing.drive_status", e)
                 self._log_once("피클 드라이브 상태를 읽지 못했어요 (%s)" % type(e).__name__)
                 return None
         except Exception as e:                 # noqa: BLE001
+            record_swallowed_error("briefing.drive_status", e)
             self._log_once("피클 드라이브 상태를 읽지 못했어요 (%s)" % type(e).__name__)
             return None
 
@@ -651,7 +668,8 @@ class Briefing:
         if callable(fn):
             try:
                 return max(0, int(fn()))
-            except Exception:                  # noqa: BLE001 — 못 세도 나머지 줄은 만듭니다
+            except Exception as e:                  # noqa: BLE001 — 못 세도 나머지 줄은 만듭니다
+                record_swallowed_error("briefing.drive_waiting", e)
                 return 0
         return 0
 
@@ -746,6 +764,7 @@ class Briefing:
                 res = kakaobot_notify.send_notice(self.data, doc["text"], key,
                                                   dirs=self.notify_dirs, log=self._log_once, until=until)
             except Exception as e:             # noqa: BLE001 — 알림 때문에 브리핑이 멈추지 않게
+                record_swallowed_error("briefing.notify", e)
                 self._log_once("브리핑 카톡을 넣지 못했어요 (%s)" % type(e).__name__)
                 res = {"ok": False, "why": "error"}
         entry = {"at": now_iso(now.timestamp()), "key": key, "tryAt": now_iso(now.timestamp()),
@@ -794,7 +813,8 @@ class Briefing:
             return False
         try:
             return kakaobot_notify.bot_state() == "on"
-        except Exception:                      # noqa: BLE001 — 모르면 보내지 않은 것으로 봅니다
+        except Exception as e:                      # noqa: BLE001 — 모르면 보내지 않은 것으로 봅니다
+            record_swallowed_error("briefing.bot_state", e)
             return False
 
     def _notice_file_name(self, key):
@@ -803,7 +823,8 @@ class Briefing:
             return ""
         try:
             return kakaobot_notify.notice_file(self.data, key) or ""
-        except Exception:                      # noqa: BLE001
+        except Exception as e:                      # noqa: BLE001
+            record_swallowed_error("briefing.notice_file", e)
             return ""
 
     @staticmethod
@@ -917,6 +938,7 @@ class Briefing:
         try:
             self.promote_queued(now)           # 카톡봇이 켜져 요청을 처리한 대기 브리핑을 보냄으로
         except Exception as e:                 # noqa: BLE001 — 승격을 못 해도 브리핑은 돕니다
+            record_swallowed_error("briefing.promote_queued", e)
             self._log_once("카톡봇 대기 브리핑 상태를 살피지 못했어요 (%s)" % type(e).__name__)
         st = self.settings()
         res = {"at": now_iso(now.timestamp()), "enabled": st["enabled"] is True,
@@ -925,6 +947,7 @@ class Briefing:
         try:
             slot = self.due_slot(now)
         except Exception as e:                 # noqa: BLE001 — 스레드가 죽지 않게
+            record_swallowed_error("briefing.due_slot", e)
             self._log_once("브리핑 시각을 보지 못했어요 (%s)" % type(e).__name__)
             slot = ""
         with self.lock:
@@ -975,7 +998,8 @@ class Briefing:
         due = ""
         try:
             due = self.due_slot(now)
-        except Exception:                      # noqa: BLE001
+        except Exception as e:                      # noqa: BLE001
+            record_swallowed_error("briefing.due_slot", e)
             due = ""
         out = {"enabled": st["enabled"] is True, "sendKakao": st["sendKakao"] is True,
                "times": times, "source": source, "off": off,
@@ -1025,7 +1049,8 @@ class Briefing:
         if callable(fn):
             try:
                 fn(message)
-            except Exception:                  # noqa: BLE001
+            except Exception as e:                  # noqa: BLE001
+                record_swallowed_error("briefing.log", e)
                 pass
 
     def _log_once(self, message):
@@ -1051,11 +1076,13 @@ def run_forever(br, stop_event, log=None, info=None):
                 elif res.get("queued"):
                     info("브리핑 카톡 대기 · 카톡봇이 켜지면 감", br.detail_text())
         except Exception as e:                 # noqa: BLE001 — 스레드가 죽지 않게
+            record_swallowed_error("briefing.loop", e)
             if log:
                 log(getattr(e, "message", None) or type(e).__name__)
         try:
             wait = max(POLL_MIN * 0.5, float(br.settings()["pollSec"]))
-        except Exception:                      # noqa: BLE001
+        except Exception as e:                      # noqa: BLE001
+            record_swallowed_error("briefing.loop_settings", e)
             wait = float(DEFAULT_POLL_SEC)
         stop_event.wait(wait)
 
@@ -1079,6 +1106,7 @@ def main():
         import rooms_drive as drive_mod
         drive = drive_mod.PickleDrive(data, rooms) if rooms is not None else None
     except Exception as e:                 # noqa: BLE001 — 하나가 없어도 브리핑은 만듭니다
+        record_swallowed_error("briefing.import", e)
         print("일부 모듈을 불러오지 못했습니다: %s" % e)
 
     def live_doc():

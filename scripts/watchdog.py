@@ -52,8 +52,16 @@ if str(SCRIPTS) not in sys.path:              # 같은 폴더 모듈(kakaobot_no
     sys.path.insert(0, str(SCRIPTS))
 
 try:
+    from error_log import record_swallowed_error
+except Exception:                             # noqa: BLE001 — 기록 모듈 없이도 동작
+    def record_swallowed_error(where, exc):
+        pass
+
+
+try:
     import kakaobot_notify                    # 카톡봇 요청 폴더에 notify 한 장
-except Exception:                             # noqa: BLE001 — 알림 모듈이 없어도 감시는 돕니다
+except Exception as e:                             # noqa: BLE001 — 알림 모듈이 없어도 감시는 돕니다
+    record_swallowed_error("watchdog.import_notify", e)
     kakaobot_notify = None
 
 KST = timezone(timedelta(hours=9))
@@ -551,6 +559,7 @@ class Watchdog:
             import kakaobot_status
             return kakaobot_status.summarize()
         except Exception as e:                 # noqa: BLE001 — 봇 상태를 못 읽어도 감시는 계속
+            record_swallowed_error("watchdog.kakaobot_status", e)
             self._log_once("카톡봇 상태를 읽지 못했어요 (%s)" % type(e).__name__)
             return None
 
@@ -560,6 +569,7 @@ class Watchdog:
         try:
             return obj.status()
         except Exception as e:                 # noqa: BLE001 — 한 연결이 터져도 나머지를 봅니다
+            record_swallowed_error("watchdog.safe_status." + name, e)
             self._log_once("%s 상태를 읽지 못했어요 (%s)" % (name, type(e).__name__))
             return None
 
@@ -573,6 +583,7 @@ class Watchdog:
             try:
                 items = self.rooms.watch_rooms()
             except Exception as e:             # noqa: BLE001 — rooms.json 이 깨져도 서버는 그대로
+                record_swallowed_error("watchdog.scan_rooms", e)
                 self._log_once("작업방 상태를 읽지 못해 멈춘 방을 보지 못했어요 (%s)" % type(e).__name__)
         if items is not None:
             issues += stale_rooms(items, now, st["staleMin"] * 60, st["pickleStaleMin"] * 60)
@@ -732,7 +743,8 @@ class Watchdog:
             return ""
         try:
             return kakaobot_notify.notice_file(self.data, key) or ""
-        except Exception:                      # noqa: BLE001
+        except Exception as e:                      # noqa: BLE001
+            record_swallowed_error("watchdog.notice_file", e)
             return ""
 
     def _promote_queued(self, doc, now):
@@ -911,6 +923,7 @@ class Watchdog:
             return kakaobot_notify.send_notice(self.data, text, key,
                                                dirs=self.notify_dirs, log=self._log_once, until=until)
         except Exception as e:                 # noqa: BLE001 — 알림 때문에 감시가 멈추지 않게
+            record_swallowed_error("watchdog.notify", e)
             self._log_once("카톡 알림을 넣지 못했어요 (%s)" % type(e).__name__)
             return {"ok": False, "why": "error"}
 
@@ -977,7 +990,8 @@ class Watchdog:
         if callable(fn):
             try:
                 fn(message)
-            except Exception:                  # noqa: BLE001
+            except Exception as e:                  # noqa: BLE001
+                record_swallowed_error("watchdog.log", e)
                 pass
 
     def _log_once(self, message):
@@ -1004,11 +1018,13 @@ def run_forever(wd, stop_event, log=None, info=None):
                 elif res.get("resolved"):
                     info("자동 감시 · 풀린 문제 %d건" % len(res["resolved"]), wd.detail_text())
         except Exception as e:                 # noqa: BLE001 — 스레드가 죽지 않게
+            record_swallowed_error("watchdog.loop", e)
             if log:
                 log(getattr(e, "message", None) or type(e).__name__)
         try:
             wait = max(POLL_MIN * 0.5, float(wd.settings()["pollSec"]))
-        except Exception:                      # noqa: BLE001
+        except Exception as e:                      # noqa: BLE001
+            record_swallowed_error("watchdog.loop_settings", e)
             wait = float(DEFAULT_POLL_SEC)
         stop_event.wait(wait)
 
@@ -1033,6 +1049,7 @@ def main():
         import rooms_telegram
         telegram = rooms_telegram.TelegramRelay(rooms, data)
     except Exception as e:                 # noqa: BLE001 — 하나가 없어도 나머지를 봅니다
+        record_swallowed_error("watchdog.import", e)
         print("일부 모듈을 불러오지 못했습니다: %s" % e)
     wd = Watchdog(data, rooms, drive, droidpod, telegram, log=lambda m: print("[watchdog]", m))
     if args.tick:

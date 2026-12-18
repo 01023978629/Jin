@@ -26,9 +26,18 @@ from pathlib import Path
 
 if str(Path(__file__).resolve().parent) not in sys.path:      # 같은 폴더 모듈(kakaobot_notify) — 서버 말고 불러도 되게
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from error_log import record_swallowed_error
+except Exception:                             # noqa: BLE001 — 기록 모듈 없이도 동작
+    def record_swallowed_error(where, exc):
+        pass
+
+
 try:
     import kakaobot_notify                                    # 카톡봇 요청 폴더에 피클1 답 알림 한 장
-except Exception:  # noqa: BLE001 — 알림 모듈이 없어도 작업방은 그대로 돕니다
+except Exception as e:  # noqa: BLE001 — 알림 모듈이 없어도 작업방은 그대로 돕니다
+    record_swallowed_error("rooms.import_notify", e)
     kakaobot_notify = None
 
 KST = timezone(timedelta(hours=9))
@@ -594,6 +603,7 @@ class RoomStore:
         try:
             return kakaobot_notify.send(self.data, room, accepted, log=self._log)
         except Exception as e:  # noqa: BLE001 — 알림 때문에 답 등록이 멈추지 않게
+            record_swallowed_error("rooms.notify", e)
             self._log("카톡 알림을 처리하지 못했어요 (%s: %s)" % (room.get("id", ""), e))
             return None
 
@@ -603,7 +613,8 @@ class RoomStore:
         if callable(fn):
             try:
                 fn(message)
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                record_swallowed_error("rooms.log", e)
                 pass
 
     def _accept(self, room, text, step_no, via):
@@ -1234,6 +1245,7 @@ def watch_inbox(store, stop_event, interval=6.0, log=None):
             store.ingest()
             last = ""
         except Exception as e:                           # noqa: BLE001
+            record_swallowed_error("rooms.ingest_loop", e)
             msg = e.message if isinstance(e, RoomError) else type(e).__name__
             if log and msg != last:
                 log(msg)
