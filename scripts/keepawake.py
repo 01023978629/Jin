@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import re
+import threading
 from datetime import datetime, timedelta
 
 ES_CONTINUOUS = 0x80000000
@@ -38,15 +39,19 @@ def _minute(value):
 
 
 def schedule(path, now):
+    return _schedule(path, now)[:2]
+
+
+def _schedule(path, now):
     """시작 요일 기준 [시작, 종료). 어제 넘어온 구간과 다음 주 같은 요일까지 봅니다."""
     try:
         cfg = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
-        return False, None
+        return False, None, None
     if not isinstance(cfg, dict) or cfg.get("enabled") is not True or not isinstance(cfg.get("windows"), list):
-        return False, None
+        return False, None, None
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    active, upcoming = False, None
+    active, upcoming, boundary = False, None, None
     for row in cfg["windows"]:
         if not isinstance(row, dict):
             continue
@@ -66,16 +71,20 @@ def schedule(path, now):
                 continue
             begin = day + timedelta(minutes=start)
             finish = day + timedelta(minutes=end, days=int(end < start))
+            for edge in (begin, finish):
+                if now < edge and (boundary is None or edge < boundary):
+                    boundary = edge
             if begin <= now < finish:
                 active = True
             elif now < begin and (upcoming is None or begin < upcoming[0]):
                 upcoming = begin, finish
     return active, ({"start": upcoming[0].isoformat(timespec="minutes"),
-                     "end": upcoming[1].isoformat(timespec="minutes")} if upcoming else None)
+                     "end": upcoming[1].isoformat(timespec="minutes")} if upcoming else None), boundary
 
 
 class Monitor:
     def __init__(self, path, working, log, kernel=KERNEL):
+        self._wake = threading.Event()
         self.path = path
         self.working = working
         self.log = log
@@ -97,22 +106,32 @@ class Monitor:
             self.pc = dict(self.pc, keepawake=requested)
             self.log("keepawake", "절전 방지 " + ("켜짐" if requested else "꺼짐"), reason)
 
+    def wake(self):
+        self._wake.set()
+
     def tick(self):
-        active, upcoming = schedule(self.path, datetime.now().astimezone())
+        active, upcoming, boundary = _schedule(self.path, datetime.now().astimezone())
         self._set("일 중" if self.working() else "시간대" if active else "꺼짐", upcoming)
         free, commit = memory_percent(self.kernel)
         self.pc = {"freeMemoryPct": round(free, 1) if free is not None else None,
                    "commitPct": round(commit, 1) if commit is not None else None,
                    "keepawake": self.status["on"]}
 
+        if boundary:
+            return max(0, min(60, (boundary - datetime.now().astimezone()).total_seconds()))
+        return 60
+
     def run(self, stop, report):
         try:
             while not stop.is_set():
+                self._wake.clear()
+                delay = 60
                 try:
-                    self.tick()
+                    delay = self.tick()
                 except Exception as exc:
                     report("keepawake", exc)
-                stop.wait(60)
+                if not stop.is_set():
+                    self._wake.wait(delay)
         finally:
             try:
                 self._set("꺼짐", None)
