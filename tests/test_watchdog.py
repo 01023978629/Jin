@@ -399,6 +399,7 @@ class RateLimitTest(Base):
         self.assertEqual(res["capped"], 0)
 
     def test_cap_counts_per_hour_bucket(self):
+        self.now = datetime(2026, 12, 18, 14, 30, tzinfo=KST).timestamp()
         self.wd.update_settings(max_per_hour=1, cooldown_min=180)
         self.three_issues()
         self.assertEqual(self.wd.tick(self.now)["notified"], 1)

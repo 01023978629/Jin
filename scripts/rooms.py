@@ -499,8 +499,9 @@ class RoomStore:
                 if link is None:
                     link = {"manual": True}
                     _append_pr(links, link)
-                link.update(repo=repo, number=str(number), url=f"https://github.com/{repo}/pull/{number}",
-                            ciState=None, mergedAt=None)
+                link.update(repo=repo, number=str(number), url=f"https://github.com/{repo}/pull/{number}")
+                link.setdefault("ciState", None)      # 이미 받아 둔 CI 상태 · 병합 시각은 덮어쓰지 않습니다
+                link.setdefault("mergedAt", None)
             link["manual"] = True
             if row and not link.get("ciState"):
                 advance(link, *row)
