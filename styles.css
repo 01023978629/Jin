@@ -3062,6 +3062,7 @@ html:not([data-theme="dark"]){--ink-3:#647186}
 .rm-h{font-size:12px;font-weight:800;color:var(--ink-3);letter-spacing:.04em;margin-bottom:10px}
 .rm-list{display:flex;flex-direction:column;gap:4px;padding:14px}
 .rm-item{display:flex;flex-direction:column;align-items:flex-start;gap:5px;text-align:left;padding:9px 10px;border-radius:10px;width:100%}
+.rm-item-open{display:flex;flex-direction:column;gap:5px;width:100%;text-align:left}
 .rm-item:hover{background:var(--surface-2,#f7f9fc)}
 .rm-item.on{background:var(--violet-soft);box-shadow:inset 3px 0 0 var(--violet)}
 .rm-item-t{font-size:13px;font-weight:700;color:var(--ink);line-height:1.3}
