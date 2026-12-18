@@ -39,15 +39,15 @@
 
 작업방의 `linkedPrs` 를 깃허브 원천(`sources/github.json`)과 맞춰 보고 CI 상태 변화를 활동 로그에 남깁니다(`scripts/linked_prs.py` · `RoomStore.watch_prs`).
 
-- 동기화가 성공할 때(`server.py` 의 `do_sync`) 실행되고, 같은 이벤트를 동기화 응답의 `watchSummary`(`{events, count}`)로 돌려줍니다.
+- 동기화가 성공할 때(`server.py` 의 `do_sync`) 실행되고, 같은 이벤트를 동기화 응답의 `watchSummary`(`{events, count}`)로 돌려줍니다. `lastSync.watchSummary`(`/api/health` · `/api/sync`)에는 작은 요약 `{count, roomId, roomIds}` 를 남겨 화면이 바뀐 작업방으로 바로 갈 수 있습니다(`server.py` 의 `watch_summary`).
 - 기록하는 전이는 둘입니다 — **CI 통과 → 실패**(`ci.regression`, `01023978629/Jin#7 · CI 통과 → 실패`) 와 **병합**(`pr.merged`, `... · 병합 완료`).
   최초 관측 · 같은 상태 반복 · 실패→통과 복구는 기록하지 않습니다. `merged` 는 최우선이고 한 번 붙으면 다시 보지 않습니다.
 - 화면용 검사 목록(`checks_of`)은 지금처럼 8개만 보여 주지만, 통과/실패 판정은 전체 검사로 합니다(`checks_of(pr, limit=None)`).
 - 오래된 수집 결과는 무시합니다(저장소마다 `observedAt` 기록). 목록에서 빠진 PR 은 이전 상태를 그대로 둡니다.
-- 방에 PR 을 직접 연결 · 해제합니다 — `RoomStore.link_pr(room_id, repo, number, github=…)` · `RoomStore.unlink_pr(room_id, repo, number)`, HTTP `POST /api/rooms/<id>/link_pr` · `unlink_pr`(이 PC 화면에서만), 화면은 작업방 상세의 PR 입력칸(번호 · `#번호` · `owner/repo#번호` · GitHub PR 주소)과 [연결] · [해제] 버튼입니다.
-  직접 연결한 항목은 `manual: True` 로 남고, 12개 상한에서도 자동으로 찾은 참조보다 먼저 밀리지 않습니다(수동 12개가 가득 차면 `pr_limit` 409). 연결할 때 `sources/github.json` 에 그 PR 이 있으면 `ciState` · `mergedAt` · `observedAt` 를 바로 채웁니다.
+- 방에 PR 을 직접 연결 · 해제합니다 — `RoomStore.link_pr(room_id, repo, number, github=…)` · `RoomStore.unlink_pr(room_id, repo, number)`, HTTP `POST /api/rooms/<id>/link_pr` · `unlink_pr`(이 PC 화면에서만), 화면은 작업방 상세의 PR 입력칸(번호 · `#번호` · `owner/repo#번호` · GitHub PR 주소 — 뒤에 `/files` · `?w=1` · `#issuecomment-…` 가 붙어도 됨)과 [연결](입력칸에서 Enter 도 됨) · [해제] 버튼입니다.
+  직접 연결한 항목은 `manual: True` 로 남고, 12개 상한에서도 자동으로 찾은 참조보다 먼저 밀리지 않습니다(수동 12개가 가득 차면 `pr_limit` 409). 연결할 때 `sources/github.json` 에 그 PR 이 있으면 `ciState` · `mergedAt` · `observedAt` 를 바로 채웁니다. 이미 연결된 PR 을 다시 연결 · 승격해도 받아 둔 `ciState` · `mergedAt` · `lastResult` 는 덮어쓰지 않습니다.
 - 중단(`stopped`)한 방은 감시하지 않습니다. 깃허브 스냅샷이 비었거나 꼴이 다르면(`github` · `repos` · `blob` 이 dict 가 아님) 그냥 건너뛰고, `observedAt` 은 `Z` 와 `+00:00` 이 섞여도 `datetime.fromisoformat` 으로 UTC 로 견줍니다.
-- 화면은 연결된 PR 마다 CI 상태 배지(`pending` · `pass` · `fail` · `merged`)와 병합 · 확인 시각을 보여 주고, 동기화 응답의 `watchSummary.count` 가 0보다 크면 토스트로 '연결 PR 변화 N건' 을 알립니다.
+- 화면은 연결된 PR 마다 직접 연결 · 자동 구분 배지(`manual`)와 CI 상태 배지(`pending` · `pass` · `fail` · `merged`) · 병합 · 확인 시각을 보여 주고, 동기화 응답의 `watchSummary.count` 가 0보다 크면 토스트로 '연결 PR 변화 N건' 을 알립니다. 같은 동기화 시각(`at`)에는 한 번만 띄우고, 바뀐 작업방(`roomId`)이 있으면 토스트를 눌러 그 작업방으로 갑니다. PR 입력칸에 값이 남아 있어도 포커스가 없으면 6초 폴링을 막지 않습니다.
 
 ## 자동 실행 — 클로드 · 코덱스 단계를 Jin 이 직접 실행 (scripts/rooms_runner.py)
 

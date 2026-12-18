@@ -484,11 +484,18 @@
   }
 
   var toastStack = el('toasts');
-  function toast(msg, kind) {
+  function toast(msg, kind, onTap) {
     if (!toastStack) return;
     var t = document.createElement('div');
     t.className = 'toast';
     t.innerHTML = icon(kind === 'alert' ? 'alert' : 'check') + '<span>' + esc(msg) + '</span>';
+    if (typeof onTap === 'function') {
+      t.classList.add('toast-act');
+      t.setAttribute('role', 'button');
+      t.setAttribute('tabindex', '0');
+      t.addEventListener('click', function () { t.remove(); onTap(); });
+      t.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); t.click(); } });
+    }
     toastStack.appendChild(t);
     window.setTimeout(function () {
       t.classList.add('out');
@@ -3673,6 +3680,7 @@
     queue: { items: [], stats: {}, at: '', worker: null },
     runs: [],               /* GET /api/runs — 최근 AI 실행 기록 */
     runsAt: 0,
+    watchToastAt: '',       /* 연결 PR 변화 토스트를 이미 띄운 동기화 시각(at) — 같은 동기화로 두 번 띄우지 않습니다 */
     sched: null,            /* GET /api/scheduler 결과 (설정 · 지금 단계 · 팀 사용률) */
     loopRules: null,        /* v5.6 GET/POST /api/runtime 의 loop_rules */
     accountUsage: null,     /* GET /api/account-usage · 요약과 상세에 같은 기록 사용 */
@@ -4998,6 +5006,15 @@
   }
 
   /* ── 지금 동기화 ── */
+  /* watchSummary 토스트 판단 — 같은 동기화 시각(at)에는 한 번만 띄웁니다. */
+  function watchToastFor(doc, seenAt) {
+    var ws = (doc && doc.watchSummary) || {};
+    var changes = ws.count || 0;
+    var syncAt = (doc && ((doc.lastSync && doc.lastSync.at) || doc.at)) || '';
+    var fresh = changes > 0 && !(syncAt && syncAt === seenAt);
+    return { changes: changes, fresh: fresh, roomId: ws.roomId || '', syncAt: syncAt };
+  }
+
   function bkReloadLive() {
     return fetch('data/live-state.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -5118,9 +5135,16 @@
         bkLoadLogs();
         if (doc && doc.ok && !doc.fallback) {
           bkLog('sync', '동기화 완료 · ' + ((doc.live && doc.live.generatedLabel) || '') + ' (' + sec + '초)');
-          var changes = doc.watchSummary && doc.watchSummary.count;
-          toast(changes > 0 ? '연결 PR 변화 ' + changes + '건' : live ? '최신 데이터로 동기화했어요 · ' + ((doc.live && doc.live.generatedLabel) || '')
-            : '동기화했어요 · 지금은 데모 데이터를 보고 있어 화면은 그대로예요');
+          var wt = watchToastFor(doc, BK.watchToastAt);
+          if (wt.fresh) BK.watchToastAt = wt.syncAt || BK.watchToastAt;
+          if (wt.fresh && wt.roomId) {
+            toast('연결 PR 변화 ' + wt.changes + '건 — 눌러서 작업방 보기', '', (function (roomId) {
+              return function () { rmOpenRoom(roomId); };
+            })(wt.roomId));
+          } else {
+            toast(wt.fresh ? '연결 PR 변화 ' + wt.changes + '건' : live ? '최신 데이터로 동기화했어요 · ' + ((doc.live && doc.live.generatedLabel) || '')
+              : '동기화했어요 · 지금은 데모 데이터를 보고 있어 화면은 그대로예요');
+          }
         } else if (doc) {
           bkLog('sync', doc.ok ? '동기화 건너뜀 · 안전 폴백' : '동기화 실패 · 안전 폴백', doc.message || '');
           toast((doc.message || '동기화하지 못했어요') + ' — 기존 데이터를 그대로 뒀어요', 'alert');
@@ -5149,7 +5173,7 @@
             if (h && h.syncing && Date.now() < until) return watch();
             var last = (h && h.lastSync) || null;
             settle(last ? { watchSummary: last.watchSummary, ok: !!last.ok, fallback: !!last.fallback, message: last.message,
-                            live: { generatedLabel: last.label } } : null);
+                            at: last.at || '', lastSync: last, live: { generatedLabel: last.label } } : null);
           }).catch(function () {
             if (Date.now() < until) return watch();
             settle(null);
@@ -5230,7 +5254,9 @@
     return '<div class="rm-pr-editor"><div><input id="rm-pr-input" aria-label="PR 번호 또는 URL" placeholder="Jin PR 번호 또는 GitHub PR URL">' +
       '<button class="btn btn-sm" data-ract="link_pr">연결</button></div>' +
       (prs || []).slice().reverse().map(function (p) {
-        return '<div>' + esc(p.repo || '저장소 미상') + rmPrTag(p, true) +
+        return '<div>' + esc(p.repo || '저장소 미상') +
+          '<span class="rm-pr-src' + (p.manual ? ' is-manual' : '') + '">' + (p.manual ? '직접 연결' : '자동') + '</span>' +
+          rmPrTag(p, true) +
           stamp('병합', p.mergedAt) + stamp('확인', p.observedAt) +
           '<button class="btn btn-sm btn-ghost" data-ract="unlink_pr" data-repo="' + esc(p.repo || '') +
           '" data-number="' + esc(p.number) + '" aria-label="PR #' + esc(p.number) + ' 연결 해제">해제</button></div>';
@@ -5272,7 +5298,9 @@
   function rmTyping() {
     var a = document.activeElement;
     var box = el('rm-composer');
-    return !!(rmVal('rm-pr-input') || (box && box.value) || (a && a.closest && a.closest('.rm-view') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)));
+    var pr = el('rm-pr-input');
+    /* PR 입력칸은 지금 포커스가 있을 때만 보류합니다 — 값이 남아 있어도 폴링이 멈추지 않게 */
+    return !!((box && box.value) || (pr && pr === a) || (a && a.closest && a.closest('.rm-view') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)));
   }
 
   function rmRefresh(force) {
@@ -5599,6 +5627,29 @@
 
   function rmVal(id) { var x = el(id); return x ? x.value : ''; }
 
+  function rmOpenRoom(id) {
+    if (!id) return;
+    RM.sel = id; RM.mode = 'rooms'; RM.pane = 'chat'; RM.armStop = 0;
+    if (!sheet.hidden) closeSheet();
+    if (ui.tab !== 'rooms') go('rooms');
+    rmRefresh(true);
+  }
+
+  function rmLinkPr() {
+    var r = RM.detail;
+    if (!r) return;
+    var pr = rmVal('rm-pr-input').trim();
+    if (!pr) { toast('PR 번호나 주소를 입력해 주세요', 'alert'); return; }
+    rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/link_pr', { pr: pr }, 'PR을 연결했어요');
+  }
+
+  function rmPrKey(e) {
+    if (!e || e.key !== 'Enter' || !e.target || e.target.id !== 'rm-pr-input') return;
+    e.preventDefault();
+    rmLinkPr();
+  }
+  document.addEventListener('keydown', rmPrKey);
+
   document.addEventListener('click', function (e) {
     var t = e.target.closest && e.target.closest('[data-ract]');
     if (!t) return;
@@ -5608,19 +5659,11 @@
     if (act === 'mode') { RM.mode = t.getAttribute('data-v'); render(); return; }
     if (act === 'pane') { RM.pane = t.getAttribute('data-v'); render(); return; }
     if (act === 'sheet-close') { closeSheet(); return; }
-    if (act === 'room-open') {
-      RM.sel = id; RM.mode = 'rooms'; RM.pane = 'chat'; RM.armStop = 0;
-      if (!sheet.hidden) closeSheet();
-      if (ui.tab !== 'rooms') go('rooms');
-      rmRefresh(true); return;
-    }
-    if (r && (act === 'link_pr' || act === 'unlink_pr')) {
-      var linking = act === 'link_pr';
-      var payload = linking ? { pr: rmVal('rm-pr-input').trim() } :
-        { repo: t.getAttribute('data-repo'), number: Number(t.getAttribute('data-number')) };
-      if (linking && !payload.pr) { toast('PR 번호나 주소를 입력해 주세요', 'alert'); return; }
-      rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/' + act, payload,
-        linking ? 'PR을 연결했어요' : 'PR 연결을 해제했어요');
+    if (act === 'room-open') { rmOpenRoom(id); return; }
+    if (r && act === 'link_pr') { rmLinkPr(); return; }
+    if (r && act === 'unlink_pr') {
+      rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/unlink_pr',
+        { repo: t.getAttribute('data-repo'), number: Number(t.getAttribute('data-number')) }, 'PR 연결을 해제했어요');
       return;
     }
     if (act === 'room-new') { if (BK.state === 'server') rmOpenNewRoom(null); else toast('PC 의 Jin 서버에서만 만들 수 있어요', 'alert'); return; }

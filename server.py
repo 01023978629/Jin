@@ -390,7 +390,8 @@ def parse_room_pr(body):
     raw = body["pr"]
     if isinstance(raw, str):
         slug = r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+"
-        match = re.fullmatch(rf"https://github\.com/({slug})/pull/([0-9]+)/?", raw.strip(), re.I)
+        # 뒤에 /files · ?w=1 · #issuecomment-... 같은 경로·질의·해시가 붙어도 같은 PR 주소로 봅니다
+        match = re.match(rf"https?://(?:www\.)?github\.com/({slug})/pull/([0-9]+)(?:[/?#].*)?$", raw.strip(), re.I)
         if not match:
             match = re.fullmatch(rf"(?:({slug})(?:#|\s+)|#?)([0-9]+)", raw.strip())
         if match and len(match[2]) <= 18 and int(match[2]) > 0:
@@ -413,6 +414,22 @@ def with_pr_ci(view):
             if not p.get("url") and hit.get("url"):
                 p["url"] = hit["url"]
     return view
+
+
+def watch_summary(watch):
+    """watch_prs 결과를 lastSync 에 남길 작은 요약으로 — 변화 건수와 바뀐 작업방 id."""
+    watch = watch if isinstance(watch, dict) else {}
+    events = watch.get("events") if isinstance(watch.get("events"), list) else []
+    room_ids = []
+    for event in events:
+        room_id = event.get("roomId") if isinstance(event, dict) else None
+        if isinstance(room_id, str) and room_id and room_id not in room_ids:
+            room_ids.append(room_id)
+    try:
+        count = int(watch.get("count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    return {"count": count, "roomId": room_ids[0] if room_ids else "", "roomIds": room_ids}
 
 
 RUNTIME_SIG = {"sig": None}       # 같은 상태를 반복 저장할 때 로그가 쌓이지 않도록
@@ -1454,7 +1471,7 @@ def run_cycle(reason="auto"):
                     "fallback": bool(result["sync"].get("fallback")),
                     "message": result["sync"].get("message", ""),
                     "label": (result["sync"].get("live") or {}).get("generatedLabel", ""),
-                    "watchSummary": {"count": (result["sync"].get("watchSummary") or {}).get("count", 0)},
+                    "watchSummary": watch_summary(result["sync"].get("watchSummary")),
                     "elapsedMs": result["sync"].get("elapsedMs", 0),
                     "by": "scheduler",
                 }
@@ -2239,7 +2256,7 @@ class Handler(BaseHTTPRequestHandler):
                 "fallback": bool(result.get("fallback")),
                 "message": result.get("message", ""),
                 "label": (result.get("live") or {}).get("generatedLabel", ""),
-                "watchSummary": {"count": (result.get("watchSummary") or {}).get("count", 0)},
+                "watchSummary": watch_summary(result.get("watchSummary")),
                 "elapsedMs": result.get("elapsedMs", 0),
             }
             result["lastSync"] = SYNC_STATE["last"]

@@ -702,6 +702,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 }
 .toast svg{width:16px;height:16px;color:#5fe0bd;flex:none}
 .toast.out{animation:toast-out .2s ease forwards}
+.toast.toast-act{cursor:pointer}
+.toast.toast-act:hover{filter:brightness(1.06)}
 @keyframes toast-in{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
 @keyframes toast-out{to{opacity:0;transform:translateY(6px)}}
 
@@ -3262,3 +3264,5 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
 .rm-pr-editor>div{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .rm-pr-editor input{flex:1;min-width:0;padding:8px;border:1px solid currentColor;border-radius:8px;background:transparent;color:inherit}
 .rm-pr-editor small{opacity:.8}
+.rm-pr-src{font-size:11px;font-weight:700;padding:1px 6px;border-radius:999px;background:var(--surface-3,#eef1f6);color:var(--ink-2)}
+.rm-pr-src.is-manual{background:var(--green-soft);color:var(--green)}
