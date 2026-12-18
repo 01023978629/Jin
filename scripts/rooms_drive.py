@@ -51,6 +51,7 @@ DEFAULT_FOLDER = "G:\\내 드라이브\\Jin_피클"          # Drive for desktop
 POLL_DEFAULT = 30                                    # 확인 주기(초) — 설정에서 바꿀 수 있습니다
 POLL_MIN = 5
 POLL_MAX = 3600
+RETRY_MAX = 300
 ANSWER_MAX_BYTES = 20 * 1024                         # 답 파일 크기 상한 (20480바이트)
 PROBE_TTL = 10.0                                     # 폴더 확인 결과를 기억하는 시간(초) — 끊긴 드라이브를 계속 찌르지 않게
 
@@ -320,7 +321,7 @@ class PickleDrive:
         self._fail(why)
         if folder and self._missing_since is None:
             self._missing_since = time.monotonic()
-        self._retry_sec = min(POLL_MAX, max(poll, self._retry_sec * 2))
+        self._retry_sec = min(RETRY_MAX, max(poll, self._retry_sec * 2))
         return float(self._retry_sec)
 
     def tick(self):
@@ -419,12 +420,15 @@ class PickleDrive:
                 result["ignored"] += 1
                 self._note_once(name, "답 폴더에 지금 피클1 몫으로 기다리는 단계가 아닌 답이 있어 무시했습니다")
                 continue
-            with open(path, "rb") as f:
-                raw = f.read(ANSWER_MAX_BYTES + 1)
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read(ANSWER_MAX_BYTES + 1)
+            except OSError:
+                continue  # 동기화 중 잠긴 답은 다음 확인 때 다시 읽습니다.
             if len(raw) > ANSWER_MAX_BYTES:
                 # 마지막 글자의 일부만 읽었다면 그 글자만 빼고 원본은 통째로 보관합니다.
                 prefix, _ = codecs.utf_8_decode(raw[:ANSWER_MAX_BYTES], "replace", False)
-                note = "답이 커서 %d바이트에서 잘랐어요 — 전체는 드라이브 답 파일" % ANSWER_MAX_BYTES
+                note = "답이 커서 %d바이트에서 잘랐어요 — 전체는 드라이브 _처리함 의 답 파일" % ANSWER_MAX_BYTES
                 raw = (prefix + "\n\n" + note).encode("utf-8")
             if not raw.strip() or not self.rooms.queue_drive_answer(waiting[base], raw):
                 continue

@@ -273,6 +273,30 @@ class AnswerTest(DriveBase):
         self.assertEqual(view["outputs"][-1]["text"], "이번 주는 맑음입니다")
         self.assertIn(view["outputs"][-1]["via"], ("file", "mcp", "api", "manual"))
 
+    def test_locked_answer_waits_without_delaying_other_files(self):
+        self.enable()
+        locked, other = sorted("%s-1.answer.md" % self.pickle_room()["id"] for _ in range(2))
+        self.drop(locked, "잠긴 답")
+        self.drop(other, "다른 답")
+
+        def open_unless_locked(path, mode="r", **kwargs):
+            if path == self.ans_dir() / locked and mode == "rb":
+                raise PermissionError
+            return open(path, mode, **kwargs)
+
+        with patch.object(rooms_drive, "open", open_unless_locked, create=True):
+            self.assertEqual(self.drive.tick(), 30)
+        self.assertEqual(self.drive.last_result["copied"], 2)
+        self.assertEqual(self.drive.last_result["answers"], 1)
+        self.assertEqual(self.drive.last_result["error"], "")
+        status = self.drive.status()
+        self.assertIsNone(status["folderMissingMinutes"])
+        self.assertEqual(status["retrySec"], 30)
+        self.assertTrue((self.store.inbox / other).is_file())
+        self.assertTrue((self.ans_dir() / locked).is_file())
+        self.assertEqual(self.drive.tick(), 30)
+        self.assertTrue((self.store.inbox / locked).is_file())
+
     def test_answer_completes_auto_step_and_closes_request(self):
         room = self.pickle_room(request="날씨 정리", approval="auto")
         self.enable()
@@ -296,7 +320,7 @@ class AnswerTest(DriveBase):
         self.assertEqual(self.drive.last_result["ignored"], 0)
         self.assertEqual(self.store.ingest(), 1)
         answer = self.store.detail(room["id"])["outputs"][-1]["text"]
-        self.assertEqual(answer, "가" * (20480 // 3) + "\n\n답이 커서 20480바이트에서 잘랐어요 — 전체는 드라이브 답 파일")
+        self.assertEqual(answer, "가" * (20480 // 3) + "\n\n답이 커서 20480바이트에서 잘랐어요 — 전체는 드라이브 _처리함 의 답 파일")
         archived, = self.done_dir().glob("*.answer.md")
         self.assertEqual(archived.read_text(encoding="utf-8"), big)
         self.drive.tick()
@@ -432,9 +456,7 @@ class FailureTest(DriveBase):
         self.assertEqual(drive.tick(), 60)
         with patch.object(rooms_drive.time, "monotonic", return_value=135):
             self.assertEqual(drive.status()["folderStatus"], "폴더 안 보임 2분째")
-        for _ in range(10):
-            self.assertLessEqual(drive.tick(), rooms_drive.POLL_MAX)
-        self.assertEqual(drive.tick(), rooms_drive.POLL_MAX)
+        self.assertEqual([drive.tick() for _ in range(4)], [120, 240, 300, 300])
         self.folder.mkdir()
         with patch.object(drive, "_write_text", wraps=drive._write_text) as write:
             self.assertEqual(drive.tick(), 30)
