@@ -179,6 +179,19 @@ def pr_refs(text):
     return out[-MAX_LINKED_PRS:]          # 글이 길면 오래된 것이 아니라 최신 PR 을 남깁니다
 
 
+def _append_pr(links, link):
+    if len(links) >= MAX_LINKED_PRS:
+        for i, old in enumerate(links):
+            if not isinstance(old, dict) or not old.get("manual"):
+                links.pop(i)
+                break
+        else:
+            if not link.get("manual"):
+                return
+            raise RoomError("pr_limit", "직접 연결한 PR을 먼저 해제해 주세요", 409)
+    links.append(link)
+
+
 def note_pr_refs(room, text):
     """답 · 요청 · 수정 요청 글에 있는 PR 참조를 작업방에 남깁니다(방마다 MAX_LINKED_PRS 까지 · 중복 없이).
 
@@ -194,14 +207,12 @@ def note_pr_refs(room, text):
             if ref["repo"] and not have.get("repo"):
                 have["repo"], have["url"] = ref["repo"], ref["url"]
                 break
-            if (have.get("repo") or "").lower() == (ref["repo"] or have.get("repo")).lower():
+            if (have.get("repo") or "").lower() == (ref["repo"] or have.get("repo") or "").lower():
                 if ref["url"] and not have.get("url"):
                     have["url"] = ref["url"]
                 break
         else:
-            if len(links) >= MAX_LINKED_PRS:
-                links.pop(0)                   # 가득 찼으면 가장 오래된 참조를 빼고 최신을 붙입니다
-            links.append(dict(ref))
+            _append_pr(links, dict(ref))
     return links
 
 
@@ -463,22 +474,50 @@ class RoomStore:
     def _room(self, doc, room_id):
         return self._find(doc["rooms"], room_id, "작업방")
 
-    def link_pr(self, room_id, repo, number):
+    @staticmethod
+    def _validate_pr(repo, number):
         if (not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo)
-                or type(number) is not int or number < 1):
+                or repo.split("/")[-1] in (".", "..") or type(number) is not int or number < 1):
             raise RoomError("bad_pr", "저장소와 PR 번호를 확인해 주세요")
+
+    @staticmethod
+    def _find_pr(links, repo, number):
+        return next((p for p in links if isinstance(p, dict)
+                     and str(p.get("repo") or "").lower() == repo.lower()
+                     and str(p.get("number")) == str(number)), None)
+
+    def link_pr(self, room_id, repo, number, *, github=None):
+        self._validate_pr(repo, number)
+        from linked_prs import observations, advance
+        row = observations(github).get((repo.lower(), number))
         with self.lock:
             doc = self._load()
             links = self._room(doc, room_id).setdefault("linkedPrs", [])
-            for link in links:
-                if (isinstance(link, dict) and str(link.get("repo") or "").lower() == repo.lower()
-                        and str(link.get("number")) == str(number)):
-                    return link
-            link = dict(repo=repo, number=str(number), url="https://github.com/%s/pull/%d" % (repo, number),
-                        ciState=None, mergedAt=None)
-            if len(links) >= MAX_LINKED_PRS:
-                links.pop(0)                   # 가득 찼으면 가장 오래된 참조를 빼고 붙입니다
-            links.append(link)
+            link = self._find_pr(links, repo, number)
+            if link is None:
+                link = self._find_pr(links, "", number)
+                if link is None:
+                    link = {"manual": True}
+                    _append_pr(links, link)
+                link.update(repo=repo, number=str(number), url=f"https://github.com/{repo}/pull/{number}",
+                            ciState=None, mergedAt=None)
+            link["manual"] = True
+            if row and not link.get("ciState"):
+                advance(link, *row)
+            self._save(doc)
+            return link
+
+    def unlink_pr(self, room_id, repo, number):
+        # 글에서 자동으로 찾은 저장소 미상 참조는 빈 저장소로만 해제합니다.
+        if repo != "" or type(number) is not int or number < 1:
+            self._validate_pr(repo, number)
+        with self.lock:
+            doc = self._load()
+            links = self._room(doc, room_id).get("linkedPrs", [])
+            link = self._find_pr(links, repo, number)
+            if link is None:
+                raise RoomError("not_linked", "이 작업방에 연결되지 않은 PR이에요", 404)
+            links.remove(link)
             self._save(doc)
             return link
 
@@ -492,6 +531,8 @@ class RoomStore:
         with self.lock:
             doc = self._load()
             for room in doc["rooms"]:
+                if room.get("status") == "stopped":
+                    continue
                 for link in room.get("linkedPrs", []):
                     if not isinstance(link, dict):
                         continue
@@ -963,7 +1004,7 @@ class RoomStore:
                 continue
             item = {"repo": p.get("repo") or "", "number": str(p.get("number") or ""),
                     "url": p.get("url") or ""}
-            for k in ("ciState", "lastResult", "mergedAt", "observedAt"):
+            for k in ("manual", "ciState", "lastResult", "mergedAt", "observedAt"):
                 if k in p:
                     item[k] = p.get(k)
             view["linkedPrs"].append(item)

@@ -33,7 +33,7 @@
   저장소는 `01023978629/Jin` 과 `Jin` 을 같은 저장소로 보도록 짧은 이름으로 견줍니다.
 - LIVE 에 없는 번호는 `ci` 없이 번호 · 링크만 남습니다. 저장소를 모르는 `PR #<n>` 은 링크를 지어내지 않고, 그 글이 저장소를 하나만 말했을 때만 그 저장소로 붙입니다.
 - 뽑는 시점은 글을 받을 때입니다 — 이미 받아 둔 예전 답에는 소급하지 않습니다(`data/rooms.json` 을 손으로 고치지 않습니다).
-- 한 방에 남기는 참조는 12개(`MAX_LINKED_PRS`)까지입니다 — 12개를 넘으면 **오래된 참조부터 빠지고 최신 참조가 남습니다**(긴 글 하나에서도 최신 것을 남깁니다). 화면 배지는 그중 최신 4개를 앞에 보여 줍니다.
+- 한 방에 남기는 참조는 12개(`MAX_LINKED_PRS`)까지입니다 — 12개를 넘으면 **오래된 참조부터 빠지고 최신 참조가 남습니다**(긴 글 하나에서도 최신 것을 남깁니다). 화면 배지는 그중 최신 4개를 앞에 보여 줍니다. 직접 연결한(`manual`) 참조는 이 상한에서 자동으로 찾은 참조보다 먼저 밀리지 않습니다.
 
 ## PR 검사 변화 감시 — 통과→실패 · 병합 (scripts/linked_prs.py)
 
@@ -44,7 +44,10 @@
   최초 관측 · 같은 상태 반복 · 실패→통과 복구는 기록하지 않습니다. `merged` 는 최우선이고 한 번 붙으면 다시 보지 않습니다.
 - 화면용 검사 목록(`checks_of`)은 지금처럼 8개만 보여 주지만, 통과/실패 판정은 전체 검사로 합니다(`checks_of(pr, limit=None)`).
 - 오래된 수집 결과는 무시합니다(저장소마다 `observedAt` 기록). 목록에서 빠진 PR 은 이전 상태를 그대로 둡니다.
-- 방에 PR 을 직접 연결하는 메서드는 `RoomStore.link_pr(room_id, repo, number)` 입니다(화면 · HTTP API 는 아직 없습니다).
+- 방에 PR 을 직접 연결 · 해제합니다 — `RoomStore.link_pr(room_id, repo, number, github=…)` · `RoomStore.unlink_pr(room_id, repo, number)`, HTTP `POST /api/rooms/<id>/link_pr` · `unlink_pr`(이 PC 화면에서만), 화면은 작업방 상세의 PR 입력칸(번호 · `#번호` · `owner/repo#번호` · GitHub PR 주소)과 [연결] · [해제] 버튼입니다.
+  직접 연결한 항목은 `manual: True` 로 남고, 12개 상한에서도 자동으로 찾은 참조보다 먼저 밀리지 않습니다(수동 12개가 가득 차면 `pr_limit` 409). 연결할 때 `sources/github.json` 에 그 PR 이 있으면 `ciState` · `mergedAt` · `observedAt` 를 바로 채웁니다.
+- 중단(`stopped`)한 방은 감시하지 않습니다. 깃허브 스냅샷이 비었거나 꼴이 다르면(`github` · `repos` · `blob` 이 dict 가 아님) 그냥 건너뛰고, `observedAt` 은 `Z` 와 `+00:00` 이 섞여도 `datetime.fromisoformat` 으로 UTC 로 견줍니다.
+- 화면은 연결된 PR 마다 CI 상태 배지(`pending` · `pass` · `fail` · `merged`)와 병합 · 확인 시각을 보여 주고, 동기화 응답의 `watchSummary.count` 가 0보다 크면 토스트로 '연결 PR 변화 N건' 을 알립니다.
 
 ## 자동 실행 — 클로드 · 코덱스 단계를 Jin 이 직접 실행 (scripts/rooms_runner.py)
 
@@ -229,6 +232,8 @@ args = ["-3", "C:\\work\\github-jin\\scripts\\rooms_mcp.py"]
 | `GET /api/rooms/<id>` | 작업방 전체(대화 · 결과물 · 활동 · 지금 요청 글) |
 | `POST /api/rooms` | 만들기 `{title, request, steps[{name, agent}], approval: each/auto, newCard, autoRun}` |
 | `POST /api/rooms/<id>/answer` | 답 등록 `{text, step}` |
+| `POST /api/rooms/<id>/link_pr` | PR 직접 연결 `{pr: "42" \| "#42" \| "owner/repo#42" \| "https://github.com/owner/repo/pull/42"}` 또는 `{repo, number}` → `sources/github.json` 이 있으면 `ciState` 즉시 반영 (`manual: True`, 수동 12개가 차면 409 `pr_limit`) |
+| `POST /api/rooms/<id>/unlink_pr` | 연결 해제 `{pr}` 또는 `{repo, number}` (연결돼 있지 않으면 404 `not_linked`) |
 | `POST /api/rooms/<id>/approve` · `revise {text}` · `pause` · `resume` · `stop` | 진행 |
 | `POST /api/rooms/<id>/auto {on: true/false}` · `run` | 이 작업방의 자동 실행 켜기/끄기 · 못 한 자동 실행 다시 하기 |
 | `POST /api/rooms/open-inbox` | 이 PC 에서 수신함 폴더 열기 |

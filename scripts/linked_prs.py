@@ -1,11 +1,18 @@
 """Compare full GitHub snapshots, independently of dashboard display limits."""
+from datetime import datetime, timezone
+
 from build_live_state import checks_of
 
 
 def observations(github):
     index = {}
-    for repo, blob in github.get("repos", {}).items():
-        for pr in blob.get("prs", []):
+    repos = github.get("repos") if isinstance(github, dict) else None
+    if not isinstance(repos, dict):
+        return index
+    for repo, blob in repos.items():
+        if not isinstance(repo, str) or not isinstance(blob, dict) or not isinstance(blob.get("prs"), list):
+            continue
+        for pr in blob["prs"]:
             if not isinstance(pr, dict) or type(pr.get("number")) is not int:
                 continue
             if pr.get("mergedAt") or pr.get("state") == "MERGED":
@@ -24,6 +31,16 @@ def observations(github):
     return index
 
 
+def _utc(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
 def advance(link, state, merged_at, observed):
     old = link.get("ciState")
     if old == "merged":
@@ -31,7 +48,8 @@ def advance(link, state, merged_at, observed):
             link["mergedAt"] = merged_at
         return
     # Collector emits UTC ISO times per repository, including on partial refresh.
-    if link.get("observedAt") and (not observed or observed <= link["observedAt"]):
+    previous, current = _utc(link.get("observedAt")), _utc(observed)
+    if previous and (not current or current <= previous):
         return
     stable = old if old in ("pass", "fail") else link.get("lastResult")
     link.update(ciState=state, mergedAt=merged_at, observedAt=observed,

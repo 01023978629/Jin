@@ -108,3 +108,22 @@ class LinkedPrTest(unittest.TestCase):
         self.assertEqual("ci.regression", event["pr"]["kind"])
         self.assertEqual(REPO + "#9 · CI 통과 → 실패", event["text"])
         self.assertEqual(rid, event["roomId"])
+
+    def test_empty_or_invalid_snapshot(self):
+        for source in (None, [], {"repos": None}, {"repos": 1}, {"repos": {REPO: None}},
+                       {"repos": {REPO: {"prs": None}}}):
+            self.assertEqual(0, self.store.watch_prs(source)["count"])
+        for number in (None, "abc", True):
+            self.poll("SUCCESS", number=number)
+        self.assertIsNone(self.detail()["linkedPrs"][0]["ciState"])
+
+    def test_same_instant_and_fractional_second(self):
+        self.poll("SUCCESS", stamp="2026-01-01T00:00:00+00:00")
+        self.assertEqual([], self.poll("FAILURE", stamp="2026-01-01T00:00:00Z"))
+        self.assertEqual(1, len(self.poll("FAILURE", stamp="2026-01-01T00:00:00.001Z")))
+
+    def test_failure_to_merge(self):
+        self.poll("FAILURE")
+        event, = self.poll(state="MERGED", mergedAt=MERGED)
+        self.assertEqual("fail", event["pr"]["from"])
+        self.assertEqual("merged", event["pr"]["to"])

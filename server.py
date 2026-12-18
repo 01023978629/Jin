@@ -381,6 +381,23 @@ def live_pr_ci():
     return index
 
 
+def parse_room_pr(body):
+    import re
+    from collect_live_sources import JIN_REPO
+
+    if "pr" not in body:
+        return body.get("repo"), body.get("number")
+    raw = body["pr"]
+    if isinstance(raw, str):
+        slug = r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+"
+        match = re.fullmatch(rf"https://github\.com/({slug})/pull/([0-9]+)/?", raw.strip(), re.I)
+        if not match:
+            match = re.fullmatch(rf"(?:({slug})(?:#|\s+)|#?)([0-9]+)", raw.strip())
+        if match and len(match[2]) <= 18 and int(match[2]) > 0:
+            return match[1] or JIN_REPO, int(match[2])
+    raise rooms.RoomError("bad_pr", "PR 번호나 GitHub PR 주소를 확인해 주세요")
+
+
 def with_pr_ci(view):
     """작업방 보기의 linkedPrs 에 LIVE 검사 상태를 붙입니다 — 매칭되는 PR 이 없으면 번호 · 링크만 남습니다."""
     prs = view.get("linkedPrs") if isinstance(view, dict) else None
@@ -1437,6 +1454,7 @@ def run_cycle(reason="auto"):
                     "fallback": bool(result["sync"].get("fallback")),
                     "message": result["sync"].get("message", ""),
                     "label": (result["sync"].get("live") or {}).get("generatedLabel", ""),
+                    "watchSummary": {"count": (result["sync"].get("watchSummary") or {}).get("count", 0)},
                     "elapsedMs": result["sync"].get("elapsedMs", 0),
                     "by": "scheduler",
                 }
@@ -2221,6 +2239,7 @@ class Handler(BaseHTTPRequestHandler):
                 "fallback": bool(result.get("fallback")),
                 "message": result.get("message", ""),
                 "label": (result.get("live") or {}).get("generatedLabel", ""),
+                "watchSummary": {"count": (result.get("watchSummary") or {}).get("count", 0)},
                 "elapsedMs": result.get("elapsedMs", 0),
             }
             result["lastSync"] = SYNC_STATE["last"]
@@ -2484,6 +2503,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "opened": opened, "inbox": "data/rooms-inbox"})
             if len(parts) == 3 and parts[0] == "rooms":
                 rid, act = parts[1], parts[2]
+                if act in ("link_pr", "unlink_pr"):
+                    repo, number = parse_room_pr(body)
+                    if act == "link_pr":
+                        ROOMS.link_pr(rid, repo, number, github=read_json(SOURCES / "github.json", {}))
+                    else:
+                        ROOMS.unlink_pr(rid, repo, number)
+                    return self._json({"ok": True, "room": with_pr_ci(ROOMS.detail(rid))})
                 if act == "answer":
                     step = body.get("step")
                     if step is not None and type(step) is not int:

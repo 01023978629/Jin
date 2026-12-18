@@ -5118,7 +5118,8 @@
         bkLoadLogs();
         if (doc && doc.ok && !doc.fallback) {
           bkLog('sync', '동기화 완료 · ' + ((doc.live && doc.live.generatedLabel) || '') + ' (' + sec + '초)');
-          toast(live ? '최신 데이터로 동기화했어요 · ' + ((doc.live && doc.live.generatedLabel) || '')
+          var changes = doc.watchSummary && doc.watchSummary.count;
+          toast(changes > 0 ? '연결 PR 변화 ' + changes + '건' : live ? '최신 데이터로 동기화했어요 · ' + ((doc.live && doc.live.generatedLabel) || '')
             : '동기화했어요 · 지금은 데모 데이터를 보고 있어 화면은 그대로예요');
         } else if (doc) {
           bkLog('sync', doc.ok ? '동기화 건너뜀 · 안전 폴백' : '동기화 실패 · 안전 폴백', doc.message || '');
@@ -5147,7 +5148,7 @@
             BK.health = h;
             if (h && h.syncing && Date.now() < until) return watch();
             var last = (h && h.lastSync) || null;
-            settle(last ? { ok: !!last.ok, fallback: !!last.fallback, message: last.message,
+            settle(last ? { watchSummary: last.watchSummary, ok: !!last.ok, fallback: !!last.fallback, message: last.message,
                             live: { generatedLabel: last.label } } : null);
           }).catch(function () {
             if (Date.now() < until) return watch();
@@ -5198,9 +5199,13 @@
 
   /* 작업방에 붙은 PR · 검사 배지 (서버가 LIVE 와 맞춰 준 linkedPrs).
      매칭되는 LIVE PR 이 없으면 PR 번호만, 저장소를 모르면(PR #12 만 적힌 경우) 링크 없이 보여 줍니다. */
-  var RM_CI_TONE = { pass: 'rm-done', fail: 'rm-off', run: 'rm-live', none: 'rm-none' };
+  var RM_CI_TONE = { pending: 'rm-live', merged: 'rm-done', pass: 'rm-done', fail: 'rm-off', run: 'rm-live', none: 'rm-none' };
   function rmPrTag(p, link) {
     if (!p || !p.number) return '';
+    var labels = { pass: '통과', fail: '실패', pending: '대기 중', merged: '병합됨' };
+    if (labels[p.ciState]) {
+      p = Object.assign({}, p, { ci: p.ciState, ciLabel: labels[p.ciState] });
+    }
     var ciText = p.ci && p.ci !== 'none' && p.ciLabel ? ' ' + esc(p.ciLabel) : '';
     var title = 'PR #' + p.number + (p.repo ? ' · ' + p.repo : ' · 저장소 미상') + (p.ciLabel ? ' · ' + p.ciLabel : '') +
       (p.state === 'merged' ? ' · 머지됨' : p.draft ? ' · 초안' : '');
@@ -5215,6 +5220,21 @@
     /* linkedPrs 는 오래된 것 → 최신 차례 — 최신 PR 네 개를 앞에 보여 줍니다 */
     var list = (prs || []).filter(function (p) { return p && p.number; }).slice(-4).reverse();
     return list.length ? '<div class="rm-prs">' + list.map(function (p) { return rmPrTag(p, link); }).join('') + '</div>' : '';
+  }
+
+  function rmPrEditor(prs) {
+    function stamp(label, value) {
+      if (!value || isNaN(Date.parse(value))) return '';
+      return '<small>' + label + ' ' + esc(new Date(value).toLocaleString('ko-KR')) + '</small>';
+    }
+    return '<div class="rm-pr-editor"><div><input id="rm-pr-input" aria-label="PR 번호 또는 URL" placeholder="Jin PR 번호 또는 GitHub PR URL">' +
+      '<button class="btn btn-sm" data-ract="link_pr">연결</button></div>' +
+      (prs || []).slice().reverse().map(function (p) {
+        return '<div>' + esc(p.repo || '저장소 미상') + rmPrTag(p, true) +
+          stamp('병합', p.mergedAt) + stamp('확인', p.observedAt) +
+          '<button class="btn btn-sm btn-ghost" data-ract="unlink_pr" data-repo="' + esc(p.repo || '') +
+          '" data-number="' + esc(p.number) + '" aria-label="PR #' + esc(p.number) + ' 연결 해제">해제</button></div>';
+      }).join('') + '</div>';
   }
 
   function rmFetch(full) {
@@ -5252,7 +5272,7 @@
   function rmTyping() {
     var a = document.activeElement;
     var box = el('rm-composer');
-    return !!((box && box.value) || (a && a.closest && a.closest('.rm-view') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)));
+    return !!(rmVal('rm-pr-input') || (box && box.value) || (a && a.closest && a.closest('.rm-view') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)));
   }
 
   function rmRefresh(force) {
@@ -5361,7 +5381,8 @@
       ? '<button class="btn btn-sm btn-ghost" data-ract="room-state" data-v="pause">' + icon('pause') + '일시 정지</button>'
       : (r.status === 'paused' ? '<button class="btn btn-sm btn-ghost" data-ract="room-state" data-v="resume">' + icon('play') + '다시 시작</button>' : '');
     return '<section class="rm-main card">' +
-      '<div class="rm-main-h"><div><h2>' + esc(r.title) + '</h2>' + rmChip(r.statusLabel) + rmPrTags(r.linkedPrs, true) + '</div>' + runBtn + '</div>' +
+      '<div class="rm-main-h"><div><h2>' + esc(r.title) + '</h2>' + rmChip(r.statusLabel) + '</div>' + runBtn + '</div>' +
+      rmPrEditor(r.linkedPrs) +
       '<div class="rm-flow">' + flow + '</div>' +
       '<div class="rm-tabs">' +
       '<button class="' + (RM.pane === 'chat' ? 'on' : '') + '" data-ract="pane" data-v="chat">팀 대화</button>' +
@@ -5592,6 +5613,15 @@
       if (!sheet.hidden) closeSheet();
       if (ui.tab !== 'rooms') go('rooms');
       rmRefresh(true); return;
+    }
+    if (r && (act === 'link_pr' || act === 'unlink_pr')) {
+      var linking = act === 'link_pr';
+      var payload = linking ? { pr: rmVal('rm-pr-input').trim() } :
+        { repo: t.getAttribute('data-repo'), number: Number(t.getAttribute('data-number')) };
+      if (linking && !payload.pr) { toast('PR 번호나 주소를 입력해 주세요', 'alert'); return; }
+      rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/' + act, payload,
+        linking ? 'PR을 연결했어요' : 'PR 연결을 해제했어요');
+      return;
     }
     if (act === 'room-new') { if (BK.state === 'server') rmOpenNewRoom(null); else toast('PC 의 Jin 서버에서만 만들 수 있어요', 'alert'); return; }
     if (act === 'room-create') {
