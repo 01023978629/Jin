@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import http.client
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
@@ -71,7 +72,28 @@ def wait_ready(child, port):
     return False
 
 
-def check(root, port, dry_run=False):
+def hold_status(path, now):
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or doc.get("reason") != "restart":
+            return "held"
+        # PowerShell's round-trip UTC format has seven fractional digits.
+        # Python 3.10 accepts only three or six and needs an explicit offset.
+        match = re.fullmatch(
+            r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(?:Z|\+00:00)",
+            doc.get("at", ""))
+        if not match:
+            return "held"
+        fraction = (match[2] or "").ljust(6, "0")[:6]
+        at = datetime.fromisoformat(f"{match[1]}.{fraction}+00:00")
+        return "stale-restart-hold" if now - at.timestamp() >= 900 else "held"
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        return "held"
+
+
+def check(root, port, dry_run=False, details=None):
     data = root / "data"
     hold = data / "keeper-hold.local.json"
     state = data / "keeper-state.local.json"
@@ -87,9 +109,12 @@ def check(root, port, dry_run=False):
         return "healthy"
     if status != "empty":
         return status
-    if hold.exists():
-        return "held"
     now = time.time()
+    reason = hold_status(hold, now)
+    if reason == "held":
+        return "held"
+    if reason and details is not None:
+        details["reason"] = reason
     attempts = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
     if not isinstance(attempts, list) or not all(isinstance(t, (int, float)) for t in attempts):
         raise ValueError("Invalid attempt history")
@@ -104,7 +129,7 @@ def check(root, port, dry_run=False):
     tmp = data / ".keeper-state.tmp"
     tmp.write_text(json.dumps(recent + [now]), encoding="utf-8")
     tmp.replace(state)
-    if hold.exists():
+    if hold_status(hold, now) == "held":
         return "held"
     if wait_ready(launch(root, port), port):
         state.unlink(missing_ok=True)
@@ -135,11 +160,12 @@ def main():
     if not 1 <= args.port <= 65535:
         parser.error("invalid port")
     root = args.root.resolve()
+    result = dict(port=args.port, dryRun=args.dry_run)
     try:
-        action = check(root, args.port, args.dry_run)
+        action = check(root, args.port, args.dry_run, result)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         action = "error-" + type(exc).__name__
-    result = dict(port=args.port, action=action, dryRun=args.dry_run)
+    result["action"] = action
     line = json.dumps(result)
     if not args.dry_run:
         log_result(root / "data" / "keeper.log", line)

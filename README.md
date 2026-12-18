@@ -603,6 +603,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_task.ps1 -K
 
 일부러 끌 때는 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stop_jin.ps1`을 사용하세요. 중지 표시(`data/keeper-hold.local.json`)가 남아 자동 복구를 쉽니다. 직접 허브를 다시 켜면 다음 정상 확인 때 표시가 지워집니다. 확인 기록은 `data/keeper.log`에 남습니다.
 
+재시작에 실패해 `restart` 표시가 남으면 표시를 만든 시각부터 15분 뒤에 자동 복구를 재개하고 `stale-restart-hold`를 기록합니다. 수동 중지(`stop`)에는 시간 제한이 없습니다. 표시 파일을 읽을 수 없으면 자동으로 켜지 않습니다.
+
 **안전 (v5.4 에서도 그대로)**
 - 워커는 **이 PC 안에서 읽고 만드는 일만** 합니다. 게시 · 전송 · 결제 같은 외부 행동은 하지 않고 `dry-run` 으로 남깁니다.
 - 원천이 일부만 모여 PR 카드가 크게 줄면(40% 미만) **기존 `data/live-state.json` 을 그대로 둡니다** (`source_gap` 안전 폴백).

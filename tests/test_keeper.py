@@ -1,5 +1,6 @@
 """JinKeeper decisions use fake connections and processes only."""
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
 import tempfile
@@ -81,6 +82,48 @@ class KeeperTests(unittest.TestCase):
         self.hold.touch()
         self.assertEqual(self.check(), "held")
         self.assertTrue(self.hold.exists())
+        self.spawn.assert_not_called()
+
+    def write_hold(self, reason, minutes):
+        at = datetime.fromtimestamp(1800000000 - minutes * 60, timezone.utc)
+        stamp = at.strftime("%Y-%m-%dT%H:%M:%S.1234567+00:00")
+        self.hold.write_text(json.dumps(dict(reason=reason, at=stamp)), encoding="utf-8")
+
+    def test_recent_restart_and_manual_stop(self):
+        with patch.object(keeper.time, "time", return_value=1800000000):
+            for reason, minutes in [("restart", 14), ("stop", 120)]:
+                with self.subTest(reason=reason):
+                    self.write_hold(reason, minutes)
+                    self.assertEqual(self.check(), "held")
+        self.spawn.assert_not_called()
+        self.assertFalse(self.state.exists())
+
+    def test_stale_restart_starts_and_logs(self):
+        self.write_hold("restart", 16)
+        self.spawn.return_value.poll.return_value = None
+        self.spawn.side_effect = lambda *a, **kw: self.healthy() or self.spawn.return_value
+        with patch.object(keeper.time, "time", return_value=1800000000), \
+                patch.object(sys, "argv", ["keeper", "--root", str(self.root), "--port", "8781"]), \
+                patch("builtins.print"):
+            self.assertEqual(keeper.main(), 0)
+        self.spawn.assert_called_once()
+        result = json.loads((self.data / "keeper.log").read_text().split(" ", 1)[1])
+        self.assertEqual(result["action"], "started")
+        self.assertEqual(result["reason"], "stale-restart-hold")
+
+    def test_broken_or_locked_hold(self):
+        for content in ['{"reason":', '{"reason":"restart","at":"bad"}', 'null']:
+            self.hold.write_text(content, encoding="utf-8")
+            self.assertEqual(self.check(), "held")
+        with patch.object(Path, "read_text", side_effect=PermissionError):
+            self.assertEqual(self.check(), "held")
+        self.spawn.assert_not_called()
+
+    def test_stop_during_reservation_blocks_launch(self):
+        self.write_hold("restart", 16)
+        with patch.object(keeper.time, "time", return_value=1800000000), \
+                patch.object(Path, "replace", side_effect=lambda _: self.write_hold("stop", 0)):
+            self.assertEqual(self.check(), "held")
         self.spawn.assert_not_called()
 
     def test_health_clears_hold_except_dry_run(self):
