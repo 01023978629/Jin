@@ -176,13 +176,14 @@ def pr_refs(text):
 
     for _, kind, repo, num in found:
         put(repo, num, _pull_url(repo, num))
-    return out[:MAX_LINKED_PRS]
+    return out[-MAX_LINKED_PRS:]          # 글이 길면 오래된 것이 아니라 최신 PR 을 남깁니다
 
 
 def note_pr_refs(room, text):
     """답 · 요청 · 수정 요청 글에 있는 PR 참조를 작업방에 남깁니다(방마다 MAX_LINKED_PRS 까지 · 중복 없이).
 
-    저장소를 모르던 참조(PR #12)에 나중에 주소가 오면 같은 번호의 그 자리에 저장소를 채웁니다."""
+    저장소를 모르던 참조(PR #12)에 나중에 주소가 오면 같은 번호의 그 자리에 저장소를 채웁니다.
+    방이 길어져 MAX_LINKED_PRS 를 넘으면 오래된 참조가 아니라 최신 참조가 남습니다."""
     links = room.get("linkedPrs")
     if not isinstance(links, list):
         links = room["linkedPrs"] = []
@@ -198,8 +199,9 @@ def note_pr_refs(room, text):
                     have["url"] = ref["url"]
                 break
         else:
-            if len(links) < MAX_LINKED_PRS:
-                links.append(dict(ref))
+            if len(links) >= MAX_LINKED_PRS:
+                links.pop(0)                   # 가득 찼으면 가장 오래된 참조를 빼고 최신을 붙입니다
+            links.append(dict(ref))
     return links
 
 

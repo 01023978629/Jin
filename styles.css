@@ -2050,6 +2050,10 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .wd-clear svg{width:14px;height:14px;flex:none}
 .wd-quiet{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2)}
 .wd-quiet .sb-select{min-width:82px}
+.wd-sum{margin:8px 0 2px}
+.wd-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.wd-details{margin-top:8px}
+.wd-details[hidden]{display:none}
 .bf-block{margin:10px 0 0;padding:10px 12px;border-radius:12px;background:#f7f9fc;border:1px solid var(--line)}
 .bf-head{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--ink)}
 .bf-head b{font-weight:700}
@@ -2057,6 +2061,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .bf-tag{margin-left:auto;font-size:10.5px;font-weight:700;color:var(--ink-3);background:#eef1f6;
   border-radius:999px;padding:2px 8px}
 .bf-tag.on{color:var(--green);background:var(--green-soft)}
+.bf-tag.queued{color:var(--amber);background:var(--amber-soft)}
+.bf-tag.off{color:var(--ink-2);background:#e6eaf1}
 .bf-text{margin:8px 0 0;font-family:inherit;font-size:11.5px;line-height:1.6;color:var(--ink-2);
   white-space:pre-wrap;word-break:break-word}
 .bf-foot{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}

@@ -609,6 +609,11 @@ class Watchdog:
             quiet = in_quiet(now, st["quietStart"], st["quietEnd"])
             by_key = dict((i["key"], i) for i in issues if i.get("key"))
 
+            # 카톡봇이 꺼져 요청만 넣어 둔 알림 중, 봇이 켜져 요청 파일을 처리한 것을 보냄으로 승격합니다.
+            promoted = self._promote_queued(doc, now)
+            if promoted:
+                self._log("자동 감시 — 카톡봇이 처리한 대기 알림 %d건을 보냄으로 바꿨어요" % promoted)
+
             # 밤 쉬는 시간이 끝나면, 그동안 모아 둔 알림을 한 장으로 요약해 한 번만 보냅니다.
             if not quiet:
                 self._flush_quiet(doc, st, by_key, now, res)
@@ -646,8 +651,9 @@ class Watchdog:
                     continue
                 have["count"] = int(have.get("count") or 0) + 1
                 # 알림 열쇠는 '이번에 문제가 생긴 때 + 차례' — 문제가 풀렸다 다시 생기면 새 열쇠가 됩니다.
-                sent = self._notify(issue, "%s-%d" % (have.get("firstAt") or res["at"], have["count"]))
-                self._record_send(doc, have, sent, res, now)
+                token = "%s-%d" % (have.get("firstAt") or res["at"], have["count"])
+                sent = self._notify(issue, token)
+                self._record_send(doc, have, sent, res, now, "watchdog:%s:%s" % (key, token))
 
             resolved = []
             for key in list(alerts):
@@ -685,10 +691,55 @@ class Watchdog:
         return res
 
     # ── 알림 넣기 ──
-    def _record_send(self, doc, have, sent, res, now):
+    def _notice_file(self, key):
+        """보낸 기록(rooms-kakao-notify.json)에 남은 이 열쇠의 요청 파일 이름 — 모르면 ''."""
+        if kakaobot_notify is None or not hasattr(kakaobot_notify, "notice_file"):
+            return ""
+        try:
+            return kakaobot_notify.notice_file(self.data, key) or ""
+        except Exception:                      # noqa: BLE001
+            return ""
+
+    def _notice_pending(self, name=""):
+        """요청 폴더에 아직 처리되지 않은 알림 파일이 남았는지 — 폴더를 못 찾으면 True."""
+        if kakaobot_notify is None or not hasattr(kakaobot_notify, "requests_dir"):
+            return True
+        try:
+            folder = kakaobot_notify.requests_dir(self.notify_dirs)
+            return kakaobot_notify.notice_pending(folder, name)
+        except Exception:                      # noqa: BLE001
+            return True
+
+    def _promote_queued(self, doc, now):
+        """카톡봇이 꺼져 요청만 넣어 둔 알림(queued) 중, 봇이 켜져 요청 파일을 처리한 것을 보냄으로 승격합니다.
+
+        카톡봇은 알림을 하고 나면 요청 파일을 requests\\done 으로 옮깁니다 — 봇이 켜져 있고 그 파일이
+        요청 폴더에 없으면 간 것이므로 sentAt 을 채워 queuedCount 가 풀리게 합니다.
+        폴더를 확인하지 못하면 보냈다고 적지 않습니다. 돌려주는 값: 승격한 건수.
+        """
+        if not self._bot_ready():
+            return 0
+        alerts = doc.get("alerts") if isinstance(doc.get("alerts"), dict) else {}
+        waiting = [a for a in alerts.values()
+                   if isinstance(a, dict) and a.get("queuedAt") and not a.get("sentAt")]
+        if not waiting:
+            return 0
+        stamp = now_iso(now)
+        done = 0
+        for rec in waiting:
+            if self._notice_pending(str(rec.get("queuedFile") or "")):
+                continue                       # 아직 처리 안 된 요청 파일이 남아 있습니다
+            rec["sentAt"] = stamp
+            rec["delivery"] = "sent"
+            done += 1
+        return done
+
+    def _record_send(self, doc, have, sent, res, now, key=""):
         """알림 한 장의 결과를 기록 — 실제로 못 간 알림은 sentAt(보냄)으로 적지 않습니다."""
         if sent.get("ok") and not sent.get("skipped"):
             have["queuedAt"] = res["at"]
+            have["queuedFile"] = (Path(sent["file"]).name if sent.get("file")
+                                   else (have.get("queuedFile") or ""))
             have["pending"] = False
             if self._bot_ready():
                 have["sentAt"] = res["at"]
@@ -703,6 +754,8 @@ class Watchdog:
         elif sent.get("skipped"):
             # 이미 넣은 알림 — 다시 넣지 않습니다(보냄 기록은 그대로 둡니다).
             have["queuedAt"] = have.get("queuedAt") or res["at"]
+            if not have.get("queuedFile"):
+                have["queuedFile"] = self._notice_file(key)
             have["pending"] = False
             if not have.get("sentAt") and self._bot_ready():
                 have["sentAt"] = res["at"]
@@ -763,12 +816,15 @@ class Watchdog:
         if not text:
             return
         stamp = now_iso(now)
-        sent = self._send_text(text, "watchdog:quiet:%s-%s" % (hour_key(now), len(keep)))
+        digest_key = "watchdog:quiet:%s-%s" % (hour_key(now), len(keep))
+        sent = self._send_text(text, digest_key)
         if not sent.get("ok"):
             doc["quietHeld"] = keep                  # 못 넣었으면 다음 점검에 다시
             self._log_once("밤사이 알림을 넣지 못했어요 (%s)" % sent.get("why", ""))
             return
         delivered = self._bot_ready()
+        digest_file = (Path(sent["file"]).name if sent.get("file")
+                       else self._notice_file(digest_key))
         if not sent.get("skipped"):
             self._bump_hour(doc, now)
             res["notified"] += 1
@@ -780,6 +836,7 @@ class Watchdog:
             if rec is None:
                 continue
             rec["queuedAt"] = rec.get("queuedAt") or stamp
+            rec["queuedFile"] = digest_file or rec.get("queuedFile") or ""
             rec["sentAt"] = stamp if delivered else ""
             rec["delivery"] = "sent" if delivered else "queued"
             rec["pending"] = False

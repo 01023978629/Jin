@@ -190,6 +190,38 @@ class BriefingCheckTest(DoctorCase):
         row = doctor.check_briefing(health)
         self.assertIn("카톡은 미리보기만", row["detail"])
 
+    def test_queued_today_shows_kakaobot_waiting(self):
+        health = json.loads(json.dumps(self.HEALTH))
+        health["briefing"]["sentToday"] = {"morning": "", "evening": ""}
+        health["briefing"]["queuedToday"] = {"morning": "", "evening": iso(5)}
+        row = doctor.check_briefing(health)
+        self.assertIn("아침 06:17 대기", row["detail"])
+        self.assertIn("저녁 18:00 카톡봇 대기", row["detail"])
+        self.assertNotIn("저녁 18:00 보냄", row["detail"])
+
+    def test_step_off_shows_from_off_list_or_stepoff_dict(self):
+        for key, value in (("off", ["morning"]), ("stepOff", {"morning": True, "evening": False})):
+            health = json.loads(json.dumps(self.HEALTH))
+            health["briefing"][key] = value
+            row = doctor.check_briefing(health)
+            self.assertEqual(row["status"], "ok", row)
+            self.assertIn("아침 06:17 단계 꺼짐", row["detail"])
+            self.assertIn("저녁 18:00 대기", row["detail"])
+
+    def test_off_comes_before_queued_and_sent(self):
+        """단계 꺼짐 → 카톡봇 대기 → 보냄 → 대기 순으로 판정합니다."""
+        health = {"briefing": {
+            "enabled": True, "sendKakao": True,
+            "times": {"morning": "06:17", "evening": "18:00"},
+            "sentToday": {"morning": iso(300), "evening": ""},
+            "queuedToday": {"morning": iso(5), "evening": iso(4)},
+            "off": ["morning"],
+            "lastTickAt": iso(1)}}
+        row = doctor.check_briefing(health)
+        self.assertIn("아침 06:17 단계 꺼짐", row["detail"])
+        self.assertIn("저녁 18:00 카톡봇 대기", row["detail"])
+        self.assertNotIn("아침 06:17 보냄", row["detail"])
+
     def test_off(self):
         row = doctor.check_briefing({"briefing": {"enabled": False}})
         self.assertEqual(row["status"], "warn")

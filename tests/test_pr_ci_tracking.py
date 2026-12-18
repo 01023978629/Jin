@@ -163,6 +163,20 @@ class LiveStateTest(unittest.TestCase):
         local = [o for o in self.build(public=False)["outputs"] if o["repo"] == "mm-kakaobot"]
         self.assertIn("고객 글에서 읽은 내용 정리", [o["title"] for o in local])
 
+    def test_public_build_hides_private_repo_branch_names(self):
+        """공개본에서는 비공개 저장소 PR 의 작업 브랜치 이름(headRefName)도 가립니다."""
+        self.write_sources()
+        default = [o for o in self.build()["outputs"] if o["repo"] == "mm-kakaobot"]
+        opened = [o for o in default if o["prNumber"] == "4"][0]
+        self.assertEqual(opened["pr"]["head"], "private-branch")
+        self.assertNotIn("pickle/kakao-pr", json.dumps(self.build(), ensure_ascii=False))
+        public = [o for o in self.build(public=True)["outputs"] if o["repo"] == "mm-kakaobot"]
+        self.assertEqual([o["pr"]["head"] for o in public if o["prNumber"] == "4"], ["private-branch"])
+        self.assertNotIn("pickle/kakao-pr", json.dumps(self.build(public=True), ensure_ascii=False))
+        # 이 PC 화면용(live-state.local.json)만 브랜치 이름 그대로
+        local = [o for o in self.build(public=False)["outputs"] if o["repo"] == "mm-kakaobot"]
+        self.assertIn("pickle/kakao-pr", [o["pr"]["head"] for o in local])
+
 
 class BuildCliDefaultTest(unittest.TestCase):
     """명령줄 기본값 — 그냥 돌리면 공개본(비공개 저장소 PR 제목 가림), `--local` 이면 PC 화면용."""
@@ -175,6 +189,7 @@ class BuildCliDefaultTest(unittest.TestCase):
         github = {"collectedAt": "2026-12-18T09:00+09:00",
                   "repos": {KAKAO: {"prs": [{"number": 4, "title": "고객 글에서 읽은 내용 정리",
                                               "state": "OPEN", "createdAt": "2026-12-18T00:10:00Z",
+                                              "headRefName": "pickle/kakao-pr",
                                               "url": "https://github.com/%s/pull/4" % KAKAO}]}},
                   "jinCommits": []}
         (self.src / "github.json").write_text(json.dumps(github, ensure_ascii=False), encoding="utf-8")
@@ -200,6 +215,15 @@ class BuildCliDefaultTest(unittest.TestCase):
 
     def test_local_keeps_titles(self):
         self.assertEqual(self.titles(self.run_cli("--local")), ["고객 글에서 읽은 내용 정리"])
+
+    def test_public_cli_masks_private_branch_names(self):
+        for args in ((), ("--public",)):
+            doc = self.run_cli(*args)
+            heads = [o["pr"]["head"] for o in doc["outputs"] if o["repo"] == "mm-kakaobot"]
+            self.assertEqual(heads, ["private-branch"])
+            self.assertNotIn("pickle/kakao-pr", json.dumps(doc, ensure_ascii=False))
+        local = [o["pr"]["head"] for o in self.run_cli("--local")["outputs"] if o["repo"] == "mm-kakaobot"]
+        self.assertEqual(local, ["pickle/kakao-pr"])
 
 
 class RoomsPrLinkTest(unittest.TestCase):
@@ -262,6 +286,24 @@ class RoomsPrLinkTest(unittest.TestCase):
         many = " ".join("https://github.com/a/b/pull/%d" % n for n in range(1, 21))
         room = self.store.submit_answer("r1", many, 1)
         self.assertEqual(len(room["linkedPrs"]), rooms.MAX_LINKED_PRS)
+        # 20개가 한 글에 있으면 오래된 1~8 이 아니라 최신 9~20 이 남습니다
+        self.assertEqual([p["number"] for p in room["linkedPrs"]],
+                         [str(n) for n in range(9, 21)])
+
+    def test_cap_keeps_the_latest_refs_when_the_room_grows(self):
+        """방이 길어져 12개를 넘으면 오래된 참조가 빠지고 최신 참조가 남습니다."""
+        room = {"linkedPrs": []}
+        for n in range(1, 16):
+            rooms.note_pr_refs(room, "https://github.com/a/b/pull/%d" % n)
+        nums = [p["number"] for p in room["linkedPrs"]]
+        self.assertEqual(len(nums), rooms.MAX_LINKED_PRS)
+        self.assertEqual(nums, [str(n) for n in range(4, 16)])
+        self.assertEqual(nums[-1], "15")
+        for old in ("1", "2", "3"):
+            self.assertNotIn(old, nums)
+        # 긴 글 하나에서도 최신 것부터 남습니다
+        refs = rooms.pr_refs(" ".join("https://github.com/a/b/pull/%d" % n for n in range(1, 21)))
+        self.assertEqual([r["number"] for r in refs], [str(n) for n in range(9, 21)])
 
     def test_rooms_without_pr_links_have_empty_list(self):
         self.store.create_room("PR 없음", "그냥 정리해 주세요")

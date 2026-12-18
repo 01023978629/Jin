@@ -243,6 +243,40 @@ class Notifier:
             pass
 
 
+def notice_file(data_dir, key):
+    """보낸 기록(rooms-kakao-notify.json)에 남은 열쇠의 요청 파일 이름 — 모르면 ''."""
+    try:
+        with open(Path(data_dir) / "rooms-kakao-notify.json", encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    rec = doc.get(str(key)) if isinstance(doc, dict) else None
+    if not isinstance(rec, dict):
+        return ""
+    name = str(rec.get("file") or "")
+    return name if name.endswith(".json") else ""
+
+
+def notice_pending(folder, name=""):
+    """요청 폴더에 아직 처리되지 않은 알림 파일이 남아 있는지.
+
+    이름을 알면 그 파일 하나만 봅니다(카톡봇은 하고 나서 요청 파일을 done 폴더로 옮깁니다).
+    이름을 모르면 알림 요청 파일(pickle1-notice-*.json · .result.json 은 뺌)이 하나라도 남았으면 True.
+    폴더를 확인하지 못하면 True — 확인하지 못했을 때는 아직 안 갔다고 봅니다."""
+    if folder is None:
+        return True
+    try:
+        base = Path(folder)
+        if name:
+            return (base / name).exists()
+        for p in base.glob(NOTICE_HEAD + "-*.json"):
+            if not p.name.endswith(".result.json"):
+                return True
+        return False
+    except OSError:
+        return True
+
+
 def send(data_dir, room, answer, dirs=None, log=None):
     """한 번 쓰기 — rooms.py 가 부르는 짧은 길."""
     return Notifier(data_dir, dirs=dirs, log=log).send(room, answer)

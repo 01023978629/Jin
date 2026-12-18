@@ -544,6 +544,48 @@ class ManualTest(Base):
         with self.assertRaises(db.BriefingError):
             br.build_now("noon")
 
+    def test_auto_slot_treats_evening_at_midnight_as_evening(self):
+        """eveningAt="00:00"(0분)을 `or 0` 으로 뭉개지 않고 저녁 슬롯으로 판별합니다."""
+        br = self.make()
+        br.update_settings(evening_at="00:00")
+        self.assertEqual(br.times()[0]["evening"], "00:00")
+        self.assertEqual(br.due_slot(at(hour=0, minute=1)), "evening")
+        doc = br.build_now("auto", now=at(hour=6, minute=30))
+        self.assertEqual(doc["slot"], "evening")
+        self.assertIn("저녁 브리핑", doc["title"])
+
+    def test_queued_briefing_is_promoted_when_bot_processes_the_request(self):
+        """카톡봇이 꺼져 queued 로 남은 브리핑 — 봇이 켜져 요청 파일을 처리하면 보냄으로 바뀝니다."""
+        self.bot("off")
+        br = self.make()
+        res = br.tick(at(hour=6, minute=30))
+        self.assertTrue(res["queued"])
+        files = self.notices()
+        self.assertEqual(len(files), 1)
+        # 봇이 켜졌어도 요청 파일이 요청 폴더에 남아 있으면 queued 그대로입니다
+        self.bot("on")
+        br.tick(at(hour=6, minute=31))
+        st = br.status(at(hour=6, minute=31))
+        self.assertEqual(st["sentToday"]["morning"], "")
+        self.assertTrue(st["queuedToday"]["morning"])
+        # 봇이 요청을 처리해 파일이 요청 폴더에서 사라지면(미처리 파일 없음) 보냄으로 승격합니다
+        done = self.kakao / "data" / "requests" / "done"
+        done.mkdir(exist_ok=True)
+        files[0].replace(done / (files[0].name + ".inflight"))
+        br.tick(at(hour=6, minute=35))
+        st = br.status(at(hour=6, minute=35))
+        self.assertTrue(st["sentToday"]["morning"])
+        self.assertEqual(st["queuedToday"]["morning"], "")
+        state = json.loads((self.data / "briefing-state.json").read_text(encoding="utf-8"))
+        entry = state["sent"]["2026-12-18"]["morning"]
+        self.assertTrue(entry["sentAt"])
+        self.assertEqual(entry["delivery"], "sent")
+        self.assertTrue(state["lastSentAt"])
+        self.assertIn("아침 06:17 보냄", br.detail_text(at(hour=6, minute=40)))
+        # 같은 슬롯을 다시 보내거나 새 요청을 넣지 않습니다
+        self.assertEqual(br.tick(at(hour=9, minute=0))["slot"], "")
+        self.assertEqual(self.notices(), [])
+
 
 class ServerApiTest(unittest.TestCase):
     """/api/health · /api/briefing — 저장소 사본의 server.py 를 --no-worker 로 띄워 확인합니다."""
@@ -705,8 +747,26 @@ class UiTest(unittest.TestCase):
         html = out["html"]
         self.assertIn("카톡봇 꺼짐 — 켜지면 감", html)       # 카톡봇이 꺼져 있어 아직 안 간 브리핑
         self.assertIn("단계 꺼짐 — 자동 발송 안 함", html)     # 시간표에서 4단계를 끈 경우
+        self.assertIn('class="bf-tag queued"', html)
+        self.assertIn('class="bf-tag off"', html)
         self.assertIn("아침 06:17 카톡봇 꺼짐", out["text"])
         self.assertIn("저녁 18:00 단계 꺼짐", out["text"])
+
+    def test_phone_view_shows_queued_and_step_off_tags(self):
+        """휴대폰 보기(보기 전용)에서도 왜 아직 안 갔는지(카톡봇 꺼짐 · 단계 꺼짐) 태그가 보입니다."""
+        out = self.render({"briefing": {
+            "enabled": True, "sendKakao": True, "times": {"morning": "06:17", "evening": "18:00"},
+            "sentToday": {}, "queuedToday": {"morning": "2026-12-18T06:20:00+09:00"},
+            "stepOff": {"morning": False, "evening": True},
+            "latest": {"morning": None, "evening": None}}}, view_only=True)
+        html = out["html"]
+        self.assertIn("카톡봇 꺼짐 — 켜지면 감", html)
+        self.assertIn("단계 꺼짐 — 자동 발송 안 함", html)
+        self.assertIn('class="bf-tag queued"', html)
+        self.assertIn('class="bf-tag off"', html)
+        self.assertIn("아침 06:17 카톡봇 꺼짐", out["text"])
+        self.assertIn("저녁 18:00 단계 꺼짐", out["text"])
+        self.assertNotIn("<button", html)                # 휴대폰 보기에는 바꾸는 버튼이 없습니다
 
     def test_off_and_static_cards(self):
         out = self.render({"briefing": {"enabled": False, "sendKakao": True, "times": {},

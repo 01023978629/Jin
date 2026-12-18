@@ -396,6 +396,11 @@ def build(sources, anchor, now, public=True):
         title = pr.get("title") or ""
         if public and short in PRIVATE_REPOS:
             title = "비공개 저장소 PR"
+        # PR 제목뿐 아니라 작업 브랜치 이름(headRefName)도 비공개 저장소에서는 가립니다
+        # — 브랜치 이름에 고객 이름 · 현장 주소 같은 낱말이 들어갈 수 있습니다.
+        head = pr.get("headRefName") or ""
+        if public and short in PRIVATE_REPOS and head:
+            head = "private-branch"
         when = to_kst(pr.get("mergedAt") if merged else pr.get("createdAt"))
         n = pr.get("number")
         if merged:
@@ -415,7 +420,7 @@ def build(sources, anchor, now, public=True):
             "draft": pr.get("isDraft") is True,
             "pr": {"files": pr.get("changedFiles") or 0, "add": pr.get("additions") or 0,
                    "del": pr.get("deletions") or 0, "checks": checks_of(pr),
-                   "base": pr.get("baseRefName") or "main", "head": pr.get("headRefName") or "",
+                   "base": pr.get("baseRefName") or "main", "head": head,
                    "fileList": []},
         }
 

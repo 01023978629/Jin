@@ -719,9 +719,11 @@ class Briefing:
         entry = {"at": now_iso(now.timestamp()), "key": key, "tryAt": now_iso(now.timestamp()),
                  "ok": bool(res.get("ok")), "why": res.get("why") or "",
                  "skipped": res.get("skipped") or "", "pending": False, "sentAt": "",
-                 "queuedAt": "", "delivery": "pending", "stepOff": doc.get("stepOff") is True}
+                 "queuedAt": "", "queuedFile": "", "delivery": "pending",
+                 "stepOff": doc.get("stepOff") is True}
         if res.get("ok") and not res.get("skipped"):
             entry["queuedAt"] = entry["at"]
+            entry["queuedFile"] = Path(res.get("file") or "").name if res.get("file") else ""
             if self._bot_ready():
                 entry["sentAt"] = entry["at"]            # 카톡봇이 읽어 바로 가는 상태
                 entry["delivery"] = "sent"
@@ -729,6 +731,7 @@ class Briefing:
                 entry["delivery"] = "queued"             # 카톡봇이 꺼져 있음 — 보냄으로 적지 않습니다
         elif res.get("skipped"):
             entry["queuedAt"] = entry["at"]              # 이미 넣은 알림 — 다시 넣지 않습니다
+            entry["queuedFile"] = self._notice_file_name(key)
             entry["delivery"] = "queued"
         else:
             entry["pending"] = True                    # 카톡봇 폴더가 없다 · 못 썼다 — RETRY_SEC 뒤 다시
@@ -756,13 +759,68 @@ class Briefing:
         except Exception:                      # noqa: BLE001 — 모르면 보내지 않은 것으로 봅니다
             return False
 
+    def _notice_file_name(self, key):
+        """보낸 기록(rooms-kakao-notify.json)에 남은 이 열쇠의 요청 파일 이름 — 모르면 ''."""
+        if kakaobot_notify is None or not hasattr(kakaobot_notify, "notice_file"):
+            return ""
+        try:
+            return kakaobot_notify.notice_file(self.data, key) or ""
+        except Exception:                      # noqa: BLE001
+            return ""
+
+    def notice_pending(self, name=""):
+        """요청 폴더에 아직 처리되지 않은 알림 파일이 남았는지 — 폴더를 못 찾으면 True."""
+        if kakaobot_notify is None or not hasattr(kakaobot_notify, "requests_dir"):
+            return True
+        try:
+            folder = kakaobot_notify.requests_dir(self.notify_dirs)
+            return kakaobot_notify.notice_pending(folder, name)
+        except Exception:                      # noqa: BLE001
+            return True
+
+    def promote_queued(self, now=None):
+        """카톡봇이 꺼져 요청만 넣어 둔(queued) 브리핑 중, 봇이 켜져 요청 파일을 처리한 것을 '보냄'으로 승격합니다.
+
+        카톡봇은 알림을 하고 나면 요청 파일을 requests\\done 으로 옮깁니다 — 봇이 켜져 있고 그 파일이
+        요청 폴더에 없으면 간 것이므로 sentAt · delivery='sent' 로 갱신하고 lastSentAt 도 채웁니다.
+        폴더를 확인하지 못하면 보냈다고 적지 않습니다. 돌려주는 값: 승격한 건수.
+        """
+        if not self._bot_ready():
+            return 0
+        now = now or datetime.fromtimestamp(float(self.clock()), KST)
+        stamp = now_iso(now.timestamp())
+        done = 0
+        with self.lock:
+            st = self.state()
+            days = st.get("sent") if isinstance(st.get("sent"), dict) else {}
+            for day in days.values():
+                if not isinstance(day, dict):
+                    continue
+                for slot in SLOTS:
+                    entry = day.get(slot)
+                    if not isinstance(entry, dict):
+                        continue
+                    if not entry.get("queuedAt") or entry.get("sentAt"):
+                        continue                    # 이미 보냈거나 대기 중이 아닙니다
+                    if self.notice_pending(str(entry.get("queuedFile") or "")):
+                        continue                    # 아직 요청 파일이 남아 있습니다
+                    entry["sentAt"] = stamp
+                    entry["delivery"] = "sent"
+                    st["lastSentAt"] = stamp
+                    done += 1
+            if done:
+                self._save_state(st)
+        return done
+
     def build_now(self, slot="auto", send=False, now=None):
         """화면 [지금 브리핑 만들기] · [카톡으로 받기] — auto 면 지금 슬롯을 고릅니다."""
         now = now or datetime.fromtimestamp(float(self.clock()), KST)
         if slot in (None, "", "auto"):
             times, _source, _off = self.times(now)
             cur = now.hour * 60 + now.minute
-            slot = "evening" if cur >= (_hhmm(times.get("evening")) or 0) else "morning"
+            ev = _hhmm(times.get("evening"))
+            # 00:00(0분)도 진짜 저녁 시각입니다 — `or 0` 으로 뭉개면 자정 설정이 깨집니다
+            slot = "evening" if (ev is not None and cur >= ev) else "morning"
         if slot not in SLOTS:
             raise BriefingError("bad_slot", "slot 은 morning · evening · auto 중 하나여야 합니다")
         if send:
@@ -802,6 +860,10 @@ class Briefing:
     def tick(self, now=None):
         """한 번 살펴보고, 시각이 된 슬롯이 있으면 만들어 카톡으로 한 번 보냅니다."""
         now = now or datetime.fromtimestamp(float(self.clock()), KST)
+        try:
+            self.promote_queued(now)           # 카톡봇이 켜져 요청을 처리한 대기 브리핑을 보냄으로
+        except Exception as e:                 # noqa: BLE001 — 승격을 못 해도 브리핑은 돕니다
+            self._log_once("카톡봇 대기 브리핑 상태를 살피지 못했어요 (%s)" % type(e).__name__)
         st = self.settings()
         res = {"at": now_iso(now.timestamp()), "enabled": st["enabled"] is True,
                "sendKakao": st["sendKakao"] is True, "slot": "", "sent": False, "queued": False,

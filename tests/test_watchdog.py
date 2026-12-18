@@ -480,6 +480,57 @@ class QuietTest(Base):
         self.assertNotIn("604", text)
         self.assertLessEqual(len(text), watchdog.ALERT_MAX)
 
+    def test_equal_quiet_times_turn_quiet_off_and_release_held_once(self):
+        """밤사이 모아 둔 알림이 있는 상태에서 시작 = 끝으로 밤 쉬는 시간을 끄면 한 장만 보냅니다."""
+        wd = self.night()
+        wd.tick(self.at(23, 30))
+        self.assertEqual(wd.status(self.at(23, 30))["quietHeld"], 2)
+        st = wd.update_settings(quiet_start="12:00", quiet_end="12:00")
+        self.assertEqual((st["quietStart"], st["quietEnd"]), ("12:00", "12:00"))
+        self.assertIs(wd.status(self.at(23, 40))["quietOn"], False)
+        res = wd.tick(self.at(23, 40))
+        self.assertTrue(res["digest"])
+        self.assertEqual(res["notified"], 1)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(wd.status(self.at(23, 40))["quietHeld"], 0)
+        # 다시 점검해도 같은 요약을 또 보내지 않습니다
+        again = wd.tick(self.at(23, 45))
+        self.assertFalse(again["digest"])
+        self.assertEqual(again["notified"], 0)
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_flush_digest_capped_waits_next_hour_and_sends_only_once(self):
+        """아침 첫 요약이 한 시간 상한에 걸리면 다음 시간으로 미루고, 그때 한 장만 보냅니다."""
+        wd = self.watch(drive=Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"}))
+        wd.update_settings(max_per_hour=1, cooldown_min=180, quiet_start="12:15", quiet_end="12:45")
+        # 12:05 — 아직 조용한 시간 전: 드라이브 문제 하나를 알려 12시 칸을 다 씁니다
+        res = wd.tick(self.at(12, 5))
+        self.assertEqual(res["notified"], 1)
+        self.assertEqual(len(self.notices()), 1)
+        # 12:16 — 조용한 시간: 새로 생긴 텔레그램 문제를 모아 둡니다
+        wd.telegram = Fake({"configured": True, "lastError": "중계 오류"})
+        res = wd.tick(self.at(12, 16))
+        self.assertEqual(res["held"], 1)
+        self.assertEqual(wd.status(self.at(12, 16))["quietHeld"], 1)
+        # 12:46 — 조용한 시간은 끝났지만 12시 상한이 이미 찼습니다: 보내지 않고 다음 시간으로
+        res = wd.tick(self.at(12, 46))
+        self.assertFalse(res["digest"])
+        self.assertEqual(res["notified"], 0)
+        self.assertGreaterEqual(res["capped"], 1)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(wd.status(self.at(12, 46))["quietHeld"], 1)
+        # 13:01 — 다음 시간이 되자 한 장으로 한 번만 나갑니다
+        res = wd.tick(self.at(13, 1))
+        self.assertTrue(res["digest"])
+        self.assertEqual(res["notified"], 1)
+        self.assertEqual(len(self.notices()), 2)
+        self.assertEqual(wd.status(self.at(13, 1))["quietHeld"], 0)
+        # 조금 뒤 다시 점검해도 같은 요약을 또 보내지 않습니다
+        res = wd.tick(self.at(13, 5))
+        self.assertFalse(res["digest"])
+        self.assertEqual(res["notified"], 0)
+        self.assertEqual(len(self.notices()), 2)
+
 
 class DeliveryTest(Base):
     """카톡봇이 꺼져 있어 요청만 넣은 알림은 보냄(sentAt)으로 적지 않고 queued 로 남깁니다."""
@@ -508,6 +559,32 @@ class DeliveryTest(Base):
         self.assertEqual(res["queued"], 0)
         self.assertTrue(wd.state()["alerts"]["conn:pickle-drive"]["sentAt"])
         self.assertEqual(wd.status()["queuedCount"], 0)
+
+    def test_queued_alert_is_promoted_when_bot_processes_the_request(self):
+        """카톡봇이 꺼져 queued 로 남은 알림 — 봇이 켜져 요청 파일을 처리하면 보냄으로 바뀝니다."""
+        bot = {"found": True, "state": "off", "paused": False}
+        wd = self.watch(drive=self.drive_down(), kakaobot=lambda: bot)
+        res = wd.tick(self.now)
+        self.assertEqual(res["queued"], 1)
+        self.assertEqual(wd.status()["queuedCount"], 1)
+        files = self.notices()
+        self.assertEqual(len(files), 1)
+        # 봇이 켜졌어도 요청 파일이 아직 요청 폴더에 남아 있으면 queued 그대로입니다
+        bot["state"] = "on"
+        self.assertEqual(wd.tick(self.now + 30)["notified"], 0)
+        self.assertEqual(wd.status()["queuedCount"], 1)
+        self.assertEqual(wd.state()["alerts"]["conn:pickle-drive"]["sentAt"], "")
+        # 봇이 요청을 처리해 파일을 done 폴더로 옮겨 가면(미처리 파일 없음) 보냄으로 승격합니다
+        done = self.kakao / "data" / "requests" / "done"
+        done.mkdir(exist_ok=True)
+        (self.kakao / "data" / "requests" / files[0]).replace(done / (files[0] + ".inflight"))
+        res = wd.tick(self.now + 60)
+        self.assertEqual(res["notified"], 0)            # 같은 알림을 또 넣지 않습니다
+        alert = wd.state()["alerts"]["conn:pickle-drive"]
+        self.assertTrue(alert["sentAt"])
+        self.assertEqual(alert["delivery"], "sent")
+        self.assertEqual(wd.status()["queuedCount"], 0)
+        self.assertEqual(self.notices(), [])              # 새 요청 파일도 생기지 않았습니다
 
     def test_paused_bot_is_not_sent(self):
         wd = self.watch(drive=self.drive_down(),
@@ -714,10 +791,10 @@ def js_function(name):
 class UiTest(unittest.TestCase):
     """설정 카드 · 상단 배지 — 상태에 맞는 HTML 이 나오는지 (브라우저 없이 node 로 함수만)."""
 
-    def render(self, health, state="server"):
+    def render(self, health, state="server", more=False):
         lines = [
-            "var BK = { state: %s, watchdogBusy: false, health: %s };"
-            % (json.dumps(state), json.dumps(health, ensure_ascii=False)),
+            "var BK = { state: %s, watchdogBusy: false, watchdogMore: %s, health: %s };"
+            % (json.dumps(state), "true" if more else "false", json.dumps(health, ensure_ascii=False)),
             "function viewOnly() { return false; }",
             "function el() { return null; }",
             "function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;')"
@@ -795,6 +872,34 @@ class UiTest(unittest.TestCase):
         out = self.render({"watchdog": None}, state="static")
         self.assertIn("server.py 를 켜면 자동 감시", out["html"])
         self.assertEqual(out["none"], "서버를 켜면 쓸 수 있어요")
+
+    def test_details_are_collapsed_by_default_and_toggle_opens_them(self):
+        w = {"watchdog": {"enabled": True, "count": 0, "summary": "이상 없음",
+                          "staleMin": 30, "cooldownMin": 60, "maxPerHour": 3,
+                          "quietOn": True, "quietStart": "23:00", "quietEnd": "07:00",
+                          "lastTickAt": "2026-12-18T09:00:00+09:00", "issues": []}}
+        out = self.render(w)
+        html = out["html"]
+        self.assertIn('data-act="watchdog-more"', html)
+        self.assertIn('aria-expanded="false"', html)
+        self.assertIn('id="wd-details" class="wd-details" hidden', html)
+        self.assertIn("세부 설정 펼치기", html)
+        self.assertIn("현재 기준 — 멈춤 <b>30분</b> · 같은 문제 다시 알림 <b>60분</b> · 한 시간 <b>3건</b> · 밤 <b>23:00~07:00 조용히</b>", html)
+        # 펼치면 세부 설정이 보입니다
+        opened = self.render(w, more=True)["html"]
+        self.assertIn('aria-expanded="true"', opened)
+        self.assertNotIn('id="wd-details" class="wd-details" hidden', opened)
+        self.assertIn("세부 설정 접기", opened)
+        self.assertIn('data-act="watchdog-stale"', opened)
+        self.assertIn('aria-checked="true"', opened)         # 감시 · 밤에는 조용히 · 조용한 시간까지
+
+
+class MoreToggleWiringTest(unittest.TestCase):
+    def test_more_button_is_wired(self):
+        self.assertIn('data-act="watchdog-more"', APP)
+        self.assertIn("case 'watchdog-more': bkWatchdogMore(); break;", APP)
+        self.assertIn("function bkWatchdogMore()", APP)
+        self.assertIn("watchdogMore: false", APP)
 
 
 if __name__ == "__main__":
