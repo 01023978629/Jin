@@ -1704,9 +1704,9 @@ def briefing_sync(timeout):
             result.update(ok=False, reason="busy")
             return
         try:
-            result.update(do_sync(quick=True, deadline=deadline))
+            result.update(do_sync(quick=False, deadline=deadline))
         except Exception as exc:
-            record_swallowed_error("briefing.quick_sync", exc)
+            record_swallowed_error("briefing.sync", exc)
             result.update(ok=False, reason="failed")
         finally:
             SYNC_LOCK.release()
@@ -1728,7 +1728,7 @@ def do_sync(days=14, quick=False, deadline=None):
         add_log("sync", "원천 수집 시작", "collect_live_sources.py --days %d" % days)
         ok, out, err, ms = run_cmd(
             [sys.executable, str(SCRIPTS / "collect_live_sources.py"), "--out", "sources", "--days", str(days)],
-            timeout=300)
+            timeout=300 if deadline is None else min(300, max(0, deadline - time.monotonic())))
         steps.append({"step": "collect", "ok": ok, "ms": ms, "out": tail(out, 400), "err": tail(err, 400)})
         saved = len([l for l in out.splitlines() if l.strip().startswith("saved")])
         failed = len([l for l in out.splitlines() if l.strip().startswith("!")])

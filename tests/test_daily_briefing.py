@@ -140,8 +140,28 @@ class BeforeSyncTest(Base):
 
         with mock.patch.object(server, "do_sync", side_effect=refresh) as sync:
             self.check_once("")
-            sync.assert_called_once_with(quick=True, deadline=mock.ANY)
+            sync.assert_called_once_with(quick=False, deadline=mock.ANY)
         self.assertIn("Jin #99", self.notice_texts()[0])
+
+    def test_collection_failure_keeps_old_pr_and_warning(self):
+        with mock.patch.object(server, "add_log"), mock.patch.object(server, "sources_summary"), \
+                mock.patch.object(server, "live_meta"), \
+                mock.patch.object(server, "run_cmd", return_value=(False, "", "error", 1)) as run:
+            self.check_once("collection_failed")
+            run.assert_called_once()
+            self.assertEqual(Path(run.call_args.args[0][1]).name, "collect_live_sources.py")
+            self.assertGreater(run.call_args.kwargs["timeout"], 0)
+            self.assertLessEqual(run.call_args.kwargs["timeout"], 120)
+        self.assertIn("Jin #34", self.notice_texts()[0])
+
+    def test_collection_timeout_uses_remaining_time_and_cap(self):
+        with mock.patch.object(server, "add_log"), mock.patch.object(server, "sources_summary"), \
+                mock.patch.object(server, "live_meta"), mock.patch.object(server.time, "monotonic", return_value=50), \
+                mock.patch.object(server, "run_cmd", return_value=(False, "", "error", 1)) as run:
+            for deadline, expected in [(65, 15), (450, 300), (49, 0), (None, 300)]:
+                with self.subTest(deadline=deadline):
+                    server.do_sync(deadline=deadline)
+                    self.assertEqual(run.call_args.kwargs["timeout"], expected)
 
     def test_threshold_and_missing_timestamp(self):
         self.br.sync = mock.Mock(return_value={"ok": False})
@@ -753,6 +773,8 @@ class ServerApiTest(unittest.TestCase):
     def setUpClass(cls):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.base = test_api.make_copy(Path(cls._tmp.name))
+        # 임시 서버에서 실제 GitHub 수집을 막고 사본의 LIVE로 브리핑합니다.
+        (cls.base / "scripts" / "collect_live_sources.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
         (cls.base / "data" / "briefing.json").write_text('{"note": "FAKE-BRIEFING"}', encoding="utf-8")
         (cls.base / "data" / "briefing-state.json").write_text('{"note": "FAKE-BRIEFING-STATE"}',
                                                                encoding="utf-8")

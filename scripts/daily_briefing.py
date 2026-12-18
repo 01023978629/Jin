@@ -35,7 +35,7 @@
   · 상태 `data/briefing-state.json` — 보낸 기록 · 최근 미리보기 (둘 다 Git 제외 · 정적 서빙 차단)
 
 서버에서는 브리핑 직전 LIVE 기준 시각이 없거나 syncBeforeMin(기본 60분)을 넘으면
-기존 원천으로 빠른 동기화를 한 번 시도합니다. 독립 실행은 저장된 자료만 읽습니다.
+GitHub 원천 수집부터 LIVE 생성까지 한 번 시도합니다. 독립 실행은 저장된 자료만 읽습니다.
 
     python scripts/daily_briefing.py                  # 지금 설정 · 최근 브리핑을 사람이 읽는 줄글
     python scripts/daily_briefing.py --json           # 화면 · API 가 읽는 JSON
