@@ -15,7 +15,7 @@ Python 3 하나로 바로 뜹니다.
   · POST /api/sync            collect_live_sources.py → build_live_state.py 를 실제로 돌려
                               data/live-state.local.json(이 PC 전용, Git 제외)을 새로 만듭니다. 원천(sources/)이 없거나
                               빌드가 실패하면 기존 파일을 지우지 않고 안전하게 폴백합니다.
-  · GET  /api/routines        반복 예약 설정 요약 · 오늘 · 앞으로 7일 · 최근 결과
+  · GET  /api/routines        반복 예약 설정 요약 · 오늘 · 앞으로 7일 · 날짜별 예약 · 최근 결과
   · POST /api/routines/{id}/toggle · /run-now   반복 예약 켜기/끄기 · 지금 한 번 (이 PC 화면만)
   · GET  /api/runtime         브라우저에서 내린 지시 큐 · 승인 결정 · 설정
   · POST /api/runtime         위 상태를 data/runtime-state.json 에 영속 저장 (병합)

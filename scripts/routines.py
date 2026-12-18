@@ -99,6 +99,116 @@ def validate(raw):
                 model=model, promptFile=prompt, timeoutMin=timeout, enabled=enabled)
 
 
+def parse_config(source, report, error):
+    items, valid = [], {}
+    try:
+        doc = json.loads(source)
+        items = doc.get("items") if isinstance(doc, dict) and doc.get("schema") == CONFIG_SCHEMA else doc
+        if not isinstance(items, list):
+            raise ValueError("반복 예약 설정 형식 오류")
+    except (ValueError, RecursionError) as exc:
+        report("config", exc)
+        items = []
+    for index, raw in enumerate(items, 1):
+        rid = raw.get("id") if isinstance(raw, dict) else None
+        key = rid if isinstance(rid, str) and ID.fullmatch(rid) else "#%d" % index
+        try:
+            item = validate(raw)
+            if item["id"] in valid:
+                raise ValueError("id 중복")
+            valid[item["id"]] = (index - 1, item)
+        except ValueError as exc:
+            error("routines.item." + key, exc)
+    return items, valid
+
+
+def display_items(items):
+    return [dict({k: item[k] for k in ITEM_FIELDS}, hasText=bool(item["text"].strip()),
+                 hasCwd=bool(item["cwd"].strip())) for item in items]
+
+
+def display_days(items, runs, anchor, today):
+    monday = anchor - anchor.weekday() * DAY
+    days = []
+    for offset in range((anchor - monday).days + 7):
+        day = monday + offset * DAY
+        key = day.isoformat()
+        records = runs.get(key, {}) if day <= today else {}
+        rows = []
+        for item in items:
+            if not matches(item["rule"], day):
+                continue
+            record = records.get(item["id"])
+            status = ("pending" if day >= today else "") if record is None else record["status"]
+            label = LABELS.get(status, "")
+            rows.append(dict(
+                {k: item[k] for k in ("id", "title", "time", "team", "enabled")},
+                status=status, statusLabel=record.get("statusLabel", label) if record else label,
+                reason=record.get("reason", "") if record else "",
+                manual=record.get("manual", False) if record else False,
+                hasRecord=record is not None,
+            ))
+        days.append(dict(date=key, weekday=WEEKDAYS[day.weekday()], items=rows))
+    return days
+
+
+def read_snapshot(data_dir, anchor, now):
+    """LIVE 파일용 읽기 전용 요약. 스케줄러 복구나 실행 경로를 부르지 않습니다."""
+    def ignore_error(where, exc):
+        pass
+
+    try:
+        source = (data_dir / "routines.local.json").read_bytes()
+    except OSError:
+        source = b"[]"
+    _, valid = parse_config(source, ignore_error, ignore_error)
+    items = sorted((item for _, item in valid.values()), key=lambda item: item["time"])
+    try:
+        state = json.loads((data_dir / "routine-state.local.json").read_bytes())
+    except (OSError, ValueError, RecursionError):
+        state = {}
+    if not isinstance(state, dict) or state.get("schema") != STATE_SCHEMA:
+        state = {}
+    runs, manual = (_snapshot_records(state.get(group), valid) for group in ("runs", "manual"))
+    recent = [r for dates in (runs, manual) for records in dates.values() for r in records.values()
+              if r.get("at") or r.get("updatedAt")]
+    recent = sorted(reversed(recent), key=lambda r: r.get("at") or r["updatedAt"], reverse=True)
+    return dict(items=display_items(items), days=display_days(items, runs, anchor, now.date()),
+                recent=recent[:20])
+
+
+def _snapshot_records(dates, valid):
+    """손상된 항목은 건너뛰고 화면에 필요한 기록 필드만 복사합니다."""
+    clean = {}
+    if not isinstance(dates, dict):
+        return clean
+    for day, records in dates.items():
+        try:
+            if datetime.strptime(day, "%Y-%m-%d").date().isoformat() != day:
+                continue
+        except ValueError:
+            continue
+        if not isinstance(records, dict):
+            continue
+        for rid, record in records.items():
+            if rid not in valid or not isinstance(record, dict):
+                continue
+            status = record.get("status")
+            if not isinstance(status, str) or status not in LABELS:
+                continue
+            fields = {k: record[k] for k in ("statusLabel", "reason", "at", "updatedAt")
+                      if isinstance(record.get(k), str)}
+            try:
+                for value in fields.values():
+                    value.encode("utf-8")
+            except UnicodeError:
+                continue
+            fields.setdefault("statusLabel", LABELS[status])
+            clean.setdefault(day, {})[rid] = dict(fields, id=rid, date=day, status=status,
+                                                  manual=record.get("manual") is True)
+    return clean
+
+
 def atomic_json(path, doc):
     path.parent.mkdir(parents=True, exist_ok=True)
     f = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", suffix=".tmp",
@@ -220,25 +330,7 @@ class Routines:
             return [], {}
         if source == self.config_source:
             return self.config_cache
-        items, valid = [], {}
-        try:
-            doc = json.loads(source)
-            items = doc.get("items") if isinstance(doc, dict) and doc.get("schema") == CONFIG_SCHEMA else doc
-            if not isinstance(items, list):
-                raise ValueError("반복 예약 설정 형식 오류")
-        except (ValueError, RecursionError) as exc:
-            self._report("config", exc)
-            items = []
-        for index, raw in enumerate(items, 1):
-            rid = raw.get("id") if isinstance(raw, dict) else None
-            key = rid if isinstance(rid, str) and ID.fullmatch(rid) else "#%d" % index
-            try:
-                item = validate(raw)
-                if item["id"] in valid:
-                    raise ValueError("id 중복")
-                valid[item["id"]] = (index - 1, item)
-            except ValueError as exc:
-                self.error("routines.item." + key, exc)
+        items, valid = parse_config(source, self._report, self.error)
         self.config_source = source
         self.config_cache = items, valid
         return self.config_cache
@@ -544,8 +636,9 @@ class Routines:
                                             if i["enabled"] and matches(i["rule"], day)]))
             recent = sorted(reversed(self._records()), key=lambda r: r["at"], reverse=True) if self.state else []
             return dict(ok=True, now=now.isoformat(timespec="seconds"), pollSec=POLL_SEC,
-                        items=[dict({k: i[k] for k in ITEM_FIELDS}, hasText=bool(i["text"].strip()),
-                                    hasCwd=bool(i["cwd"].strip())) for i in items],
+                        items=display_items(items),
                         today=dict(date=today, weekday=WEEKDAYS[now.weekday()], items=today_items),
                         upcoming=upcoming,
+                        days=display_days(items, self.state["runs"] if self.state else {},
+                                          now.date(), now.date()),
                         recent=[{k: r[k] for k in RECORD_FIELDS if k in r} for r in recent[:20]])

@@ -135,6 +135,8 @@
          전에는 저장본이 늘 먼저라, 머리글의 동기화 시각만 새것이고 본문은 예전 데이터로 남았습니다.
          대표님이 이 화면에서 바꿔 둔 것(시간표 · 알림 · 일시정지 · 내린 지시)은 이어 붙입니다. */
       if (MODE === 'live' && saved.base !== BASE_SIG) st = carryOwn(st, base);
+      delete st.routines;
+      if (base.routines) st.routines = base.routines;
       if (saved.ui) {
         if (TABS.indexOf(saved.ui.tab) >= 0) ui.tab = saved.ui.tab;
         if (st.loops[saved.ui.date]) ui.date = saved.ui.date;
@@ -199,11 +201,13 @@
 
   function persist() {
     try {
+      var state = Object.assign({}, S);
+      delete state.routines;
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
         v: 6,
         mode: MODE,
         base: BASE_SIG,
-        state: S,
+        state: state,
         ui: { tab: ui.tab, date: ui.date }
       }));
     } catch (e) { /* 시크릿 모드·file:// 제한이면 저장은 건너뜀 */ }
@@ -894,6 +898,42 @@
       '</div>';
   }
 
+  var ROUTINE_TEAMS = { claude: '클로드', pickle1: '피클1', jin: 'Jin' };
+  var ROUTINE_DAYS = { mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일' };
+
+  function routineData() {
+    return (BK.state === 'server' ? BK.routines : S.routines) || {};
+  }
+
+  function routineStatus(item, dateKey, now) {
+    var today = now.slice(0, 10);
+    if (dateKey <= today && item.hasRecord) {
+      return [item.status, item.statusLabel + (item.reason ? ' · ' + item.reason : '')];
+    }
+    if (dateKey < today) return ['', '기록 없음'];
+    if (dateKey > today && !item.enabled) return ['disabled', '꺼짐'];
+    if (dateKey > today || item.time > now.slice(11, 16)) return ['scheduled', '예약'];
+    return ['pending', '대기'];
+  }
+
+  function routineStepRows(dateKey, range) {
+    var data = routineData();
+    var day = (data.days || []).find(function (row) { return row.date === dateKey; });
+    if (!day) return '';
+    var now = data.now || new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString();
+    var rows = day.items.filter(function (item) {
+      var minute = toMin(item.time);
+      return minute >= toMin(range.start) && minute < toMin(range.end);
+    }).map(function (item) {
+      var status = routineStatus(item, dateKey, now);
+      return '<li class="routine-row' + (item.enabled ? '' : ' off') + '" data-routine-id="' + esc(item.id) +
+        '" data-routine-status="' + esc(status[0]) + '"><strong>' + esc(item.title) +
+        '</strong><span>' + esc(ROUTINE_TEAMS[item.team]) + ' · ' + esc(item.time) +
+        '</span><span class="routine-status">' + esc(status[1]) + '</span></li>';
+    }).join('');
+    return rows ? '<ul class="routine-list" aria-label="반복 예약">' + rows + '</ul>' : '';
+  }
+
   function stepCard(dateKey, n, isToday) {
     var meta = stepMeta(n);
     var st = stepStatus(dateKey, n);
@@ -962,6 +1002,7 @@
         '</div>' +
         '<p class="step-desc">' + esc(meta.desc) + ' · 태스크 ' + tasks.length + '개</p>' +
         '<ul class="tasks">' + rows + '</ul>' +
+        routineStepRows(dateKey, range) +
         '<div class="step-actions">' + actions + '</div>' +
       '</article>';
   }
@@ -1968,6 +2009,46 @@
       '<select class="sb-select" data-act="cli-timeout" aria-label="CLI 제한 시간"' + disabled + '>' + timeOptions + '</select></label>';
   }
 
+  function routineRuleLabel(rule) {
+    if (rule === 'daily') return '매일';
+    if (rule.weekdays) {
+      return '매주 ' + Object.keys(ROUTINE_DAYS).filter(function (day) {
+        return rule.weekdays.indexOf(day) >= 0;
+      }).map(function (day) { return ROUTINE_DAYS[day]; }).join('·');
+    }
+    var nth = rule.monthlyNth;
+    return '매달 ' + ['', '첫째', '둘째', '셋째', '넷째', '다섯째'][nth.nth] +
+      ' ' + ROUTINE_DAYS[nth.weekday] + '요일';
+  }
+
+  function routineCard() {
+    var data = routineData();
+    var phone = viewOnly();
+    var offline = BK.state !== 'server';
+    var disabled = phone || offline || BK.routinesBusy ? ' disabled aria-disabled="true"' : '';
+    var rows = (data.items || []).map(function (item) {
+      var last = (data.recent || []).find(function (record) { return record.id === item.id; });
+      var stamp = last && (last.at || last.updatedAt);
+      var result = last ? (stamp ? mdLabel(stamp.slice(0, 10)) + ' ' + stamp.slice(11, 16) + ' · ' : '') +
+        last.statusLabel + (last.reason ? ' · ' + last.reason : '') : '아직 실행 기록 없음';
+      var id = esc(item.id);
+      return '<li class="routine-row"><div class="routine-info"><strong>' + esc(item.title) + '</strong>' +
+        '<small>' + esc(routineRuleLabel(item.rule)) + ' · ' + esc(item.time) + ' · ' +
+        esc(ROUTINE_TEAMS[item.team]) + (item.promptFile ? ' · ' + esc(item.promptFile) : '') + '</small>' +
+        '<small class="routine-result">' + esc(result) + '</small></div>' +
+        '<div class="routine-controls"><button type="button" class="switch" role="switch" aria-checked="' + item.enabled +
+        '" aria-label="' + esc(item.title + ' 반복 예약') + '" data-act="routine-toggle" data-id="' + id + '"' + disabled + '></button>' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-act="routine-run" data-id="' + id + '"' +
+        disabled + '>지금 실행</button></div></li>';
+    }).join('');
+    var hint = phone ? '휴대폰 보기에서는 바꿀 수 없어요 — PC의 Jin 화면에서 해 주세요' :
+      offline && rows ? 'PC 서버에 연결되면 켜기/끄기 · 지금 실행을 할 수 있어요' : '';
+    return '<section class="card routine-card"><div class="card-head"><h2>' + icon('clock') + '반복 예약</h2>' +
+      '<span class="sub">매일 · 요일 · 매달 N번째 요일 정한 시각에 담당에게 넘김</span></div>' +
+      (rows ? '<ul class="routine-list">' + rows + '</ul>' : '<p class="order-hint">반복 예약이 없습니다</p>') +
+      (hint ? '<p class="order-hint">' + hint + '</p>' : '') + '</section>';
+  }
+
   function viewSettings() {
     var st = S.settings;
     var limit = st.limit.threshold;
@@ -2078,6 +2159,7 @@
             '<p class="order-hint">시작 시각을 바꾸면 루프 바와 현재 단계가 바로 따라갑니다. 끈 단계는 루프에서 건너뜁니다.' +
               (BK.state === 'server' ? ' PC 서버의 24시 자동 루프도 이 시간표로 단계를 셉니다.' : ' 서버가 없어 이 브라우저에만 남습니다.') + '</p>' +
           '</section>' +
+          routineCard() +
           '<section class="card">' +
             '<div class="card-head"><h2>' + icon('link') + '연결 상태</h2><span class="sub">' +
               st.connections.filter(function (c) { return c.state !== 'off'; }).length + '개 연결</span></div>' +
@@ -3222,6 +3304,8 @@
     switch (act) {
       case 'sheet-close': closeSheet(); break;
       case 'sync-now': bkSync(); break;
+      case 'routine-toggle': bkRoutineAction(t.getAttribute('data-id'), 'toggle', t.getAttribute('aria-checked') !== 'true'); break;
+      case 'routine-run': bkRoutineAction(t.getAttribute('data-id'), 'run-now'); break;
       case 'log-open': bkOpenLog(); break;
       case 'log-close': bkCloseLog(); break;
       case 'q-cancel': bkQueueAction(t.getAttribute('data-id'), 'cancel'); break;
@@ -3705,6 +3789,11 @@
     accountUsageAt: 0,
     doctor: null,           /* GET /api/doctor 결과 */
     doctorAt: 0,
+    routines: null,
+    routinesAt: 0,
+    routinesVersion: 0,
+    routinesBusy: false,
+    routinesPending: false,
     pollTimer: 0,
     pollBusy: false,
     schedBusy: false,
@@ -3832,6 +3921,7 @@
       bkLoadQueue();
       bkLoadRuns();
       bkLoadAccountUsage();
+      bkLoadRoutines();
       bkPollStart();
       bkLoadDoctor();
       render();
@@ -4181,11 +4271,69 @@
     }).catch(function () { BK.pollBusy = false; });
   }
 
+  function bkRenderRoutines() {
+    if (!BK.routinesPending || !sheet.hidden || bkTyping()) return;
+    BK.routinesPending = false;
+    if (ui.tab === 'loop' || ui.tab === 'settings') render();
+  }
+
+  function bkLoadRoutines(afterAction) {
+    if (BK.state !== 'server' || (BK.routinesBusy && !afterAction)) return Promise.resolve();
+    var version = ++BK.routinesVersion;
+    BK.routinesAt = Date.now();
+    return bkJson('/api/routines').then(function (doc) {
+      if (!doc.ok || version !== BK.routinesVersion) return;
+      var old = BK.routines;
+      var changed = !old || JSON.stringify([old.items, old.days, old.recent]) !==
+        JSON.stringify([doc.items, doc.days, doc.recent]);
+      if (!changed && ui.tab === 'loop') changed = old.now.slice(0, 16) !== doc.now.slice(0, 16);
+      BK.routines = doc;
+      if (changed) BK.routinesPending = true;
+      if (!BK.routinesBusy) bkRenderRoutines();
+    }).catch(function () { /* 다음 폴링에서 다시 읽습니다. */ });
+  }
+
+  function bkRoutineAction(id, action, enabled) {
+    if (viewOnly() || BK.state !== 'server' || BK.routinesBusy) return;
+    BK.routinesBusy = true;
+    ++BK.routinesVersion;  /* 변경 전 시작한 조회 결과는 적용하지 않습니다. */
+    document.querySelectorAll('.routine-controls button').forEach(function (button) {
+      button.disabled = true;
+      button.setAttribute('aria-disabled', 'true');
+    });
+    var toggle = action === 'toggle';
+    var failure = toggle ? '반복 예약을 바꾸지 못했어요' : '반복 예약을 실행하지 못했어요';
+    bkJson('/api/routines/' + encodeURIComponent(id) + '/' + action, {
+      method: 'POST', body: JSON.stringify(toggle ? { enabled: enabled } : {})
+    }).then(function (doc) {
+      if (!doc.ok) {
+        toast(doc.message || failure, 'alert');
+        return;
+      }
+      toast(toggle ? (enabled ? '반복 예약을 켰어요' : '반복 예약을 껐어요') :
+        '지금 실행했어요' + (doc.record && doc.record.statusLabel ? ' · ' + doc.record.statusLabel : ''));
+      return bkLoadRoutines(true);
+    }).catch(function () {
+      toast(failure, 'alert');
+    }).then(function () {
+      BK.routinesBusy = false;
+      if (!viewOnly() && BK.state === 'server') {
+        document.querySelectorAll('.routine-controls button').forEach(function (button) {
+          button.disabled = false;
+          button.removeAttribute('aria-disabled');
+        });
+      }
+      bkRenderRoutines();
+    });
+  }
+
   function bkPollStart() {
     if (BK.pollTimer) return;
     BK.pollTimer = window.setInterval(function () {
       if (BK.state !== 'server' || document.hidden) return;
       bkLoadQueue();
+      bkRenderRoutines();
+      if (Date.now() - BK.routinesAt >= 30000) bkLoadRoutines();
       if (Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
       if (Date.now() - BK.watchdogAt >= 30000) bkLoadWatchdog();
       if (Date.now() - BK.briefingAt >= 60000) bkLoadBriefing();
@@ -5056,6 +5204,7 @@
     window.JIN_META = META;
     S = carryOwn(prev, JSON.parse(JSON.stringify(DEMO)));
     ui.date = (!wasToday && S.loops[keepDate]) ? keepDate : ANCHOR;
+    bkLoadRoutines();
   }
 
   /* 글을 쓰는 중인지 — 쓰는 중에 화면을 갈아엎으면 적던 글이 사라지므로 새 데이터 반영을 잠깐 미룹니다. */

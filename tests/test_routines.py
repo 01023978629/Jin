@@ -283,7 +283,11 @@ class RoutineHttpTest(unittest.TestCase):
             scheduled = dict(id="demo", title="예시", time="10:00", team="jin", date=today,
                              manual=False, status="done", statusLabel="완료", reason="표시만",
                              at=stamp, updatedAt=stamp)
-            routines.atomic_json(state, dict(schema=routines.STATE_SCHEMA, runs={today: {"demo": scheduled}},
+            yesterday = (now.date() - routines.DAY).isoformat()
+            past = dict(scheduled, date=yesterday, status="failed", statusLabel="실패", reason="예시 결과",
+                        at=yesterday + "T10:00:00+09:00")
+            routines.atomic_json(state, dict(schema=routines.STATE_SCHEMA,
+                                             runs={today: {"demo": scheduled}, yesterday: {"demo": past}},
                                              manual={}, note="SECRET-STATE"))
             srv = test_api.ServerProcess(base, worker=False, extra=("--host", "0.0.0.0"))
             try:
@@ -298,6 +302,19 @@ class RoutineHttpTest(unittest.TestCase):
                 self.assertTrue(doc["items"][0]["hasText"] and doc["items"][0]["hasCwd"])
                 self.assertEqual(doc["today"]["items"][0]["status"], "done")
                 self.assertEqual(len(doc["upcoming"]), 7)
+                monday = now.date() - now.weekday() * routines.DAY
+                days = {day["date"]: day for day in doc["days"]}
+                self.assertEqual(list(days), [(monday + n * routines.DAY).isoformat()
+                                              for n in range(now.weekday() + 7)])
+                current, = days[today]["items"]
+                self.assertEqual((current["status"], current["statusLabel"], current["hasRecord"]),
+                                 ("done", "완료", True))
+                future, = days[(now.date() + routines.DAY).isoformat()]["items"]
+                self.assertEqual((future["status"], future["statusLabel"], future["hasRecord"]),
+                                 ("pending", "대기", False))
+                if yesterday in days:
+                    history, = days[yesterday]["items"]
+                    self.assertEqual((history["status"], history["reason"]), ("failed", "예시 결과"))
                 self.assertEqual(doc["recent"][0]["date"], today)
                 self.assertIn("routines.item.bad", json.dumps(srv.json("/api/health")[1]["errors"]))
                 for path in ("routines.local.json", "routine-state.local.json", "routine-prompts/x.md"):

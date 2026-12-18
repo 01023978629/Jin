@@ -394,6 +394,12 @@ Jin 은 그 휴대폰에 온 알림(기본은 카카오톡만)을 받아 PC 화�
 
 POST는 이 PC의 로컬 Jin 화면에서만 받습니다. 다른 기기는 기존 `local_only` 403을 받습니다.
 
+## r11 개발 2 — 주간 루프 · 반복 예약 설정
+
+- 일별 루프에서 주간 날짜를 고르면 예약이 해당 시각의 단계에 표시됩니다. 시간표 시작 시각을 바꾸면 예약도 새 구간을 따릅니다. 지난 날짜에서는 실제 결과나 기록 없음을, 미래 날짜에서는 예약 또는 꺼짐을 봅니다.
+- 루프 규칙 · 설정의 **반복 예약** 카드에서 규칙, 담당, 시각, 최근 결과를 확인하고 PC 서버에 연결한 상태에서 예약을 켜거나 끄고 지금 한 번 실행할 수 있습니다. 휴대폰 보기와 서버가 없는 로컬 LIVE에서는 조회만 가능합니다.
+- `GET /api/routines`의 `days`에는 이번 주 월~일과 오늘부터 6일 뒤까지의 날짜가 들어 있습니다. `--local` LIVE 빌드는 출력 파일과 같은 폴더의 예약 설정·기록을 읽어 기준일의 주간과 기준일부터 6일 뒤까지의 요약을 넣습니다. `--public`에서는 예약 설정 파일을 읽지 않으며 결과에 `routines` 키를 넣지 않습니다. 로컬 요약에는 프롬프트 파일 이름만 표시할 수 있으며 실제 작업 폴더와 프롬프트 본문은 포함하지 않습니다.
+
 ## 구조
 ```
 index.html             화면 골격 (아이콘 스프라이트 · 사이드바 · 하단 탭바 · 시트 · 팔레트 · 퀵 액션)
@@ -406,6 +412,8 @@ data/live-state.json   깃허브에서 만든 상태 (LIVE · 커밋됨)
 data/live-state.local.json  (서버가 만듦 · Git 제외) 이 PC 에서 동기화한 상태 — 있으면 이쪽을 내보냄
 data/mock-state.js     데모 데이터 (DEMO)
 data/routines.example.json  반복 예약 공개 예시 (모두 꺼짐)
+data/routines.local.json · routine-state.local.json  PC 예약 설정 · 실행 결과 (Git 제외)
+tests/test_routine_ui.py   LIVE 예약 요약 · 루프와 설정의 브라우저 시험
 data/routine-prompts/      반복 예약 프롬프트 (Git 제외 · 정적 차단)
 scripts/collect_live_sources.py   원천 수집 (깃허브 PR · 검사 · Jin 커밋 → sources/)
 scripts/build_live_state.py       LIVE 상태 생성 + 개인정보 검사 (sources/ → data/live-state.json)
@@ -769,6 +777,7 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
 | `tests/test_loop_engine.py` · `tests/test_server_loop.py` | v5.6 루프 규칙 · 판정 · 일시정지 (함수 단위) |
 | `tests/test_account_usage.py` | 계정 사용량 읽기 (PR #2) |
 | `tests/test_routines.py` | 반복 예약 규칙 · 자정/2시간 경계 · 선점/재시작 · 담당별 넘기기 · 클로드 직렬/시간 제한 · 상태/HTTP 응답 및 정적 차단 · 로컬 POST 가드 |
+| `tests/test_routine_ui.py` | 공개·로컬 LIVE 분리 · 날짜별 결과 · 프롬프트 제외 · Playwright PC/휴대폰 보기 |
 | `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일·`data/backups/` 차단(403) · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 · 이 PC 의 `live-state.local.json` 을 대신 내보내고 저장소 파일은 그대로 · `/api/health` `errors`(24시간 필터 · 최대 5건 · 경로 가림 · 휴대폰 보기 `recent` 생략) · `read_json` 깨진 파일 기록 |
 | `tests/test_state_backup.py` | 런타임 상태 자동 백업 · 복구 (Jin 계획 12차) — 누락 · 깨진 JSON 혼합 백업(`skipped`) · 같은 분 재백업 교체 · 7일 보존 경계(8일 전 삭제 · 7일 경계 · 6일 23시간 전 · 비정규 폴더 유지) · `--restore` 안전장치(`../` 거부 · 손상된 백업이 하나라도 있으면 덮어쓰지 않고 중단 · 빈 백업 거부 · `manifest.json` 미복사 · dry-run 무변경 · latest 선택) · CLI `--json` · `--restore` · `--dry-run` |
 | `tests/test_error_log.py` | 공용 기록 한도 · 경로 가림 · 24시간 요약 · 서버와 같은 객체 사용 |
