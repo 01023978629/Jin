@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import http_rooms
 import rooms          # noqa: E402
 import rooms_drive    # noqa: E402
 import test_api       # noqa: E402
@@ -42,19 +43,7 @@ def make_store(tmp):
     return rooms.RoomStore(data)
 
 
-def stub_default_folder(path, folder):
-    """서버 사본의 rooms_drive.py 에서 DEFAULT_FOLDER 한 줄을 folder 로 바꿉니다.
-
-    윈도우 경로의 역슬래시를 re.sub 의 치환 문자열이 먹지 않도록 함수로 바꿔 넣습니다
-    (그대로 넣으면 역슬래시가 이스케이프로 읽혀 사본 모듈이 문법 오류로 죽습니다).
-    """
-    text, n = re.subn(r"(?m)^DEFAULT_FOLDER = .*$",
-                      lambda m: "DEFAULT_FOLDER = %r" % str(folder),
-                      path.read_text(encoding="utf-8"), count=1)
-    if n != 1:
-        raise AssertionError("사본에서 DEFAULT_FOLDER 줄을 찾지 못했습니다: %s" % path)
-    path.write_text(text, encoding="utf-8")
-    return str(folder)
+stub_default_folder = test_api.stub_default_folder
 
 
 class DriveBase(unittest.TestCase):
@@ -102,7 +91,7 @@ class DefaultsTest(DriveBase):
 
     def test_settings_file_is_written_only_when_changed(self):
         self.assertFalse((self.store.data / "pickle-drive.json").exists())
-        self.drive.update_settings(poll_sec=60)
+        self.drive.update_settings(folder=str(self.folder), poll_sec=60)
         doc = (self.store.data / "pickle-drive.json").read_text(encoding="utf-8")
         self.assertIn('"pollSec": 60', doc)
 
@@ -141,7 +130,7 @@ class EnableTest(DriveBase):
             with self.subTest(bad=bad):
                 with self.assertRaises(rooms_drive.DriveError):
                     self.drive.update_settings(poll_sec=bad)
-        self.assertEqual(self.drive.update_settings(poll_sec=120)["pollSec"], 120)
+        self.assertEqual(self.drive.update_settings(folder=str(self.folder), poll_sec=120)["pollSec"], 120)
 
     def test_enabled_must_be_bool(self):
         self.enable()
@@ -296,21 +285,67 @@ class AnswerTest(DriveBase):
         self.assertEqual(list(self.req_dir().glob("*.request.md")), [])
         self.assertEqual(len(list(self.done_dir().glob("*.request.md"))), 1)
 
-    def test_too_big_answer_is_ignored_and_left_in_place(self):
+    def test_too_big_answer_is_clipped_and_archived(self):
         room = self.pickle_room()
         self.enable()
         self.drive.tick()
         big = "가" * (rooms_drive.ANSWER_MAX_BYTES + 10)
         self.drop("%s-1.answer.md" % room["id"], big)
         self.drive.tick()
-        self.assertEqual(self.drive.last_result["answers"], 0)
-        self.assertEqual(self.drive.last_result["ignored"], 1)
-        self.assertEqual(len(list(self.ans_dir().glob("*.answer.md"))), 1)
-        events = self.drive.take_events()
-        self.assertTrue(any("20KB" in e["title"] for e in events), events)
+        self.assertEqual(self.drive.last_result["answers"], 1)
+        self.assertEqual(self.drive.last_result["ignored"], 0)
+        self.assertEqual(self.store.ingest(), 1)
+        answer = self.store.detail(room["id"])["outputs"][-1]["text"]
+        self.assertEqual(answer, "가" * (20480 // 3) + "\n\n답이 커서 20480바이트에서 잘랐어요 — 전체는 드라이브 답 파일")
+        archived, = self.done_dir().glob("*.answer.md")
+        self.assertEqual(archived.read_text(encoding="utf-8"), big)
         self.drive.tick()
-        again = self.drive.take_events()
-        self.assertFalse(any("20KB" in e["title"] for e in again), "같은 파일로 로그가 또 남았습니다")
+        self.assertEqual(self.store.ingest(), 0)
+
+    def test_reopen_second_step_twice_and_measure_wait(self):
+        rid = self.store.create_room("확인", "요청", [{"name": "준비", "agent": "codex"},
+            {"name": "검토", "agent": "pickle1"}], approval="auto")["id"]
+        self.store.submit_answer(rid, "준비 완료")
+        self.enable()
+        for n in (2, 3):
+            self.store.set_state(rid, "stop")
+            room = self.store.set_state(rid, "reopen")
+            self.assertEqual(room["current"], 2)
+            self.assertTrue(room["outputs"][0]["final"])
+            self.drive.tick()
+            path, = self.req_dir().glob("*.request.md")
+            self.assertEqual(path.name, "%s-2-r%d.request.md" % (rid, n))
+        view = self.store.overview()["rooms"][0]
+        wait = http_rooms._drive_wait(view, self.drive)["driveWait"]
+        self.assertEqual(wait, {"minutes": 0, "lastAt": self.drive.last_at})
+        self.assertTrue(wait["lastAt"])
+
+    def test_reopen_uses_new_pair_and_preserves_old_request(self):
+        rid = self.pickle_room()["id"]
+        self.enable()
+        self.drive.tick()
+        old = self.store.open_requests()[0]
+        self.store.set_state(rid, "stop")
+        self.drive.tick()
+        archived, = self.done_dir().glob("*.request.md")
+        original = archived.read_bytes()
+        room = self.store.set_state(rid, "reopen")
+        self.assertEqual((room["id"], room["current"], room["status"]), (rid, 1, "running"))
+        self.assertIn("다시 열기", room["activity"][-1]["text"])
+        self.assertFalse(self.store.queue_drive_answer(old, b"late"))
+        self.drive.tick()
+        base = rid + "-1-r2"
+        self.assertIn(base + ".answer.md", (self.req_dir() / (base + ".request.md")).read_text(encoding="utf-8"))
+        self.assertEqual(archived.read_bytes(), original)
+        self.drop(rid + "-1.answer.md", "이전 답")
+        self.drop(base + ".answer.md", "새 답")
+        self.drive.tick()
+        self.assertEqual(self.store.ingest(), 1)
+        self.assertEqual(self.store.detail(rid)["outputs"][0]["text"], "새 답")
+        self.store.set_state(rid, "stop")
+        self.assertTrue(self.store.set_state(rid, "reopen")["needsApproval"])
+        self.drive.tick()
+        self.assertFalse(list(self.req_dir().glob("*.request.md")))
 
     def test_answer_at_the_20kb_limit_is_accepted(self):
         room = self.pickle_room()
@@ -387,6 +422,29 @@ class FailureTest(DriveBase):
         self.assertTrue(any(e["ok"] is False for e in events), events)
         self.assertIs(self.drive.status()["ready"], False)
 
+    def test_offline_queue_survives_restart_and_backoff_resets(self):
+        self.enable()
+        shutil.rmtree(self.folder)
+        ids = [self.pickle_room()["id"] for _ in range(2)]
+        drive = rooms_drive.PickleDrive(self.store.data, rooms.RoomStore(self.store.data))
+        with patch.object(rooms_drive.time, "monotonic", return_value=10):
+            self.assertEqual(drive.tick(), 30)
+        self.assertEqual(drive.tick(), 60)
+        with patch.object(rooms_drive.time, "monotonic", return_value=135):
+            self.assertEqual(drive.status()["folderStatus"], "폴더 안 보임 2분째")
+        for _ in range(10):
+            self.assertLessEqual(drive.tick(), rooms_drive.POLL_MAX)
+        self.assertEqual(drive.tick(), rooms_drive.POLL_MAX)
+        self.folder.mkdir()
+        with patch.object(drive, "_write_text", wraps=drive._write_text) as write:
+            self.assertEqual(drive.tick(), 30)
+            self.assertEqual([call.args[0].name for call in write.call_args_list],
+                             [rid + "-1.request.md" for rid in ids])
+        self.assertEqual(drive.status()["folderStatus"], "")
+        self.assertTrue(all(item["driveSentAt"] for item in self.store.open_requests()))
+        drive.tick()
+        self.assertEqual(drive.last_result["copied"], 0)
+
     def test_write_failure_is_reported_not_raised(self):
         room = self.pickle_room()
         self.enable()
@@ -437,6 +495,19 @@ class ApiTest(unittest.TestCase):
 
     def post(self, body):
         return self.srv.json("/api/pickle-drive", method="POST", body=body)
+
+    def test_reopen_api_and_wait_metadata(self):
+        status, doc = self.srv.json("/api/rooms", "POST", {"title": "시험", "approval": "auto",
+            "steps": [{"agent": "pickle1", "name": "확인"}]})
+        self.assertEqual(status, 200, doc)
+        path = "/api/rooms/" + doc["room"]["id"]
+        self.assertEqual(self.srv.json(path + "/stop", "POST", {})[0], 200)
+        self.assertEqual(self.srv.json(path + "/reopen", "POST", {})[1]["room"]["status"], "running")
+        self.assertEqual(self.srv.json(path + "/reopen", "POST", {})[0], 400)
+        room = self.srv.json("/api/rooms")[1]["rooms"][0]
+        self.assertEqual(room["driveWait"], {"minutes": None, "lastAt": ""})
+        self.assertEqual(self.srv.json(path + "/answer", "POST", {"text": "완료"})[1]["room"]["status"], "done")
+        self.assertEqual(self.srv.json(path + "/reopen", "POST", {})[0], 400)
 
     def test_status_starts_off_with_the_default_folder(self):
         status, doc = self.srv.json("/api/pickle-drive")
@@ -545,6 +616,20 @@ class CardTest(unittest.TestCase):
         self.assertIn("pv-warn", out["html"])
         self.assertIn("no space", out["html"])
         self.assertIn("1분", out["html"])            # 확인 주기 선택지
+
+    def test_reopen_button_only_for_stopped_room(self):
+        code = """
+var RM = {pane:'activity'};
+function blank() { return ''; }
+var rmChip=blank, rmPrEditor=blank, icon=blank, esc=String;
+""" + js_function("rmRoomMain") + """
+process.stdout.write(JSON.stringify(['stopped','done','running','paused'].map(function(status) {
+  return rmRoomMain({status:status, steps:[]}).includes('data-v="reopen"');
+})));
+"""
+        run = subprocess.run([NODE, "-"], input=code.encode("utf-8"), capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), [True, False, False, False])
 
     def test_status_text_without_server_data(self):
         out = self.render({"enabled": True, "ready": True, "folder": "/tmp/drive", "pollSec": 30})

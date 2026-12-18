@@ -1467,8 +1467,9 @@
   function driveStatusText(d) {
     if (!d) return BK.state === 'server' ? '상태를 읽지 못했어요' : 'server.py 를 켜면 쓸 수 있어요';
     if (d.enabled !== true) return '꺼짐';
-    var bits = [(d.pollSec || 30) + '초마다 확인'];
-    if (d.ready === true) bits.push('폴더 확인됨');
+    var bits = [(d.retrySec || d.pollSec || 30) + '초마다 확인'];
+    if (d.folderStatus) bits.push(d.folderStatus);
+    else if (d.ready === true) bits.push('폴더 확인됨');
     if (d.lastError) bits.push(d.lastError);
     else if (d.lastOkAt) bits.push('마지막 확인 ' + String(d.lastOkAt).slice(11, 16));
     return bits.join(' · ');
@@ -1508,7 +1509,7 @@
     return '<section class="card" id="pickle-drive-card">' +
       '<div class="card-head"><h2>' + icon('cloud') + '피클 드라이브</h2><span class="sub">' + esc(driveStatusText(d)) + '</span></div>' +
       '<div class="rule-row"><span class="rule-ico">' + icon('cloud') + '</span>' +
-        '<span class="set-body"><strong>피클1 요청 · 답을 구글 드라이브로</strong><small>피클1 몫으로 답을 기다리는 단계의 요청 글만 드라이브 폴더로 복사하고, 답 폴더에 같은 이름(rN-k.answer.md)으로 올라온 답을 수신함으로 넘깁니다. 복사본의 전화번호 · 계좌번호 · 동·호수는 가립니다. 다른 방(클로드 · 코덱스 · 다츠 · 피클2~4)은 보내지 않고, 답은 20KB까지만 받습니다.</small></span>' +
+        '<span class="set-body"><strong>피클1 요청 · 답을 구글 드라이브로</strong><small>피클1 몫으로 답을 기다리는 단계의 요청 글만 드라이브 폴더로 복사하고, 답 폴더에 같은 이름(rN-k.answer.md)으로 올라온 답을 수신함으로 넘깁니다. 복사본의 전화번호 · 계좌번호 · 동·호수는 가립니다. 다른 방(클로드 · 코덱스 · 다츠 · 피클2~4)은 보내지 않고, 20KB를 넘는 답은 앞부분과 안내를 표시하고 원본은 _처리함에 보관합니다.</small></span>' +
         '<button class="switch" role="switch" aria-label="피클1 요청 · 답을 구글 드라이브로" aria-checked="' + on + '"' +
           (off ? ' disabled' : '') + ' data-act="drive-toggle"></button></div>' +
       body +
@@ -5445,8 +5446,15 @@
     var runBtn = r.status === 'running'
       ? '<button class="btn btn-sm btn-ghost" data-ract="room-state" data-v="pause">' + icon('pause') + '일시 정지</button>'
       : (r.status === 'paused' ? '<button class="btn btn-sm btn-ghost" data-ract="room-state" data-v="resume">' + icon('play') + '다시 시작</button>' : '');
+    if (r.status === 'stopped') {
+      runBtn = '<button class="btn btn-sm btn-ghost" data-ract="room-state" data-v="reopen">' + icon('play') + '다시 열기</button>';
+    }
+    var wait = r.driveWait;
+    var waitText = wait ? (wait.minutes == null ? '전송 대기' : '넘긴 지 ' + wait.minutes + '분') +
+      ' · 마지막 드라이브 확인 ' + (wait.lastAt ? rmTime(wait.lastAt) : '전') : '';
     return '<section class="rm-main card">' +
       '<div class="rm-main-h"><div><h2>' + esc(r.title) + '</h2>' + rmChip(r.statusLabel) + '</div>' + runBtn + '</div>' +
+      (waitText ? '<p class="rm-auto">' + esc(waitText) + '</p>' : '') +
       rmPrEditor(r.linkedPrs) +
       '<div class="rm-flow">' + flow + '</div>' +
       '<div class="rm-tabs">' +
@@ -5744,7 +5752,7 @@
       return;
     }
     if (act === 'approve') { rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/approve', {}, '승인했어요 — 다음 단계 요청을 넣었어요'); return; }
-    if (act === 'room-state') { rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/' + t.getAttribute('data-v'), {}, t.getAttribute('data-v') === 'pause' ? '일시 정지했어요' : '다시 시작했어요'); return; }
+    if (act === 'room-state') { rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/' + t.getAttribute('data-v'), {}, ({ pause: '일시 정지했어요', resume: '다시 시작했어요', reopen: '다시 열었어요' })[t.getAttribute('data-v')]); return; }
     if (act === 'auto-run') { rmPost('/api/rooms/' + encodeURIComponent(r.id) + '/run', {}, '자동 실행을 다시 걸었어요'); return; }
     if (act === 'auto-toggle') {
       var autoOn = !r.autoRun;

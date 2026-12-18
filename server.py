@@ -2444,7 +2444,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
 
     def _api_rooms(self, method, path):
         ctx = SimpleNamespace(
-            rooms=ROOMS, room_error=getattr(rooms, "RoomError", ()),
+            rooms=ROOMS, drive=PICKLE_DRIVE, room_error=getattr(rooms, "RoomError", ()),
             add_log=add_log, rooms_wake=rooms_wake,
             with_pr_ci=with_pr_ci, parse_room_pr=parse_room_pr,
             rooms_auto_view=rooms_auto_view, rooms_for_others=rooms_for_others,

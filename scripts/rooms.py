@@ -373,11 +373,13 @@ class RoomStore:
                 return st
         return None
 
-    def _start_step(self, room, step):
+    def _start_step(self, room, step, reopening=False):
         step["status"] = "waiting"
         step["startedAt"] = now_iso()
         self._new_request(step)
         self._write_request(room, step)
+        if reopening:
+            return
         self._activity(room, "%d단계 %s — %s 에게 요청을 수신함에 넣었어요" % (
             step["no"], step["name"], AGENT_NAME.get(step["agent"], step["agent"])))
 
@@ -692,6 +694,15 @@ class RoomStore:
                 self._activity(room, "다시 시작")
                 if step is not None and step.get("status") == "todo":
                     self._start_step(room, step)
+            elif action == "reopen":
+                if status != "stopped" or step is None:
+                    raise RoomError("bad_state", "중단한 작업방만 다시 열 수 있습니다")
+                room["status"] = "running"
+                if step["status"] in ("waiting", "todo"):
+                    if step["agent"] == "pickle1":
+                        step["driveRound"] = step.get("driveRound", 1) + 1
+                    self._start_step(room, step, reopening=True)
+                self._activity(room, "%d단계에서 작업방 다시 열기" % step["no"])
             elif action == "stop":
                 if status not in ("running", "paused"):
                     raise RoomError("bad_state", "이미 끝났거나 중단된 작업방입니다", 409)
@@ -700,7 +711,7 @@ class RoomStore:
                     self._close_request(room, step)
                 self._activity(room, "작업 중단")
             else:
-                raise RoomError("bad_action", "pause · resume · stop 만 됩니다")
+                raise RoomError("bad_action", "pause · resume · stop · reopen 만 됩니다")
             self._save(doc)
             return self.room_view(room)
 
@@ -712,6 +723,7 @@ class RoomStore:
         """요청 글을 새로 쓸 때마다(단계 시작 · 수정 요청) 번호를 올리고 자동 실행 표시를 지웁니다.
 
         자동 실행은 CLI 가 도는 몇 분 사이에 수정 요청이 들어왔는지를 이 번호로 가립니다."""
+        step.pop("driveSentAt", None)
         step["rev"] = int(step.get("rev") or 0) + 1
         step.pop("auto", None)
 
@@ -1072,8 +1084,45 @@ class RoomStore:
                         "agentName": AGENT_NAME.get(st["agent"], st["agent"]), "title": room["title"],
                         "paused": room.get("status") == "paused", "startedAt": st.get("startedAt", ""),
                         "pcOnly": room.get("pcOnly") is True,
+                        "rev": st.get("rev", 0), "driveRound": st.get("driveRound", 1),
+                        "driveSentAt": st.get("driveSentAt", ""),
                         "requestFile": "data/rooms-inbox/%s.request.md" % self._base(room, st)})
         return out
+
+    def mark_drive_sent(self, items):
+        """드라이브에 실제로 복사한 요청만 기록합니다. 그 사이 바뀐 단계는 건너뜁니다."""
+        sent = {item["room"]: item for item in items if not item.get("driveSentAt")}
+        if not sent:
+            return
+        with self.lock:
+            doc = self._load()
+            changed = False
+            for room in doc["rooms"]:
+                item = sent.get(room["id"])
+                if item and self.drive_target(room, item):
+                    self.current(room)["driveSentAt"] = now_iso()
+                    changed = True
+            if changed:
+                self._save(doc)
+
+    def queue_drive_answer(self, item, raw):
+        # 드라이브를 읽는 사이 중단 후 다시 열린 방에 이전 답이 들어가지 않게 합니다.
+        with self.lock:
+            room = self._room(self._load(), item["room"])
+            if not self.drive_target(room, item):
+                return False
+            self.inbox.mkdir(parents=True, exist_ok=True)
+            path = self.inbox / (self._base(room, self.current(room)) + ".answer.md")
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, path)
+            return True
+
+    def drive_target(self, room, item):
+        step = self.current(room)
+        return (room["status"] == "running" and step and step["status"] == "waiting"
+                and step["agent"] == "pickle1" and step["no"] == item["step"]
+                and step.get("rev", 0) == item["rev"])
 
     # ── 감시(scripts/watchdog.py) — 멈춘 작업방 찾기 ──
     @staticmethod
