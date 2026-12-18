@@ -52,6 +52,7 @@ LIVE_LOCAL = DATA / "live-state.local.json"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kakaobot_status                                    # noqa: E402
+import keepawake
 from console import fits, safe_console                     # noqa: E402
 
 NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -495,10 +496,28 @@ def check_http_guard(port, server_up):
                 "" if ok else "원천 · 런타임 파일이 HTTP 로 열리고 있습니다. server.py 를 다시 켜 주세요")
 
 
+def check_memory():
+    free, commit = keepawake.memory_percent()
+    if free is None:
+        return _row("memory", "메모리", SKIP, "메모리 정보를 읽을 수 없음")
+    status = WARN if free < 15 or commit > 90 else OK
+    return _row("memory", "메모리", status, "물리 여유 %.1f%% · 커밋 사용 %.1f%%" % (free, commit))
+
+
+def check_disk():
+    try:
+        free = shutil.disk_usage(ROOT).free / (1024 ** 3)
+    except OSError:
+        return _row("disk", "저장소 디스크", SKIP, "디스크 정보를 읽을 수 없음")
+    return _row("disk", "저장소 디스크", WARN if free < 5 else OK, "여유 %.2f GB" % free)
+
+
 def run_checks(port=8765):
     health = _health_doc(port)               # 서버가 켜져 있으면 그 상태를 그대로 씁니다
     checks = [
         check_python(),
+        check_memory(),
+        check_disk(),
         check_git(),
         check_gh(),
         check_cli("claude", "Claude CLI", "없어도 내장 로컬 점검(dry-run)으로 계속 돕니다"),

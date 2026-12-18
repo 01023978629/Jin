@@ -156,6 +156,7 @@ def is_loopback_peer(addr):
 sys.path.insert(0, str(SCRIPTS))
 
 import http_rooms
+import keepawake
 from account_usage import LiveCodexUsage, account_usage
 from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
 from server_helpers import MAX_BODY, ResponseMixin
@@ -259,6 +260,7 @@ DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
              ("data", "rooms-work"), ("data", "backups")}                              # 실행 상세 · 상태 백업은 정적으로 내보내지 않음
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
+              "keepawake.local.json",
               "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
@@ -1692,6 +1694,14 @@ if TELEGRAM is not None:
     TELEGRAM.auto_state = rooms_auto_view
 
 
+def pc_working():
+    # 명령 AI는 finish_item 안에서, 작업방 AI는 busy가 설정된 동안 실행됩니다.
+    return bool(WORKER.current or (RUNNER and RUNNER.busy) or SYNC_STATE["running"])
+
+
+PC = keepawake.Monitor(DATA / "keepawake.local.json", pc_working, add_log)
+
+
 # ── 동기화 ──────────────────────────────────────────────────────────────────
 def do_sync(days=14, quick=False):
     """원천 수집 → LIVE 상태 생성. 실패해도 기존 live-state.json 은 그대로 둡니다."""
@@ -2095,6 +2105,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._json(account_usage(DATA / "t3.json", live=USAGE_LIVE, refresh=refresh))
         if path == "/api/health":
             return self._api_health()
+        if path == "/api/keepawake" and method == "GET":
+            return self._json(PC.status)
         if path == "/api/sync" and method == "POST":
             return self._api_sync(query)
         if path == "/api/sync":
@@ -2192,6 +2204,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             "startedAt": STARTED_AT.isoformat(timespec="seconds"),
             "uptimeSec": int((datetime.now(KST) - STARTED_AT).total_seconds()),
             "syncing": SYNC_STATE["running"],
+            "pc": PC.pc,
             "lastSync": SYNC_STATE["last"],
             "live": meta,
             "counts": {
@@ -2995,6 +3008,9 @@ def main():
     if args.open:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
 
+    pc_thread = threading.Thread(target=PC.run, args=(STOP, record_swallowed_error),
+                                 name="jin-pc-health", daemon=True)
+    pc_thread.start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -3002,6 +3018,7 @@ def main():
     finally:
         STOP.set()
         WAKE.set()
+        pc_thread.join()
         phone_door_close()
         httpd.server_close()
         add_log("server", "서버 종료", "Ctrl+C")

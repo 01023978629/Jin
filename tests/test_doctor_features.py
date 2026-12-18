@@ -314,7 +314,7 @@ class DoctorOutputTest(unittest.TestCase):
         self.assertIn(done.returncode, (0, 2), done.stderr.decode("utf-8", "replace")[-400:])
         doc = json.loads(done.stdout.decode("utf-8"))
         rows = {c["id"]: c for c in doc["checks"]}
-        for cid in ("drive", "watchdog", "briefing", "backup"):
+        for cid in ("drive", "watchdog", "briefing", "backup", "memory", "disk"):
             self.assertIn(cid, rows, list(rows))
             self.assertIn(rows[cid]["status"], ("ok", "warn", "skip"))
         self.assertNotIn("G:\\내 드라이브", done.stdout.decode("utf-8"))

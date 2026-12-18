@@ -24,6 +24,7 @@ import test_api  # noqa: E402
 
 MARK = "FAKE-SECRET-"
 SECRETS = {
+    "data/keepawake.local.json": '{"note": "' + MARK + 'KEEP"}',
     "data/telegram.json": '{"token": "' + MARK + 'TELEGRAM"}',
     "data/t3.json": '{"note": "' + MARK + 'T3"}',
     "data/rooms.json": '{"note": "' + MARK + 'ROOMS", "rooms": []}',
@@ -71,6 +72,16 @@ class StaticGuardTest(unittest.TestCase):
     def test_exact_names_blocked(self):
         for rel in SECRETS:
             self.assertHidden("/" + rel)
+
+    def test_pc_status(self):
+        status, state = self.srv.json("/api/keepawake")
+        self.assertEqual(status, 200)
+        self.assertEqual(state, {"on": False, "reason": "꺼짐", "nextWindow": None})
+        status, health = self.srv.json("/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(set(health["pc"]), {"freeMemoryPct", "commitPct", "keepawake"})
+        self.assertIs(health["pc"]["keepawake"], False)
+        self.assertIn(self.srv.json("/api/keepawake", "POST", {})[0], (404, 405))
 
     def test_case_variants_blocked(self):
         for path in ("/data/Telegram.json", "/DATA/TELEGRAM.JSON", "/data/T3.json", "/data/Rooms.json",

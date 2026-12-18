@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "windows": [
+    {"days": "daily", "start": "13:20", "end": "13:40"},
+    {"days": ["mon", "wed"], "start": "23:45", "end": "00:15"}
+  ]
+}
