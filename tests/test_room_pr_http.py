@@ -111,6 +111,18 @@ class RoomPrBrowserTest(unittest.TestCase):
             self.toast("PR을 연결했어요")
             expect(badge).to_have_text("#42 통과")
             expect(field).to_have_value("")
+        url = f"https://github.com/{REPO}/pull/42"
+        self.page.context.route("https://github.com/**", lambda route: route.fulfill(body="PR"))
+        for selector in (".rm-pr-editor", ".rm-list"):
+            link = self.page.locator(selector + " a.rm-pr")
+            expect(link).to_have_attribute("href", url)
+            expect(link).to_have_attribute("target", "_blank")
+            expect(link).to_have_attribute("rel", "noopener noreferrer")
+            with self.page.expect_popup() as popup:
+                link.click()
+            expect(popup.value).to_have_url(url)
+            self.assertTrue(popup.value.evaluate("window.opener === null"))
+            popup.value.close()
         self.assertEqual([], self.action("unlink_pr", 200)["room"]["linkedPrs"])
         self.toast("PR 연결을 해제했어요")
         expect(badge).to_have_count(0)

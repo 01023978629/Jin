@@ -48,6 +48,8 @@
   직접 연결한 항목은 `manual: True` 로 남고, 12개 상한에서도 자동으로 찾은 참조보다 먼저 밀리지 않습니다(수동 12개가 가득 차면 `pr_limit` 409). 연결할 때 `sources/github.json` 에 그 PR 이 있으면 `ciState` · `mergedAt` · `observedAt` 를 바로 채웁니다. 이미 연결된 PR 을 다시 연결 · 승격해도 받아 둔 `ciState` · `mergedAt` · `lastResult` 는 덮어쓰지 않습니다.
 - 중단(`stopped`)한 방은 감시하지 않습니다. 깃허브 스냅샷이 비었거나 꼴이 다르면(`github` · `repos` · `blob` 이 dict 가 아님) 그냥 건너뛰고, `observedAt` 은 `Z` 와 `+00:00` 이 섞여도 `datetime.fromisoformat` 으로 UTC 로 견줍니다.
 - 화면은 연결된 PR 마다 직접 연결 · 자동 구분 배지(`manual`)와 CI 상태 배지(`pending` · `pass` · `fail` · `merged`) · 병합 · 확인 시각을 보여 주고, 동기화 응답의 `watchSummary.count` 가 0보다 크면 토스트로 '연결 PR 변화 N건' 을 알립니다. 같은 동기화 시각(`at`)에는 한 번만 띄우고, 바뀐 작업방(`roomId`)이 있으면 토스트를 눌러 그 작업방으로 갑니다. PR 입력칸에 값이 남아 있어도 포커스가 없으면 6초 폴링을 막지 않습니다.
+- PR 배지(예: `#42 통과`)는 `repo` · `number` · `url` 이 `https://github.com/<owner>/<repo>/pull/<n>` 꼴과 모두 맞을 때만 그 주소로 새 탭(`target="_blank" rel="noopener noreferrer"`) 링크를 만들고, 어긋나거나 저장소를 모르면 링크 없이 텍스트 배지만 보여 줍니다(상세 · 목록 · 칸반 카드 같은 규칙, 목록 버튼 안에 링크가 겹치지 않도록 배지는 버튼 밖에 둡니다).
+- 작업방 상세 PR 편집 영역은 연결 PR 이 10개 이상(`12 - 2`)이면 `PR 10/12개 연결됨 · 2자리 남음` 처럼 남은 자리를, 12개로 가득 차면 직접 연결만 있으면 해제 안내를 · 자동 연결이 섞여 있으면 가장 오래된 자동 연결이 교체된다는 안내를 `role="status"` 로 보여 줍니다(서버의 `pr_limit` 409 와 같은 규칙).
 
 ## 자동 실행 — 클로드 · 코덱스 단계를 Jin 이 직접 실행 (scripts/rooms_runner.py)
 

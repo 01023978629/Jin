@@ -5224,7 +5224,15 @@
   /* 작업방에 붙은 PR · 검사 배지 (서버가 LIVE 와 맞춰 준 linkedPrs).
      매칭되는 LIVE PR 이 없으면 PR 번호만, 저장소를 모르면(PR #12 만 적힌 경우) 링크 없이 보여 줍니다. */
   var RM_CI_TONE = { pending: 'rm-live', merged: 'rm-done', pass: 'rm-done', fail: 'rm-off', run: 'rm-live', none: 'rm-none' };
-  function rmPrTag(p, link) {
+  function rmPrUrl(p) {
+    if (typeof p.repo !== 'string' || !/^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(p.repo) ||
+        /^\.{1,2}$/.test(p.repo.split('/')[1])) return '';
+    if (typeof p.number !== 'string' && typeof p.number !== 'number') return '';
+    if (!/^[1-9][0-9]*$/.test(p.number) || !Number.isSafeInteger(Number(p.number))) return '';
+    var url = 'https://github.com/' + p.repo + '/pull/' + p.number;
+    return p.url === url ? url : '';
+  }
+  function rmPrTag(p) {
     if (!p || !p.number) return '';
     var labels = { pass: '통과', fail: '실패', pending: '대기 중', merged: '병합됨' };
     if (labels[p.ciState]) {
@@ -5235,15 +5243,16 @@
       (p.state === 'merged' ? ' · 머지됨' : p.draft ? ' · 초안' : '');
     var cls = 'rm-chip rm-pr ' + (RM_CI_TONE[p.ci || ''] || '');
     var inner = icon('branch') + '<b>#' + esc(p.number) + '</b>' + ciText;
-    if (link && p.url) {
-      return '<a class="' + cls + '" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(title) + '">' + inner + '</a>';
+    var url = rmPrUrl(p);
+    if (url) {
+      return '<a class="' + cls + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(title) + '">' + inner + '</a>';
     }
     return '<span class="' + cls + '" title="' + esc(title) + '">' + inner + '</span>';
   }
-  function rmPrTags(prs, link) {
+  function rmPrTags(prs) {
     /* linkedPrs 는 오래된 것 → 최신 차례 — 최신 PR 네 개를 앞에 보여 줍니다 */
     var list = (prs || []).filter(function (p) { return p && p.number; }).slice(-4).reverse();
-    return list.length ? '<div class="rm-prs">' + list.map(function (p) { return rmPrTag(p, link); }).join('') + '</div>' : '';
+    return list.length ? '<div class="rm-prs">' + list.map(rmPrTag).join('') + '</div>' : '';
   }
 
   function rmPrEditor(prs) {
@@ -5251,12 +5260,23 @@
       if (!value || isNaN(Date.parse(value))) return '';
       return '<small>' + label + ' ' + esc(new Date(value).toLocaleString('ko-KR')) + '</small>';
     }
+    var limit = 12; // scripts/rooms.py MAX_LINKED_PRS
+    var count = (prs || []).length;
+    var hint = '';
+    if (count >= limit - 2) {
+      hint = 'PR ' + count + '/' + limit + '개 ';
+      if (count < limit) hint += '연결됨 · ' + (limit - count) + '자리 남음';
+      else if (prs.every(function (p) { return p.manual; })) {
+        hint += '가득 참 — 새로 연결하려면 직접 연결한 PR을 먼저 해제해 주세요';
+      } else hint += '가득 참 — 새로 연결하면 가장 오래된 자동 연결이 교체됩니다';
+    }
     return '<div class="rm-pr-editor"><div><input id="rm-pr-input" aria-label="PR 번호 또는 URL" placeholder="Jin PR 번호 또는 GitHub PR URL">' +
       '<button class="btn btn-sm" data-ract="link_pr">연결</button></div>' +
+      (hint ? '<small role="status">' + hint + '</small>' : '') +
       (prs || []).slice().reverse().map(function (p) {
         return '<div>' + esc(p.repo || '저장소 미상') +
           '<span class="rm-pr-src' + (p.manual ? ' is-manual' : '') + '">' + (p.manual ? '직접 연결' : '자동') + '</span>' +
-          rmPrTag(p, true) +
+          rmPrTag(p) +
           stamp('병합', p.mergedAt) + stamp('확인', p.observedAt) +
           '<button class="btn btn-sm btn-ghost" data-ract="unlink_pr" data-repo="' + esc(p.repo || '') +
           '" data-number="' + esc(p.number) + '" aria-label="PR #' + esc(p.number) + ' 연결 해제">해제</button></div>';
@@ -5363,10 +5383,10 @@
   function rmRoomsPane() {
     var list = RM.rooms.length ? RM.rooms.map(function (r) {
       var st = r.steps && r.current ? r.steps[r.current - 1] : null;
-      return '<button class="rm-item' + (r.id === RM.sel ? ' on' : '') + '" data-ract="room-open" data-id="' + esc(r.id) + '">' +
+      return '<div class="rm-item' + (r.id === RM.sel ? ' on' : '') + '"><button class="rm-item-open" data-ract="room-open" data-id="' + esc(r.id) + '">' +
         '<span class="rm-item-t">' + esc(r.title) + '</span>' +
         '<span class="rm-item-m">' + rmChip(r.statusLabel) + (st ? '<em>' + esc(st.agentName) + ' · ' + esc(st.name) + '</em>' : '') +
-        '</span>' + rmPrTags(r.linkedPrs, false) + '</button>';
+        '</span></button>' + rmPrTags(r.linkedPrs) + '</div>';
     }).join('') : '<div class="empty-line">아직 작업방이 없어요. 오른쪽 위 [새 작업방] 으로 시작해요.</div>';
     var r = RM.detail && RM.detail.id === RM.sel ? RM.detail : null;
     return '<div class="rm-grid"><aside class="rm-list card"><div class="rm-h">최근 작업방</div>' + list + '</aside>' +
@@ -5510,7 +5530,7 @@
       '<div class="kb-card-h"><span class="kb-pri kb-pri-' + esc(c.priority) + '">' + icon('flag') + esc(RM_PRI[c.priority] || c.priority) + '</span>' +
       (c.external ? '<span class="kb-ext-tag">외부</span>' : '') + '</div>' +
       '<b class="kb-title">' + esc(c.title) + '</b>' + (c.desc ? '<p class="kb-desc">' + esc(c.desc) + '</p>' : '') +
-      rmPrTags(rmCardPrs(c), false) +
+      rmPrTags(rmCardPrs(c)) +
       (c.channel ? '<div class="kb-meta">' + icon('inbox') + esc(c.channel) + '</div>' : '') +
       (c.due ? '<div class="kb-meta">' + icon('cal') + esc(c.due) + '</div>' : '') + room + '</div>';
   }
@@ -5651,6 +5671,7 @@
   document.addEventListener('keydown', rmPrKey);
 
   document.addEventListener('click', function (e) {
+    if (e.target.closest && e.target.closest('a.rm-pr')) return;
     var t = e.target.closest && e.target.closest('[data-ract]');
     if (!t) return;
     var act = t.getAttribute('data-ract');

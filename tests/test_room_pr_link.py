@@ -87,6 +87,8 @@ class RoomPrLinkTest(unittest.TestCase):
         with self.assertRaises(RoomError) as error:
             self.store.link_pr(self.rid, REPO, 99)
         self.assertEqual(409, error.exception.status)
+        self.assertEqual("pr_limit", error.exception.code)
+        self.assertIn("직접 연결한 PR을 먼저 해제", error.exception.message)
         room = self.store.detail(self.rid)
         self.assertEqual(self.links(), note_pr_refs(room, REPO + "#99"))
 
@@ -218,6 +220,42 @@ class RoomPrUiTest(unittest.TestCase):
         self.assertEqual({"leftoverUnfocused": False, "focused": True,
                           "composerDraft": True, "otherInput": True}, out)
 
+    def test_pr_links_and_capacity(self):
+        out = self.run_js([
+            "var RM_CI_TONE = {}; function icon(){return '';} function esc(v){return String(v);}",
+            js_function("rmPrUrl"), js_function("rmPrTag"), js_function("rmPrTags"),
+            js_function("rmPrEditor"),
+            """
+            const url = 'https://github.com/org/repo/pull/42';
+            const p = {repo:'org/repo', number:'42', url, manual:true};
+            const bad = [
+              {url:'javascript:alert(1)'}, {url:url.replace('github.com','github.com.example')},
+              {url:url.replace('https:', 'http:')}, {url:url+'?x'}, {url:url+'#x'},
+              {url:undefined}, {repo:''}, {repo:'other/repo'}, {repo:'org/other'}, {number:43},
+              {repo:'org/..', url:url.replace('repo','..')},
+              {number:'0', url:url.replace('42','0')}, {number:[42]}
+            ].map(change => ({...p, ...change}));
+            function render(item) { return rmPrEditor([item]) + rmPrTags([item]); }
+            const rows = Array.from({length:12}, (_,i) => ({number:i+1, manual:true}));
+            const hints = [9,10,11,12].map(n => rmPrEditor(rows.slice(0,n)));
+            rows[0].manual = false;
+            process.stdout.write(JSON.stringify({valid:render(p), invalid:bad.map(render),
+              numeric:rmPrUrl({...p,number:42}), hints, mixed:rmPrEditor(rows)}));
+            """
+        ])
+        self.assertEqual("https://github.com/org/repo/pull/42", out["numeric"])
+        self.assertEqual(2, out["valid"].count('href="' + out["numeric"] + '" target="_blank" rel="noopener noreferrer"'))
+        for html in out["invalid"]:
+            self.assertNotIn("<a ", html)
+            self.assertEqual(2, html.count("<b>#"))
+        nine, ten, eleven, full = out["hints"]
+        self.assertNotIn('role="status"', nine)
+        self.assertIn(f"PR 10/{MAX_LINKED_PRS}개 연결됨 · 2자리 남음", ten)
+        self.assertIn("1자리 남음", eleven)
+        self.assertIn("12/12개 가득 참", full)
+        self.assertIn("직접 연결한 PR을 먼저 해제", full)
+        self.assertIn("자동 연결이 교체", out["mixed"])
+
     def test_pr_editor_badges_and_enter_key(self):
         out = self.run_js([
             "var RM_CI_TONE = { pending: 'rm-live', merged: 'rm-done', pass: 'rm-done', fail: 'rm-off', run: 'rm-live', none: 'rm-none' };",
@@ -228,6 +266,7 @@ class RoomPrUiTest(unittest.TestCase):
             "function rmVal(id) { return id === 'rm-pr-input' ? ' 42 ' : ''; }",
             "function rmPost(path, body, okMsg) { posted.push([path, body, okMsg]); }",
             "function toast() {}",
+            js_function("rmPrUrl"),
             js_function("rmPrTag"),
             js_function("rmPrEditor"),
             js_function("rmLinkPr"),
