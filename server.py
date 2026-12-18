@@ -912,15 +912,18 @@ def compute_stage(now=None):
 def briefing_times():
     """아침·저녁 브리핑 시각 — 5단계 시간표의 2단계(아침 점검) · 4단계(저녁 검수·승인) 시작 시각.
 
-    화면에서 시각을 바꾸거나 단계를 끄면 그 값이 그대로 반영됩니다(꺼 둔 단계는 넘깁니다)."""
+    화면에서 시각을 바꾸면 그 값이 그대로 반영됩니다. 끈 단계는 `off` 로 함께 넘겨
+    그 브리핑도 자동 발송에서 빠지게 합니다(시각은 화면에 보여 주려고 그대로 넘깁니다)."""
     out = {}
+    off = []
     for row in effective_schedule():
-        if row.get("on") is False:
+        slot = "morning" if row["n"] == 2 else ("evening" if row["n"] == 4 else "")
+        if not slot:
             continue
-        if row["n"] == 2:
-            out["morning"] = row["start"]
-        elif row["n"] == 4:
-            out["evening"] = row["start"]
+        out[slot] = row["start"]
+        if row.get("on") is False:
+            off.append(slot)
+    out["off"] = off
     return out
 
 
@@ -1665,7 +1668,7 @@ def do_sync(days=14, quick=False):
         pass
     ok, out, err, ms = run_cmd(
         [sys.executable, str(SCRIPTS / "build_live_state.py"),
-         "--sources", "sources", "--out", str(LIVE_NEXT.relative_to(ROOT))],
+         "--sources", "sources", "--out", str(LIVE_NEXT.relative_to(ROOT)), "--local"],
         timeout=180)
     steps.append({"step": "build", "ok": ok, "ms": ms, "out": tail(out, 400), "err": tail(err, 400)})
 
@@ -2275,13 +2278,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "watchdog": WATCHDOG.status(), "tick": res})
         try:
             status = WATCHDOG.update_settings(body.get("enabled"), body.get("staleMin"), body.get("cooldownMin"),
-                                              body.get("pollSec"), body.get("watchKakaobotOff"))
+                                              body.get("pollSec"), body.get("watchKakaobotOff"),
+                                              body.get("maxPerHour"), body.get("quietStart"),
+                                              body.get("quietEnd"))
         except jin_watchdog.WatchdogError as e:
             add_log("watchdog", "자동 감시 설정을 바꾸지 못함", e.message, ok=False)
             return self._err(e.status, e.code, e.message, {"watchdog": WATCHDOG.status()})
+        quiet = "%s~%s" % (status["quietStart"], status["quietEnd"]) if status.get("quietOn") else "밤 쉬는 시간 없음"
         add_log("watchdog", "자동 감시 설정 바꿈",
-                "%s · %d분 넘으면 멈춤 · 쿨다운 %d분" % ("켜짐" if status["enabled"] else "꺼짐",
-                                                    status["staleMin"], status["cooldownMin"]))
+                "%s · %d분 넘으면 멈춤 · 쿨다운 %d분 · 한 시간 %s · %s" % (
+                    "켜짐" if status["enabled"] else "꺼짐", status["staleMin"], status["cooldownMin"],
+                    ("%d건" % status["maxPerHour"]) if status["maxPerHour"] else "제한 없음", quiet))
         return self._json({"ok": True, "watchdog": WATCHDOG.status()})
 
     def _api_briefing(self, method):

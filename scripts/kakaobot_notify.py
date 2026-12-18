@@ -248,6 +248,32 @@ def send(data_dir, room, answer, dirs=None, log=None):
     return Notifier(data_dir, dirs=dirs, log=log).send(room, answer)
 
 
+def bot_state(summary=None):
+    """카톡봇이 지금 요청을 읽어 보낼 수 있는지 — 'on' · 'off' · 'unknown'.
+
+    요청 파일만 넣어 두고 아직 카톡으로 가지 않은 알림을 '보냄'으로 적지 않으려고 씁니다.
+    summary 를 주면 그것(scripts/kakaobot_status.py 의 요약)을 쓰고, 없거나 못 읽으면 'unknown' 입니다
+    — 확실하지 않을 때는 보냈다고 적지 않는 쪽이 안전합니다.
+    """
+    doc = summary
+    if doc is None:
+        try:
+            import kakaobot_status            # 같은 폴더 모듈(스크립트로 돌 때만)
+            doc = kakaobot_status.summarize()
+        except Exception:                     # noqa: BLE001 — 상태를 몰라도 알림은 그대로 넣습니다
+            return "unknown"
+    if not isinstance(doc, dict) or doc.get("found") is not True:
+        return "off"
+    if doc.get("paused"):
+        return "off"                         # pause.json 으로 멈춘 봇은 읽지 않습니다
+    state = doc.get("state")
+    if state == "on":
+        return "on"
+    if state in ("off", "missing"):
+        return "off"
+    return "unknown"
+
+
 def send_notice(data_dir, text, key, dirs=None, log=None):
     """한 번 쓰기 — 자동 감시(scripts/watchdog.py)가 부르는 짧은 길. 같은 key 는 한 번만."""
     return Notifier(data_dir, dirs=dirs, log=log).send_notice(text, key)

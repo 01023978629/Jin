@@ -7,11 +7,14 @@
 3) 기준 시간을 바꾸면 그 값으로 셉니다.
 4) 켜 둔 연결(피클 드라이브 · 휴대폰 공기계 · 텔레그램 · 카톡봇)의 오류만 잡고, 꺼 둔 기능은 오탐하지 않습니다.
 5) 같은 문제는 쿨다운 안에서 다시 알리지 않고, 쿨다운이 지나면 한 번 더 알립니다.
-6) 문제가 풀리면 기록을 지우고, 다시 생기면 바로 알립니다. 카톡봇 폴더가 없으면 pending 으로 두었다가 다시 넣습니다.
-7) 알림 · 상태에 방 제목 · 전화번호 · 동·호수 · 경로가 실리지 않습니다.
-8) 카톡 알림은 기존 요청 큐(kakaobot_notify)의 notify 한 장으로 들어가고, 같은 key 는 한 번만 씁니다.
-9) 서버: /api/health 의 watchdog · GET/POST /api/watchdog(설정 · 지금 점검 · 꺼짐) · 설정 파일 정적 차단.
-10) 화면: 설정 카드와 상단 배지가 상태에 맞게 그려집니다(node).
+   문제가 풀려도 기록을 쿨다운 동안 남겨 두어 **잠깐 풀렸다 다시 생기는 문제(flapping)** 로 되풀이되지 않습니다.
+6) **한 시간 알림 상한**(기본 3건)을 넘으면 버리지 않고 다음 시간으로 미루고, **밤 쉬는 시간**(기본 23:00~07:00)에는
+   모아 두었다가 끝나면 한 장으로 요약해 한 번만 보냅니다.
+7) 카톡봇 폴더가 없으면 pending 으로 두었다가 다시 넣고, 카톡봇이 꺼져 있어 요청만 넣은 알림은 queued 로 구분합니다.
+8) 알림 · 상태에 방 제목 · 전화번호 · 동·호수 · 경로가 실리지 않습니다(단계 이름에 섞여 들어와도 가립니다).
+9) 카톡 알림은 기존 요청 큐(kakaobot_notify)의 notify 한 장으로 들어가고, 같은 key 는 한 번만 씁니다.
+10) 서버: /api/health 의 watchdog · GET/POST /api/watchdog(설정 · 지금 점검 · 꺼짐) · 설정 파일 정적 차단.
+11) 화면: 설정 카드와 상단 배지가 상태에 맞게 그려집니다(node).
 """
 
 import json
@@ -110,6 +113,8 @@ class DefaultsTest(Base):
         self.assertEqual(st["staleMin"], 30)
         self.assertEqual(st["cooldownMin"], 60)
         self.assertEqual(st["pollSec"], 60)
+        self.assertEqual(st["maxPerHour"], 3)             # 한 시간에 세 건까지만
+        self.assertEqual((st["quietStart"], st["quietEnd"]), ("23:00", "07:00"))   # 밤에는 조용히
         self.assertIs(st["watchKakaobotOff"], False)  # 꺼진 카톡봇을 오탐하지 않게 기본 꺼짐
         status = self.wd.status()
         self.assertEqual(status["count"], 0)
@@ -134,7 +139,20 @@ class DefaultsTest(Base):
             self.wd.update_settings(enabled="yes")
         with self.assertRaises(watchdog.WatchdogError):
             self.wd.update_settings(watch_kakaobot_off="yes")
+        with self.assertRaises(watchdog.WatchdogError):
+            self.wd.update_settings(max_per_hour=99)
+        with self.assertRaises(watchdog.WatchdogError):
+            self.wd.update_settings(quiet_start="25:00")
         self.assertEqual(self.wd.settings()["staleMin"], 30)      # 하나도 저장되지 않았습니다
+        self.assertEqual(self.wd.settings()["quietStart"], "23:00")
+
+    def test_quiet_hours_can_be_turned_off(self):
+        st = self.wd.update_settings(quiet_start="", quiet_end="")
+        self.assertEqual((st["quietStart"], st["quietEnd"]), ("", ""))
+        self.assertIs(self.wd.status()["quietOn"], False)
+        st = self.wd.update_settings(quiet_start="22:30", quiet_end="06:30")
+        self.assertEqual((st["quietStart"], st["quietEnd"]), ("22:30", "06:30"))
+        self.assertIs(self.wd.status()["quietOn"], True)
 
 
 class StaleRoomTest(Base):
@@ -285,18 +303,35 @@ class CooldownTest(Base):
         self.assertEqual(self.wd.tick(self.now + 61 * 60)["notified"], 1)   # 쿨다운이 지나 한 번 더
         self.assertEqual(len(self.notices()), 2)
 
-    def test_resolved_problem_clears_state_and_alerts_again(self):
+    def test_resolved_problem_is_kept_during_cooldown(self):
         self.wd.tick(self.now)
         self.assertEqual(len(self.wd.state()["alerts"]), 1)
         self.wd.drive = Fake({"enabled": True, "ready": True, "lastError": ""})
         res = self.wd.tick(self.now + 60)
         self.assertEqual(res["resolved"], ["conn:pickle-drive"])
         self.assertEqual(res["issues"], [])
-        self.assertEqual(self.wd.state()["alerts"], {})
+        # 풀렸어도 기록은 쿨다운 동안 남겨 둡니다 — 같은 문제가 깜빡이며 또 울리지 않게
+        self.assertIn("conn:pickle-drive", self.wd.state()["alerts"])
+        self.assertTrue(self.wd.state()["alerts"]["conn:pickle-drive"]["resolvedAt"])
         self.assertTrue(self.wd.state()["lastOkAt"])
+
+    def test_flapping_does_not_alert_again_within_cooldown(self):
+        self.wd.tick(self.now)                                       # 첫 알림
+        self.wd.drive = Fake({"enabled": True, "ready": True, "lastError": ""})
+        self.wd.tick(self.now + 60)                                  # 잠깐 풀렸고
         self.wd.drive = Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"})
-        self.assertEqual(self.wd.tick(self.now + 120)["notified"], 1)       # 다시 생기면 바로
+        res = self.wd.tick(self.now + 120)                           # 2분 만에 다시 — 쿨다운 안
+        self.assertEqual(res["notified"], 0)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(self.wd.tick(self.now + 61 * 60)["notified"], 1)   # 쿨다운이 지나면 한 번 더
         self.assertEqual(len(self.notices()), 2)
+
+    def test_resolved_record_is_dropped_after_cooldown(self):
+        self.wd.tick(self.now)
+        self.wd.drive = Fake({"enabled": True, "ready": True, "lastError": ""})
+        self.wd.tick(self.now + 60)
+        self.wd.tick(self.now + 61 * 60)                             # 쿨다운이 지나면 풀린 기록은 치웁니다
+        self.assertEqual(self.wd.state()["alerts"], {})
 
     def test_two_different_problems_alert_separately(self):
         self.wd.telegram = Fake({"configured": True, "lastError": "중계 오류"})
@@ -333,7 +368,191 @@ class CooldownTest(Base):
         self.assertIs(self.wd.status()["enabled"], False)
 
 
+class RateLimitTest(Base):
+    """한 시간에 알리는 양 — 상한을 넘으면 버리지 않고 다음 시간으로 미룹니다."""
+
+    def three_issues(self):
+        room = self.room()
+        self.age_room(room["id"], 45)
+        self.wd.drive = Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"})
+        self.wd.droidpod = Fake({"enabled": True, "paired": False})
+        return room
+
+    def test_cap_holds_the_rest_then_next_hour(self):
+        self.wd.update_settings(max_per_hour=2, cooldown_min=180)     # 쿨다운을 길게 — 상한만 보려고
+        self.three_issues()
+        res = self.wd.tick(self.now)
+        self.assertEqual(len(res["issues"]), 3)
+        self.assertEqual(res["notified"], 2)
+        self.assertEqual(res["capped"], 1)
+        self.assertEqual(len(self.notices()), 2)
+        # 다음 시간이 되면 미뤄 둔 한 건이 나갑니다(버리지 않음)
+        res = self.wd.tick(self.now + 61 * 60)
+        self.assertEqual(res["notified"], 1)
+        self.assertEqual(len(self.notices()), 3)
+
+    def test_zero_means_no_cap(self):
+        self.wd.update_settings(max_per_hour=0)
+        self.three_issues()
+        res = self.wd.tick(self.now)
+        self.assertEqual(res["notified"], 3)
+        self.assertEqual(res["capped"], 0)
+
+    def test_cap_counts_per_hour_bucket(self):
+        self.wd.update_settings(max_per_hour=1, cooldown_min=180)
+        self.three_issues()
+        self.assertEqual(self.wd.tick(self.now)["notified"], 1)
+        self.assertEqual(self.wd.tick(self.now + 60)["notified"], 0)      # 같은 시간 — 찼습니다
+        self.assertEqual(self.wd.tick(self.now + 61 * 60)["notified"], 1)  # 시간이 바뀌었습니다
+        self.assertEqual(self.wd.state()["hourly"]["bucket"], watchdog.hour_key(self.now + 61 * 60))
+
+
+class QuietTest(Base):
+    """밤 쉬는 시간 — 보내지 않고 모아 두었다가 끝나면 한 장으로 요약합니다."""
+
+    def at(self, hour, minute=0):
+        return datetime(2026, 12, 18, hour, minute, tzinfo=KST).timestamp()
+
+    def night(self):
+        wd = self.watch(drive=Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"}))
+        wd.telegram = Fake({"configured": True, "lastError": "중계 오류"})
+        return wd
+
+    def test_night_alerts_are_held_then_digested_once(self):
+        wd = self.night()
+        res = wd.tick(self.at(23, 30))
+        self.assertEqual(res["held"], 2)
+        self.assertEqual(res["notified"], 0)
+        self.assertEqual(self.notices(), [])
+        st = wd.status(self.at(23, 30))
+        self.assertTrue(st["quietNow"])
+        self.assertEqual(st["quietHeld"], 2)
+        # 아침이 되면 한 장으로 모아 보냅니다
+        res = wd.tick(self.at(7, 1))
+        self.assertTrue(res["digest"])
+        self.assertEqual(res["notified"], 1)
+        files = self.notices()
+        self.assertEqual(len(files), 1)
+        text = json.loads((self.kakao / "data" / "requests" / files[0]).read_text(encoding="utf-8"))["args"]["text"]
+        self.assertIn("밤사이 보류한 알림 2건", text)
+        self.assertIn("피클 드라이브", text)
+        self.assertIn("텔레그램", text)
+        self.assertEqual(wd.status(self.at(7, 1))["quietHeld"], 0)
+        # 같은 문제가 계속 남아 있어도 곧바로 또 알리지 않습니다(쿨다운)
+        self.assertEqual(wd.tick(self.at(7, 30))["notified"], 0)
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_daytime_alerts_are_not_held(self):
+        wd = self.night()
+        res = wd.tick(self.at(12, 0))
+        self.assertEqual(res["held"], 0)
+        self.assertEqual(res["notified"], 2)
+
+    def test_evening_just_before_quiet_is_still_sent(self):
+        wd = self.night()
+        self.assertEqual(wd.tick(self.at(22, 59))["notified"], 2)
+
+    def test_held_alerts_that_resolve_overnight_are_not_sent(self):
+        wd = self.night()
+        wd.tick(self.at(23, 30))
+        wd.drive = Fake({"enabled": True, "ready": True, "lastError": ""})
+        wd.telegram = Fake({"configured": True, "lastError": ""})
+        res = wd.tick(self.at(7, 1))
+        self.assertEqual(res["notified"], 0)
+        self.assertEqual(res["digest"], False)
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(wd.status(self.at(7, 1))["quietHeld"], 0)
+
+    def test_quiet_window_can_cross_midnight(self):
+        self.assertTrue(watchdog.in_quiet(self.at(23, 30), "23:00", "07:00"))
+        self.assertTrue(watchdog.in_quiet(self.at(0, 30), "23:00", "07:00"))
+        self.assertFalse(watchdog.in_quiet(self.at(7, 0), "23:00", "07:00"))
+        self.assertFalse(watchdog.in_quiet(self.at(12, 0), "23:00", "07:00"))
+        self.assertFalse(watchdog.in_quiet(self.at(12, 0), "", ""))          # 끔
+        self.assertTrue(watchdog.in_quiet(self.at(12, 30), "12:00", "13:00"))  # 낮에도 정할 수 있습니다
+
+    def test_quiet_digest_text_hides_private_details(self):
+        held = {"room:r9": {"label": "작업방 r9 · 2단계 604호 배관", "detail": "3시간째 답 대기",
+                            "kind": "room", "firstAt": "", "lastAt": ""}}
+        text = watchdog.quiet_digest_text(held, {})
+        self.assertIn("밤사이 보류한 알림 1건", text)
+        self.assertIn("3시간째 답 대기", text)
+        self.assertNotIn("604", text)
+        self.assertLessEqual(len(text), watchdog.ALERT_MAX)
+
+
+class DeliveryTest(Base):
+    """카톡봇이 꺼져 있어 요청만 넣은 알림은 보냄(sentAt)으로 적지 않고 queued 로 남깁니다."""
+
+    def drive_down(self):
+        return Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"})
+
+    def test_bot_off_marks_queued(self):
+        wd = self.watch(drive=self.drive_down(),
+                        kakaobot=lambda: {"found": True, "state": "off", "paused": False})
+        res = wd.tick(self.now)
+        self.assertEqual(res["notified"], 1)
+        self.assertEqual(res["queued"], 1)
+        self.assertEqual(res["delivered"], 0)
+        alert = wd.state()["alerts"]["conn:pickle-drive"]
+        self.assertEqual(alert["sentAt"], "")
+        self.assertTrue(alert["queuedAt"])
+        self.assertEqual(alert["delivery"], "queued")
+        self.assertEqual(wd.status()["queuedCount"], 1)
+
+    def test_bot_on_marks_sent(self):
+        wd = self.watch(drive=self.drive_down(),
+                        kakaobot=lambda: {"found": True, "state": "on", "paused": False})
+        res = wd.tick(self.now)
+        self.assertEqual(res["delivered"], 1)
+        self.assertEqual(res["queued"], 0)
+        self.assertTrue(wd.state()["alerts"]["conn:pickle-drive"]["sentAt"])
+        self.assertEqual(wd.status()["queuedCount"], 0)
+
+    def test_paused_bot_is_not_sent(self):
+        wd = self.watch(drive=self.drive_down(),
+                        kakaobot=lambda: {"found": True, "state": "on", "paused": True})
+        self.assertEqual(wd.tick(self.now)["queued"], 1)
+        self.assertEqual(wd.status()["queuedCount"], 1)
+
+    def test_unknown_bot_state_is_not_claimed_sent(self):
+        wd = self.watch(drive=self.drive_down(),
+                        kakaobot=lambda: {"found": True, "state": "weird"})
+        self.assertEqual(wd.tick(self.now)["queued"], 1)
+        self.assertEqual(wd.status()["queuedCount"], 1)
+
+    def test_bot_state_helper(self):
+        self.assertEqual(kakaobot_notify.bot_state({"found": True, "state": "on"}), "on")
+        self.assertEqual(kakaobot_notify.bot_state({"found": True, "state": "off"}), "off")
+        self.assertEqual(kakaobot_notify.bot_state({"found": True, "state": "on", "paused": True}), "off")
+        self.assertEqual(kakaobot_notify.bot_state({"found": False, "state": "missing"}), "off")
+        self.assertEqual(kakaobot_notify.bot_state({"found": True, "state": "check"}), "unknown")
+
+
 class AlertTextTest(Base):
+    def test_step_name_with_phone_and_unit_is_masked(self):
+        room = self.store.create_room("시험", "요청",
+                                      [{"name": "604호 배관 확인 010-1234-5678", "agent": "pickle1"}],
+                                      approval="each")
+        self.age_room(room["id"], 45)
+        issue = self.wd.tick(self.now)["issues"][0]
+        self.assertIn("동·호수 가림", issue["label"])
+        self.assertNotIn("604", issue["label"])
+        self.assertNotIn("010", issue["label"])
+        text = watchdog.alert_text(issue)
+        self.assertNotIn("010-1234", text)
+        self.assertNotIn("604", text)
+        dumped = json.dumps(self.wd.status(), ensure_ascii=False) + \
+            (self.data / "watchdog-state.json").read_text(encoding="utf-8")
+        self.assertNotIn("010-1234-5678", dumped)
+        self.assertNotIn("604", dumped)
+
+    def test_mask_private_keeps_plain_numbers(self):
+        self.assertEqual(watchdog.mask_private("47분째 답 대기"), "47분째 답 대기")
+        self.assertEqual(watchdog.mask_private("010-2397-8629"), "(번호 가림)")
+        self.assertEqual(watchdog.mask_private("15동 604호"), "(동·호수 가림)")
+        self.assertEqual(watchdog.mask_private("101동"), "(동·호수 가림)")
+
     def test_room_alert_carries_no_personal_data(self):
         room = self.room(title="둔산동 수정타운 15동 604호 배관 010-1234-5678")
         self.age_room(room["id"], 45)
@@ -421,6 +640,27 @@ class ServerApiTest(unittest.TestCase):
         self.assertIn("summary", w)
         self.assertIn("issues", w)
         self.assertEqual(w["cooldownMin"], 60)
+
+    def test_save_rate_and_quiet_settings(self):
+        status, doc = self.srv.json("/api/watchdog", "POST",
+                                    {"maxPerHour": 5, "quietStart": "22:00", "quietEnd": "06:30"})
+        self.assertEqual(status, 200)
+        self.assertEqual(doc["watchdog"]["maxPerHour"], 5)
+        self.assertEqual(doc["watchdog"]["quietStart"], "22:00")
+        self.assertEqual(doc["watchdog"]["quietEnd"], "06:30")
+        self.assertIs(doc["watchdog"]["quietOn"], True)
+        status, doc = self.srv.json("/api/watchdog", "POST", {"quietStart": ""})
+        self.assertEqual(status, 200)
+        self.assertEqual(doc["watchdog"]["quietStart"], "")     # 빈 값 = 밤 쉬는 시간 없음
+        self.assertIs(doc["watchdog"]["quietOn"], False)
+        status, doc = self.srv.json("/api/watchdog", "POST", {"quietStart": "25:00"})
+        self.assertEqual(status, 400)
+        self.assertEqual(doc["error"], "bad_quietStart")
+        status, doc = self.srv.json("/api/watchdog", "POST", {"maxPerHour": 99})
+        self.assertEqual(status, 400)
+        self.assertEqual(doc["error"], "bad_maxPerHour")
+        self.srv.json("/api/watchdog", "POST",
+                      {"maxPerHour": 3, "quietStart": "23:00", "quietEnd": "07:00"})
 
     def test_save_settings_and_reject_bad_values(self):
         status, doc = self.srv.json("/api/watchdog", "POST", {"staleMin": 45, "cooldownMin": 90})
@@ -527,6 +767,24 @@ class UiTest(unittest.TestCase):
         self.assertIn('<option value="90" selected>', html)
         self.assertEqual(html.count('aria-checked="true"'), 2)   # 감시 켜짐 · 카톡봇 꺼짐 알림 켜짐
         self.assertIn("멈춘 작업방 1곳 · 연결 오류 1곳", out["text"])
+
+    def test_card_shows_rate_limit_and_quiet_hours(self):
+        out = self.render({"watchdog": {"enabled": True, "count": 0, "summary": "이상 없음",
+                                        "staleMin": 30, "cooldownMin": 60, "maxPerHour": 5,
+                                        "quietOn": True, "quietStart": "22:00", "quietEnd": "06:30",
+                                        "quietDefault": {"start": "23:00", "end": "07:00"},
+                                        "quietNow": True, "quietHeld": 2, "queuedCount": 1,
+                                        "lastTickAt": "2026-12-18T23:40:00+09:00", "issues": []}})
+        html = out["html"]
+        self.assertIn('data-act="watchdog-max"', html)
+        self.assertIn('<option value="5" selected>', html)
+        self.assertIn('data-act="watchdog-quiet"', html)
+        self.assertIn('<option value="22:00" selected>', html)
+        self.assertIn('<option value="06:30" selected>', html)
+        self.assertIn("밤 쉬는 시간입니다", html)
+        self.assertIn("모아 둔 알림 2건", html)
+        self.assertIn("아직 가지 않은 알림", html)
+        self.assertEqual(html.count('aria-checked="true"'), 2)   # 감시 켜짐 · 밤에는 조용히
 
     def test_off_and_static_cards(self):
         out = self.render({"watchdog": {"enabled": False, "count": 0, "issues": [], "staleMin": 30,

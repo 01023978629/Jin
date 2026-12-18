@@ -19,6 +19,8 @@ Jin 은 AI 팀 운영만 봅니다. 현장 · 홍보 · 정산 · 일정 · 날�
   · 값을 모르면 지어내지 않고 비우거나 '기록 없음'으로 둡니다.
   · 마지막에 개인정보 검사를 다시 돌리고, 걸리면 파일을 쓰지 않고 멈춥니다.
   · 가릴 이름은 저장소에 적지 않고 PC 의 sources/.live-deny.txt 에 한 줄씩 둡니다.
+  · **기본값이 안전한 쪽입니다** — 그냥 돌리면 공개 저장소에 올릴 파일로 보고 비공개 저장소(mm-kakaobot)
+    PR 제목을 가립니다. 이 PC 화면에서만 쓰는 `data/live-state.local.json` 만 `--local` 로 제목까지 그대로 만듭니다.
 
 sources/ 구성 (없는 파일은 건너뜁니다)
   github.json   {collectedAt, repos:{"owner/repo":{prs:[...]}}, jinCommits:[...]}
@@ -52,7 +54,7 @@ REPO_SHORT = {
 REPO_TEAM = {"Jin": "lead", "manmool": "lead", "hyeonjang": "field", "mm-kakaobot": "field"}
 # 화면 · 루프에 보여줄 저장소 순서 (REPO_SHORT 의 짧은 이름 — 저장소를 늘리면 여기도 같이 늘어납니다)
 REPO_ORDER = list(REPO_SHORT.values())
-# 비공개 저장소 — PC 화면(비커밋)에서는 제목 그대로, 공개용(--public) 생성에서는 제목을 가립니다.
+# 비공개 저장소 — 공개본(기본값)에서는 제목을 가리고, 이 PC 화면용(--local) 파일에서만 제목 그대로입니다.
 PRIVATE_REPOS = {"mm-kakaobot"}
 
 # 일일 목표(건) — 화면의 '오늘 처리 N / M건' 막대 기준. 설정값이며 실제 실적이 아닙니다.
@@ -256,8 +258,12 @@ LOOP_STEPS = [
 ]
 
 
-def build(sources, anchor, now, public=False):
-    """sources/ 를 화면 상태로 바꿉니다. public=True 면 공개 저장소에 올릴 파일이라 비공개 저장소 PR 제목을 가립니다."""
+def build(sources, anchor, now, public=True):
+    """sources/ 를 화면 상태로 바꿉니다.
+
+    public=True(기본)면 공개 저장소에 올릴 파일이라 비공개 저장소 PR 제목을 '비공개 저장소 PR' 로 가립니다.
+    이 PC 화면용 `data/live-state.local.json` 만 public=False(--local)로 제목까지 그대로 만듭니다.
+    """
     deny = load_deny(sources)
     github = load(os.path.join(sources, "github.json"), {}) or {}
     meta = load(os.path.join(sources, "meta.json"), {}) or {}
@@ -385,7 +391,8 @@ def build(sources, anchor, now, public=False):
     # ── 결과물 — 깃허브 PR (열린 것 전부 + 최근 머지) ──────────────────────
     def pr_output(short, pr):
         merged = pr.get("state") == "MERGED"
-        # 공개용 생성(--public)에서는 비공개 저장소 PR 제목을 그대로 공개 파일에 넣지 않습니다.
+        # 공개본(기본값 · --public)에서는 비공개 저장소 PR 제목을 그대로 공개 파일에 넣지 않습니다.
+        # 이 PC 화면용(--local)일 때만 제목 그대로입니다.
         title = pr.get("title") or ""
         if public and short in PRIVATE_REPOS:
             title = "비공개 저장소 PR"
@@ -515,8 +522,10 @@ def main():
     ap.add_argument("--anchor", help="기준일 (기본: 오늘, Asia/Seoul)")
     ap.add_argument("--now", help="동기화 시각 (ISO, 기본: 지금)")
     ap.add_argument("--check", action="store_true", help="이미 만든 파일만 개인정보 검사")
-    ap.add_argument("--public", action="store_true",
-                    help="공개 저장소(GitHub)에 올릴 파일 — 비공개 저장소(mm-kakaobot)의 PR 제목을 가립니다")
+    ap.add_argument("--public", action="store_true", default=True,
+                    help="(기본) 공개 저장소(GitHub)에 올릴 파일 — 비공개 저장소(mm-kakaobot)의 PR 제목을 가립니다")
+    ap.add_argument("--local", action="store_true",
+                    help="이 PC 화면용 파일(live-state.local.json) — 비공개 저장소 PR 제목까지 그대로 둡니다")
     args = ap.parse_args()
 
     if args.check:
@@ -537,7 +546,7 @@ def main():
     anchor = args.anchor or iso(now)
     print("기준일", anchor, "· 동기화", now.isoformat(timespec="minutes"))
 
-    data = build(args.sources, anchor, now, public=args.public)
+    data = build(args.sources, anchor, now, public=not args.local)
     text = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
 
     issues = privacy_issues(text, load_deny(args.sources))

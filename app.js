@@ -1560,14 +1560,36 @@
     var off = BK.state !== 'server' || busy;
     var stale = Number(w.staleMin) || 30;
     var cool = Number(w.cooldownMin) || 60;
+    var cap = w.maxPerHour == null ? 3 : Number(w.maxPerHour);
+    var quietOn = w.quietOn === true;
+    var quietDefault = w.quietDefault || { start: '23:00', end: '07:00' };
+    var quietStart = String(w.quietStart || quietDefault.start);
+    var quietEnd = String(w.quietEnd || quietDefault.end);
+    var queuedCount = Number(w.queuedCount) || 0;
     var staleTimes = [[15, '15분'], [30, '30분'], [60, '1시간'], [120, '2시간'], [360, '6시간']];
     var coolTimes = [[30, '30분'], [60, '1시간'], [180, '3시간'], [360, '6시간'], [720, '12시간']];
+    var capTimes = [[0, '제한 없음'], [1, '한 시간 1건'], [2, '한 시간 2건'], [3, '한 시간 3건'],
+                    [5, '한 시간 5건'], [10, '한 시간 10건']];
     if (!staleTimes.some(function (p) { return p[0] === stale; })) staleTimes.push([stale, stale + '분']);
     if (!coolTimes.some(function (p) { return p[0] === cool; })) coolTimes.push([cool, cool + '분']);
+    if (!capTimes.some(function (p) { return p[0] === cap; })) capTimes.push([cap, '한 시간 ' + cap + '건']);
     var opts = function (list, now) {
       return list.map(function (p) {
         return '<option value="' + p[0] + '"' + (now === p[0] ? ' selected' : '') + '>' + p[1] + '</option>';
       }).join('');
+    };
+    var hourOpts = function (now) {
+      var out = [];
+      var picked = false;
+      for (var h = 0; h < 24; h += 1) {
+        var v = (h < 10 ? '0' : '') + h + ':00';
+        if (now === v) picked = true;
+        out.push('<option value="' + v + '"' + (now === v ? ' selected' : '') + '>' + v + '</option>');
+      }
+      if (!picked && now) {                  // 정각이 아닌 값(API · 설정 파일에서 온 06:30)도 그대로 보여 줍니다
+        out.push('<option value="' + now + '" selected>' + now + '</option>');
+      }
+      return out.join('');
     };
     var issues = Array.isArray(w.issues) ? w.issues : [];
     var list = issues.map(function (i) {
@@ -1590,9 +1612,33 @@
           '<select class="sb-select" data-act="watchdog-stale" aria-label="멈춤 기준 시간"' +
             (off || !on ? ' disabled' : '') + '>' + opts(staleTimes, stale) + '</select></div>' +
         '<div class="rule-row"><span class="set-body"><strong>같은 문제 다시 알리기</strong>' +
-          '<small>문제가 그대로면 이 간격으로 한 번씩만 알립니다</small></span>' +
+          '<small>문제가 그대로면 이 간격으로 한 번씩만 알립니다 (잠깐 풀렸다 다시 생긴 문제도 이 간격을 지킵니다)</small></span>' +
           '<select class="sb-select" data-act="watchdog-cooldown" aria-label="쿨다운"' +
             (off || !on ? ' disabled' : '') + '>' + opts(coolTimes, cool) + '</select></div>' +
+        '<div class="rule-row"><span class="set-body"><strong>한 시간에 알리는 양</strong>' +
+          '<small>넘은 알림은 버리지 않고 다음 시간으로 미룹니다</small></span>' +
+          '<select class="sb-select" data-act="watchdog-max" aria-label="한 시간 알림 상한"' +
+            (off || !on ? ' disabled' : '') + '>' + opts(capTimes, cap) + '</select></div>' +
+        '<div class="rule-row"><span class="set-body"><strong>밤에는 조용히</strong>' +
+          '<small>이 시간에는 알리지 않고 모아 두었다가, 끝나면 한 장으로 요약해 보냅니다</small></span>' +
+          '<button class="switch" role="switch" aria-label="밤에는 조용히" aria-checked="' +
+            quietOn + '"' + (off || !on ? ' disabled' : '') + ' data-act="watchdog-quiet"></button></div>' +
+        (quietOn
+          ? '<div class="rule-row"><span class="set-body"><strong>조용한 시간</strong>' +
+            '<small>한국 시간 — 자정을 넘어도 됩니다</small></span><span class="wd-quiet">' +
+            '<select class="sb-select" data-act="watchdog-quiet-start" aria-label="조용한 시간 시작"' +
+              (off || !on ? ' disabled' : '') + '>' + hourOpts(quietStart) + '</select>' +
+            '<span>~</span>' +
+            '<select class="sb-select" data-act="watchdog-quiet-end" aria-label="조용한 시간 끝"' +
+              (off || !on ? ' disabled' : '') + '>' + hourOpts(quietEnd) + '</select></span></div>'
+          : '') +
+        (w.quietNow === true
+          ? '<p class="order-hint">지금은 밤 쉬는 시간입니다 — 알림을 모아 두었다가 끝나면 한 장으로 보냅니다' +
+            (Number(w.quietHeld) ? ' (모아 둔 알림 ' + Number(w.quietHeld) + '건)' : '') + '.</p>'
+          : '') +
+        (queuedCount
+          ? '<p class="order-hint">카톡봇이 꺼져 있어 아직 가지 않은 알림 <b>' + queuedCount + '건</b> — 카톡봇을 켜면 함께 갑니다.</p>'
+          : '') +
         '<div class="rule-row"><span class="set-body"><strong>카톡봇이 꺼져 있어도 알림</strong>' +
           '<small>기본은 꺼짐 — PC 를 끄면 카톡봇도 함께 꺼지는 것이 정상이라 오탐을 줄입니다</small></span>' +
           '<button class="switch" role="switch" aria-label="카톡봇이 꺼져 있어도 알림" aria-checked="' +
@@ -1682,6 +1728,17 @@
     bkWatchdogPost({ tick: true }, '점검했어요');
   }
 
+  function bkWatchdogQuiet() {
+    if (BK.state !== 'server' || viewOnly() || BK.watchdogBusy) return;
+    var w = watchdogState() || {};
+    if (w.quietOn === true) {
+      bkWatchdogPost({ quietStart: '', quietEnd: '' }, '밤 쉬는 시간을 껐어요');
+      return;
+    }
+    var d = w.quietDefault || {};
+    bkWatchdogPost({ quietStart: d.start || '23:00', quietEnd: d.end || '07:00' }, '밤 쉬는 시간을 켰어요');
+  }
+
   /* 아침·저녁 자동 브리핑 (scripts/daily_briefing.py) */
   function briefingState() { return (BK.health && BK.health.briefing) || null; }
 
@@ -1689,21 +1746,41 @@
     if (!b) return BK.state === 'server' ? '상태를 읽지 못했어요' : '서버를 켜면 쓸 수 있어요';
     if (b.enabled !== true) return '꺼짐';
     var times = b.times || {};
-    var today = b.sentToday || {};
-    var bits = ['아침 ' + (times.morning || '—') + (today.morning ? ' 보냄' : ' 대기')];
-    bits.push('저녁 ' + (times.evening || '—') + (today.evening ? ' 보냄' : ' 대기'));
+    var bits = [];
+    ['morning', 'evening'].forEach(function (slot) {
+      var name = slot === 'morning' ? '아침' : '저녁';
+      bits.push(name + ' ' + (times[slot] || '—') + ' ' + briefingSlotWord(b, slot));
+    });
     if (b.sendKakao !== true) bits.push('카톡은 미리보기만');
     return bits.join(' · ');
+  }
+
+  /* 오늘 그 슬롯이 어떻게 되었는지 — 단계 꺼짐 · 카톡봇 꺼짐을 '보냄' 과 구분합니다. */
+  function briefingSlotWord(b, slot) {
+    var today = (b && b.sentToday) || {};
+    var queued = (b && b.queuedToday) || {};
+    var off = ((b && b.stepOff) || {})[slot] === true;
+    if (today[slot]) return '보냄';
+    if (queued[slot]) return '카톡봇 꺼짐';
+    if (off) return '단계 꺼짐';
+    return '대기';
   }
 
   function briefingBlock(b, slot, label, at, readOnly) {
     var latest = (b.latest || {})[slot] || null;
     var today = b.sentToday || {};
+    var queued = b.queuedToday || {};
     var sentAt = String(today[slot] || '');
+    var queuedAt = String(queued[slot] || '');
+    var stepOff = ((b.stepOff || {})[slot] === true);
+    var tag;
+    if (sentAt) tag = '<span class="bf-tag on">오늘 카톡 보냄 ' + esc(sentAt.slice(11, 16)) + '</span>';
+    else if (queuedAt) tag = '<span class="bf-tag">카톡봇 꺼짐 — 켜지면 감</span>';
+    else if (stepOff) tag = '<span class="bf-tag">단계 꺼짐 — 자동 발송 안 함</span>';
+    else tag = '<span class="bf-tag">오늘 아직</span>';
     return '<div class="bf-block" data-slot="' + esc(slot) + '">' +
       '<div class="bf-head"><b>' + esc(label) + '</b><em>' + esc(at) + '</em>' +
-        '<span class="bf-tag' + (sentAt ? ' on' : '') + '">' +
-          (sentAt ? '오늘 카톡 보냄 ' + esc(sentAt.slice(11, 16)) : '오늘 아직') + '</span></div>' +
+        tag + '</div>' +
       (latest && latest.text
         ? '<pre class="bf-text">' + esc(latest.text) + '</pre>'
         : '<p class="order-hint">아직 만든 브리핑이 없습니다' +
@@ -1732,7 +1809,7 @@
     } else {
       body = briefingBlock(b, 'morning', '아침 브리핑', times.morning || '—') +
         briefingBlock(b, 'evening', '저녁 브리핑', times.evening || '—') +
-        '<p class="order-hint">시각은 5단계 시간표의 <b>2단계 아침 점검 · 4단계 저녁 검수·승인</b> 시작 시각을 그대로 따릅니다. 같은 날 같은 브리핑은 한 번만 보내고, [지금 브리핑 만들기] 는 미리보기만 만듭니다.</p>' +
+        '<p class="order-hint">시각은 5단계 시간표의 <b>2단계 아침 점검 · 4단계 저녁 검수·승인</b> 시작 시각을 그대로 따릅니다. 그 단계를 시간표에서 끄면 이 브리핑도 자동으로 가지 않습니다. 같은 날 같은 브리핑은 한 번만 보내고, [지금 브리핑 만들기] 는 미리보기만 만듭니다.</p>' +
         '<div class="bf-foot">' +
           '<button class="btn btn-sm btn-ghost" data-act="briefing-make"' + (off ? ' disabled' : '') + '>' +
             icon('refresh') + '지금 브리핑 만들기</button>' +
@@ -3151,6 +3228,7 @@
       case 'drive-folder-save': bkDriveSaveFolder(); break;
       case 'watchdog-toggle': bkWatchdogToggle(); break;
       case 'watchdog-kakao-off': bkWatchdogKakaoOff(); break;
+      case 'watchdog-quiet': bkWatchdogQuiet(); break;
       case 'watchdog-tick': bkWatchdogTick(); break;
       case 'briefing-toggle': bkBriefingToggle(); break;
       case 'briefing-make': bkBriefingMake(); break;
@@ -3453,6 +3531,21 @@
       var wdBody = {};
       wdBody[act === 'watchdog-stale' ? 'staleMin' : 'cooldownMin'] = wdN;
       bkWatchdogPost(wdBody, '자동 감시 설정을 바꿨어요');
+      return;
+    }
+
+    if (act === 'watchdog-max' || act === 'watchdog-quiet-start' || act === 'watchdog-quiet-end') {
+      var wdSet = {};
+      if (act === 'watchdog-max') {
+        var cap = Number(t.value);
+        if (isNaN(cap) || cap < 0) return;
+        wdSet.maxPerHour = cap;
+      } else if (act === 'watchdog-quiet-start') {
+        wdSet.quietStart = String(t.value || '');
+      } else {
+        wdSet.quietEnd = String(t.value || '');
+      }
+      bkWatchdogPost(wdSet, '자동 감시 설정을 바꿨어요');
       return;
     }
 
