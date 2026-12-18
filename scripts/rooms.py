@@ -433,7 +433,7 @@ class RoomStore:
                 "id": self._new_id(doc, "r"), "title": title, "request": request or title,
                 "createdAt": now_iso(), "status": "running", "approval": approval, "delivery": "file",
                 "autoRun": auto_run is True,
-                "steps": step_list, "messages": [], "outputs": [], "activity": [],
+                "steps": step_list, "messages": [], "outputs": [], "activity": [], "linkedPrs": [],
             }
             if origin:
                 room["origin"] = origin        # 어디서 만들었나(화면·텔레그램·카톡 나와의 채팅) — 카톡 알림이 이 값을 봅니다
@@ -462,6 +462,57 @@ class RoomStore:
 
     def _room(self, doc, room_id):
         return self._find(doc["rooms"], room_id, "작업방")
+
+    def link_pr(self, room_id, repo, number):
+        if (not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo)
+                or type(number) is not int or number < 1):
+            raise RoomError("bad_pr", "저장소와 PR 번호를 확인해 주세요")
+        with self.lock:
+            doc = self._load()
+            links = self._room(doc, room_id).setdefault("linkedPrs", [])
+            for link in links:
+                if (isinstance(link, dict) and str(link.get("repo") or "").lower() == repo.lower()
+                        and str(link.get("number")) == str(number)):
+                    return link
+            link = dict(repo=repo, number=str(number), url="https://github.com/%s/pull/%d" % (repo, number),
+                        ciState=None, mergedAt=None)
+            if len(links) >= MAX_LINKED_PRS:
+                links.pop(0)                   # 가득 찼으면 가장 오래된 참조를 빼고 붙입니다
+            links.append(link)
+            self._save(doc)
+            return link
+
+    def watch_prs(self, github):
+        """깃허브 원천의 작업방 연결 PR 을 살펴 CI 통과→실패 · 병합 전이를 활동 로그에 남깁니다."""
+        from linked_prs import observations, advance
+
+        index = observations(github)
+        events = []
+        dirty = False
+        with self.lock:
+            doc = self._load()
+            for room in doc["rooms"]:
+                for link in room.get("linkedPrs", []):
+                    if not isinstance(link, dict):
+                        continue
+                    try:
+                        number = int(link.get("number"))
+                    except (TypeError, ValueError):
+                        continue
+                    row = index.get((str(link.get("repo") or "").lower(), number))
+                    if not row:
+                        continue
+                    before = link.copy()
+                    event = advance(link, *row)
+                    dirty |= before != link
+                    if event:
+                        self._activity(room, event.pop("text"))
+                        entry = room["activity"][-1]
+                        entry["pr"] = event
+                        events.append(dict(entry, roomId=room["id"]))
+            if dirty:
+                self._save(doc)
+        return {"events": events, "count": len(events)}
 
     def pc_only(self, room_id):
         """이 PC 에서만 다루는 방인지 — 없는 방 · 틀린 id 는 False (그 뒤의 일이 알맞은 오류를 냅니다)."""
@@ -906,9 +957,16 @@ class RoomStore:
         view["steps"] = [dict(s, label=STEP_LABEL.get(s.get("status"), s.get("status")),
                               agentName=AGENT_NAME.get(s["agent"], s["agent"])) for s in room.get("steps", [])]
         view["current"] = st["no"] if st else None
-        view["linkedPrs"] = [{"repo": p.get("repo") or "", "number": str(p.get("number") or ""),
-                              "url": p.get("url") or ""}
-                             for p in (room.get("linkedPrs") or []) if isinstance(p, dict)]
+        view["linkedPrs"] = []
+        for p in (room.get("linkedPrs") or []):
+            if not isinstance(p, dict):
+                continue
+            item = {"repo": p.get("repo") or "", "number": str(p.get("number") or ""),
+                    "url": p.get("url") or ""}
+            for k in ("ciState", "lastResult", "mergedAt", "observedAt"):
+                if k in p:
+                    item[k] = p.get(k)
+            view["linkedPrs"].append(item)
         view["outputCount"] = len(room.get("outputs", []))
         view["needsApproval"] = bool(st and st.get("status") == "review" and room.get("status") != "stopped")
         view["waiting"] = bool(st and st.get("status") == "waiting" and room.get("status") in ("running", "paused"))

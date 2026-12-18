@@ -219,7 +219,7 @@ def commits_by_day(github):
     return by
 
 
-def checks_of(pr):
+def checks_of(pr, limit=8):
     """statusCheckRollup 이 있으면 화면용 검사 목록으로 바꿉니다 (없으면 빈 목록)."""
     out = []
     for c in pr.get("statusCheckRollup") or []:
@@ -234,7 +234,7 @@ def checks_of(pr):
         else:
             ok = None                                       # 아직 도는 중
         out.append({"name": short_text(name, 40), "ok": ok})
-    return out[:8]
+    return out[:limit]
 
 
 # ── 상태 조립 ───────────────────────────────────────────────────────────────

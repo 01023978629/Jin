@@ -119,7 +119,7 @@ def collect_github(out):
         if not ok:
             print("  ! pr", repo, got)
             continue                                        # 지난 값이 있으면 그대로 둡니다
-        doc["repos"][repo] = {"prs": got}
+        doc["repos"][repo] = {"prs": got, "observedAt": datetime.now(timezone.utc).isoformat()}
         updated += 1
     ok, raw = run(["gh", "api", "repos/%s/commits?per_page=30" % JIN_REPO,
                    "--jq", '[.[] | {sha: .sha, at: .commit.committer.date, msg: (.commit.message | split("\\n")[0])}]'])

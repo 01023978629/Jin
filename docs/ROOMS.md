@@ -35,6 +35,17 @@
 - 뽑는 시점은 글을 받을 때입니다 — 이미 받아 둔 예전 답에는 소급하지 않습니다(`data/rooms.json` 을 손으로 고치지 않습니다).
 - 한 방에 남기는 참조는 12개(`MAX_LINKED_PRS`)까지입니다 — 12개를 넘으면 **오래된 참조부터 빠지고 최신 참조가 남습니다**(긴 글 하나에서도 최신 것을 남깁니다). 화면 배지는 그중 최신 4개를 앞에 보여 줍니다.
 
+## PR 검사 변화 감시 — 통과→실패 · 병합 (scripts/linked_prs.py)
+
+작업방의 `linkedPrs` 를 깃허브 원천(`sources/github.json`)과 맞춰 보고 CI 상태 변화를 활동 로그에 남깁니다(`scripts/linked_prs.py` · `RoomStore.watch_prs`).
+
+- 동기화가 성공할 때(`server.py` 의 `do_sync`) 실행되고, 같은 이벤트를 동기화 응답의 `watchSummary`(`{events, count}`)로 돌려줍니다.
+- 기록하는 전이는 둘입니다 — **CI 통과 → 실패**(`ci.regression`, `01023978629/Jin#7 · CI 통과 → 실패`) 와 **병합**(`pr.merged`, `... · 병합 완료`).
+  최초 관측 · 같은 상태 반복 · 실패→통과 복구는 기록하지 않습니다. `merged` 는 최우선이고 한 번 붙으면 다시 보지 않습니다.
+- 화면용 검사 목록(`checks_of`)은 지금처럼 8개만 보여 주지만, 통과/실패 판정은 전체 검사로 합니다(`checks_of(pr, limit=None)`).
+- 오래된 수집 결과는 무시합니다(저장소마다 `observedAt` 기록). 목록에서 빠진 PR 은 이전 상태를 그대로 둡니다.
+- 방에 PR 을 직접 연결하는 메서드는 `RoomStore.link_pr(room_id, repo, number)` 입니다(화면 · HTTP API 는 아직 없습니다).
+
 ## 자동 실행 — 클로드 · 코덱스 단계를 Jin 이 직접 실행 (scripts/rooms_runner.py)
 
 작업방을 만들 때 **자동 실행**을 켜면(만든 뒤에는 오른쪽 '작업 관리' 의 [켜기] · [끄기]),

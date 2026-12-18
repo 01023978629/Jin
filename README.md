@@ -92,6 +92,7 @@ PC 화면에서 그 휴대폰에 켜 둔 때만 되고, 미리보기의 [만들�
 - 카톡 나와의 채팅 `피클 <할 일>` 로 만든 작업방(`origin`)에 **피클1 답**이 등록되면, 카톡봇 요청 폴더(`문서\mm-kakaobot\data\requests`)에 notify 한 장을 써서 나와의 채팅으로 알립니다 — 한 답에 한 번만(보낸 기록 `data/rooms-kakao-notify.json`), 화면 · 텔레그램에서 만든 방은 알리지 않습니다(`scripts/kakaobot_notify.py`).
 - **작업방 ↔ PR · 검사 배지** — 요청 · 답 · 수정 요청 글의 깃허브 PR 주소(`https://github.com/<owner>/<repo>/pull/<n>`), `owner/repo#<n>`, `PR #<n>` 을 찾아 방에 `linkedPrs` 로 남기고, 목록 카드 · 방 머리 · 칸반 카드에 `#번호` 배지로 보여 줍니다(`scripts/rooms.py`). **방 하나에 12개(`MAX_LINKED_PRS`)를 넘게 쌓이면 오래된 참조부터 빠지고 최신 12개가 남습니다** — 배지는 그중 최신 4개를 앞에 보여 줍니다. LIVE 상태(`data/live-state.json`)에 같은 저장소 · 번호의 PR 이 있으면 검사 결과를 **통과(초록) · 실패(빨강) · 도는 중(호박)** 으로 붙입니다(`server.py` 의 `live_pr_ci` · `with_pr_ci`).
   저장소를 모르는 `PR #<n>` 은 번호만 보여 주고 링크를 지어내지 않으며, 그 글이 저장소를 하나만 말할 때만 그 저장소로 붙입니다. 예전에 받은 답에는 새 배지가 소급되지 않고, 그 뒤에 오는 글부터 붙습니다.
+- **PR 검사 변화 감시** — 동기화가 성공할 때마다 작업방 `linkedPrs` 를 깃허브 원천과 맞춰 **CI 통과→실패** 와 **병합** 전이를 활동 로그에 남기고 동기화 응답의 `watchSummary` 로 돌려줍니다(`scripts/linked_prs.py` · `RoomStore.watch_prs`). 최초 관측 · 같은 상태 반복은 기록하지 않습니다.
 자세한 내용은 [docs/ROOMS.md](docs/ROOMS.md).
 
 ## 자동 감시 — 멈춘 작업방 · 연결 오류 (2026-12-18 · 계획 2차)
