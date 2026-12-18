@@ -169,6 +169,14 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(json.loads((folder / "snapshot.json").read_text(encoding="utf-8"))["watchdog"]["enabled"])
         self.assertIn("설치 및 재시작 확인", (folder / "설치결과.md").read_text(encoding="utf-8"))
 
+    def test_restart_command(self):
+        script = Path(helper.RESTART[-1])
+        self.assertEqual(helper.RESTART[:-1], (
+            "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+        ))
+        self.assertTrue(script.is_absolute())
+        self.assertEqual(script, helper.ROOT / "scripts" / "restart_jin.ps1")
+
     @unittest.skipUnless(shutil.which("powershell") or shutil.which("pwsh"), "PowerShell 없음")
     def test_restart_parser(self):
         out = helper.run(shutil.which("powershell") or shutil.which("pwsh"), "-NoProfile", "-Command",

@@ -13,7 +13,10 @@ import time
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-RESTART = ("powershell", "-NoProfile", "-NonInteractive", "-File", "scripts/restart_jin.ps1")
+RESTART = (
+    "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+    "-File", str(ROOT / "scripts" / "restart_jin.ps1"),
+)
 FIELDS = "state,headRefOid,baseRefName,headRefName,isDraft,mergeCommit"
 
 
