@@ -401,11 +401,21 @@ class PickleDrive:
         self.rooms.mark_drive_sent(sent)
         return copied
 
+    def _archive_answer(self, path, done_dir, result):
+        try:
+            self._move(path, done_dir)
+        except OSError:
+            # 다음 확인 때 전달 기록을 보고 원본 보관만 다시 시도합니다.
+            result["archivePending"] += 1
+            self._note_once(path.name, "답 보관 대기 · 다음 확인 때 다시 옮깁니다")
+            return False
+        return True
+
     def _take_answers(self, waiting, ans_dir, done_dir, result):
         taken = 0
         names = []
         history = None
-        move_error = None
+        result["archivePending"] = 0
         for path in sorted(ans_dir.iterdir(), key=lambda p: p.name):
             if not path.is_file():
                 continue
@@ -425,12 +435,7 @@ class PickleDrive:
             number = int(m.group("round") or 1)
             stale = number < current or (closed and number == current and number != delivered)
             if number == delivered or stale:
-                try:
-                    self._move(path, done_dir)
-                except OSError as exc:
-                    move_error = exc
-                    continue
-                if stale:
+                if self._archive_answer(path, done_dir, result) and stale:
                     result["ignored"] += 1
                     self._note("지난 요청의 답이라 반영 안 함", name)
                 continue
@@ -451,14 +456,8 @@ class PickleDrive:
             if not raw.strip() or not self.rooms.queue_drive_answer(waiting[base], raw):
                 continue
             taken += 1
-            try:
-                self._move(path, done_dir)
-            except OSError as exc:
-                move_error = exc  # 다른 방의 답은 계속 받습니다.
+            self._archive_answer(path, done_dir, result)
         self._forget(names)
-        if move_error:
-            result["answers"] = taken
-            raise move_error
         return taken
 
     def _sweep_requests(self, waiting, req_dir, done_dir):

@@ -472,6 +472,40 @@ class AnswerTest(DriveBase):
         self.assertEqual(len(kept), 2, "같은 이름의 옛 답을 덮어썼습니다: %s" % [p.name for p in kept])
 
 
+    def test_locked_answer_retries_without_delaying_other_rooms(self):
+        first, other = sorted(self.pickle_room()["id"] for _ in range(2))
+        self.enable()
+        self.drive.tick()
+        locked = self.ans_dir() / (first + "-1.answer.md")
+        self.drop(locked.name, "첫 답")
+        self.drop(other + "-1.answer.md", "다른 답")
+        move = self.drive._move
+
+        def move_unlocked(path, dest):
+            if path == locked:
+                raise PermissionError
+            move(path, dest)
+
+        with patch.object(self.drive, "_move", side_effect=move_unlocked):
+            for answers in (2, 0):
+                self.assertEqual(self.drive.tick(), 30)
+                status = self.drive.status()
+                self.assertTrue(status["ready"])
+                self.assertIsNone(status["folderMissingMinutes"])
+                self.assertEqual(status["folderStatus"], "")
+                self.assertEqual(status["lastError"], "")
+                self.assertEqual(status["retrySec"], 30)
+                self.assertEqual(status["last"]["archivePending"], 1)
+                self.assertEqual(status["last"]["answers"], answers)
+                self.assertEqual(list(self.ans_dir().iterdir()), [locked])
+        self.assertEqual(sum("답 보관 대기" in e["title"] for e in self.drive.take_events()), 1)
+        self.drive.tick()
+        self.assertFalse(locked.exists())
+        self.assertEqual(self.drive.last_result["archivePending"], 0)
+        self.assertEqual(self.drive.last_result["answers"], 0)
+        self.assertEqual(self.store.ingest(), 2)
+        self.assertEqual(self.store.detail(other)["outputs"][0]["text"], "다른 답")
+
     def test_archive_retries_after_completion_without_redelivery(self):
         rid = self.pickle_room(approval="auto")["id"]
         self.enable()
@@ -481,7 +515,7 @@ class AnswerTest(DriveBase):
         self.drop(name, big)
         with patch.object(self.drive, "_move", side_effect=PermissionError):
             self.drive.tick()
-            self.assertTrue(self.drive.last_error)
+            self.assertFalse(self.drive.last_error)
             self.assertEqual(self.drive.last_result["answers"], 1)
             self.assertEqual(self.store.ingest(), 1)
             self.assertEqual(self.store.detail(rid)["status"], "done")
@@ -719,6 +753,12 @@ class CardTest(unittest.TestCase):
         self.assertIn("폴더 확인됨", out["text"])
         self.assertIn("13:05", out["text"])
         self.assertIn("요청 2건 보냄", out["html"])
+
+    def test_pending_archive_shows_count_without_folder_warning(self):
+        out = self.render({"enabled": True, "ready": True, "last": {"archivePending": 2}})
+        self.assertIn("답 보관 대기 2건", out["text"])
+        self.assertIn("폴더 확인됨", out["text"])
+        self.assertNotIn("pv-warn", out["html"])
 
     def test_on_card_with_error_shows_the_error(self):
         out = self.render({"enabled": True, "ready": True, "folder": "/tmp/drive",

@@ -1470,6 +1470,7 @@
     var bits = [(d.retrySec || d.pollSec || 30) + '초마다 확인'];
     if (d.folderStatus) bits.push(d.folderStatus);
     else if (d.ready === true) bits.push('폴더 확인됨');
+    if (d.last && d.last.archivePending) bits.push('답 보관 대기 ' + d.last.archivePending + '건');
     if (d.lastError) bits.push(d.lastError);
     else if (d.lastOkAt) bits.push('마지막 확인 ' + String(d.lastOkAt).slice(11, 16));
     return bits.join(' · ');
