@@ -62,11 +62,9 @@ class RoomPrBrowserTest(unittest.TestCase):
         (base / "sources/github.json").write_text(
             json.dumps(snapshot(checks=["SUCCESS"])), encoding="utf-8")
         # 사본에서 외부 수집만 대체하고 /api/sync 처리와 응답은 서버에 맡깁니다.
-        (base / "server.py").rename(base / "jin_server.py")
-        (base / "server.py").write_text(
-            "import jin_server as server\n"
-            "server.do_sync = lambda **kw: {'ok': True, 'watchSummary': {'count': 2}}\n"
-            "raise SystemExit(server.main())\n", encoding="utf-8")
+        # _serve.py 가 사본을 import 한 뒤 main() 을 호출합니다.
+        with (base / "server.py").open("a", encoding="utf-8") as source:
+            source.write("\ndef do_sync(**kw):\n    return {'ok': True, 'watchSummary': {'count': 2}}\n")
         self.api = ServerProcess(base, worker=False)
         self.addCleanup(self.api.stop)
         status, doc = self.api.json("/api/rooms", "POST", {"title": "PR 확인"})

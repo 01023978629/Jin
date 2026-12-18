@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -26,14 +25,6 @@ ROOT = Path(__file__).resolve().parent.parent
 COPY_TOP = ["index.html", "app.js", "styles.css", "server.py", "scripts", "tests"]
 COPY_DATA = ["boot.js", "live-state.json", "mock-state.js"]
 BACKUP_MARK = "BACKUP-SECRET-"
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def stub_default_folder(path, folder):
@@ -81,34 +72,44 @@ def make_copy(base):
 
 
 class ServerProcess:
-    def __init__(self, base, worker, extra=()):
+    def __init__(self, base, worker, extra=(), *, phone_test=False):
         self.base = base
-        self.port = free_port()
         home = base / "_home"
         home.mkdir(exist_ok=True)
         env = dict(os.environ)
         env.update({"HOME": str(home), "USERPROFILE": str(home), "PYTHONUTF8": "1",
                     "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"})
         env.pop("T3CODE_HOME", None)
-        args = [sys.executable, str(base / "server.py"), "--port", str(self.port), "--quiet"]
-        if not worker:
-            args.append("--no-worker")
-        args += list(extra)
-        self.proc = subprocess.Popen(args, cwd=str(base), env=env,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        deadline = time.time() + 20
-        while time.time() < deadline:
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with tempfile.TemporaryDirectory(dir=home) as channel:
+            channel = Path(channel).resolve()
+            args = [sys.executable, str(base / "tests" / "_serve.py"), str(channel),
+                    "phone" if phone_test else "main", "--port", "0", "--quiet"]
+            if not worker:
+                args.append("--no-worker")
+            self.proc = subprocess.Popen(args + list(extra), cwd=str(base), env=env,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                self._wait_ready(channel)
+            except BaseException:
+                self.stop()
+                raise
+
+    def _wait_ready(self, channel):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 raise RuntimeError("server.py 가 바로 끝났습니다: " +
                                    self.proc.stderr.read().decode("utf-8", "replace")[-800:])
-            try:
-                status, _ = self.get("/api/health")
-                if status == 200:
-                    return
-            except OSError:
-                pass
-            time.sleep(0.2)
-        self.stop()
+            ready = next(channel.iterdir(), None)
+            if ready is not None:
+                self.port = int(ready.name)
+                status, doc = self.json("/api/health")
+                if (status != 200 or doc.get("port") != self.port
+                        or doc.get("viewOnly") is not False or doc.get("ok") is not True):
+                    raise RuntimeError("시험 서버의 로컬 health 확인 실패")
+                return
+            time.sleep(0.05)
         raise RuntimeError("server.py 가 20초 안에 뜨지 않았습니다")
 
     def url(self, path):
@@ -123,10 +124,13 @@ class ServerProcess:
         hdrs.update(headers or {})
         req = urllib.request.Request(self.url(path), data=data, method=method, headers=hdrs)
         try:
-            with urllib.request.urlopen(req, timeout=15) as res:
-                return res.status, res.read()
+            response = self.opener.open(req, timeout=15)
         except urllib.error.HTTPError as e:
-            return e.code, e.read()
+            response = e
+        with response as res:
+            if res.headers.get("X-Jin-Test-Pid") != str(self.proc.pid):
+                raise RuntimeError("시험 서버 PID 불일치 (port=%d)" % self.port)
+            return res.status, res.read()
 
     def get(self, path, headers=None):
         return self.request(path, headers=headers)
@@ -207,6 +211,17 @@ class ApiWithoutWorkerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(doc.get("ok"))
         self.assertEqual(doc.get("mode"), "local-backend")
+
+    def test_other_server_health_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = ServerProcess(make_copy(Path(tmp)), worker=False)
+            try:
+                self.assertNotEqual(self.srv.port, other.port)
+                other.port = self.srv.port
+                with self.assertRaisesRegex(RuntimeError, "PID"):
+                    other.get("/api/health")
+            finally:
+                other.stop()
 
     def test_health_includes_swallowed_error_summary(self):
         status, doc = self.srv.json("/api/health")

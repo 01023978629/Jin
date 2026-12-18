@@ -1,0 +1,52 @@
+"""임시 사본에서만 쓰는 HTTP 시험 서버. 운영 서버의 포트와 접근 규칙은 그대로 둡니다."""
+
+import errno
+import os
+import random
+import socket
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import server  # noqa: E402
+
+
+class IsolatedServer(server.ThreadingHTTPServer):
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        if not PHONE_TEST:
+            return super().server_bind()
+
+        # 휴대폰 시험은 +1~+10을 모두 막기도 합니다. 서로 겹치지 않는 묶음의
+        # 첫 번호를 서버 소켓으로 직접 잡고, 이미 쓰는 묶음은 건너뜁니다.
+        width = server.PHONE_PORT_TRIES + 1
+        for port in random.sample(range(20000, 49152 - width, width), 32):
+            self.server_address = (self.server_address[0], port)
+            try:
+                return super().server_bind()
+            except OSError as exc:
+                if exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                    raise
+        raise OSError("휴대폰 시험용 포트 묶음을 열 수 없습니다")
+
+    def serve_forever(self):
+        # Windows 파일 교체 중 읽기 충돌을 피하려고 빈 폴더 이름으로만 알립니다.
+        (CHANNEL / str(self.server_port)).mkdir()
+        super().serve_forever()
+
+
+class MainHandler(server.Handler):
+    def end_headers(self):
+        self.send_header("X-Jin-Test-Pid", str(os.getpid()))
+        super().end_headers()
+
+
+if __name__ == "__main__":
+    CHANNEL = Path(sys.argv.pop(1))
+    PHONE_TEST = sys.argv.pop(1) == "phone"
+    server.ThreadingHTTPServer = IsolatedServer
+    server.Handler = MainHandler
+    sys.exit(server.main())
