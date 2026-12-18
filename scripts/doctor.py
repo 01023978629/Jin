@@ -316,16 +316,37 @@ def check_watchdog(health=None):
     return _row("watchdog", "자동 감시", OK, "켜짐 · 이상 없음 · 마지막 점검 %s" % at, "")
 
 
+def _briefing_slot_word(slot, sent, queued, off):
+    """오늘 이 슬롯이 어떻게 되었는지 — 단계 꺼짐 → 카톡봇 대기 → 보냄 → 대기 순."""
+    if slot in off:
+        return "단계 꺼짐"
+    if queued.get(slot):
+        return "카톡봇 대기"
+    if sent.get(slot):
+        return "보냄"
+    return "대기"
+
+
 def check_briefing(health=None):
     """아침·저녁 브리핑 — 켜짐 · 슬롯 시각 · 오늘 발송 · 마지막 점검 (읽기만 합니다)."""
     live = _health_part(health, "briefing")
     times = {}
     sent = {}
+    queued = {}
+    off = []
     if live is not None:
         enabled = live.get("enabled") is True
         kakao = live.get("sendKakao") is not False
         times = live.get("times") if isinstance(live.get("times"), dict) else {}
         sent = live.get("sentToday") if isinstance(live.get("sentToday"), dict) else {}
+        queued = live.get("queuedToday") if isinstance(live.get("queuedToday"), dict) else {}
+        raw_off = live.get("off")
+        if isinstance(raw_off, (list, tuple, set)):
+            off = [str(x) for x in raw_off]
+        step_off = live.get("stepOff") if isinstance(live.get("stepOff"), dict) else {}
+        for slot in ("morning", "evening"):
+            if step_off.get(slot) is True and slot not in off:
+                off.append(slot)
         tick = live.get("lastTickAt") or ""
     else:
         saved = _read_json(DATA / BRIEFING_SETTINGS) or {}
@@ -345,7 +366,8 @@ def check_briefing(health=None):
     for slot, label in (("morning", "아침"), ("evening", "저녁")):
         when = times.get(slot) if isinstance(times, dict) else ""
         if when:
-            bits.append("%s %s %s" % (label, _clean(when, 5), "보냄" if sent.get(slot) else "대기"))
+            word = _briefing_slot_word(slot, sent, queued, off)
+            bits.append("%s %s %s" % (label, _clean(when, 5), word))
     if kakao is False:
         bits.append("카톡은 미리보기만")
     detail = "켜짐" + (" · " + " · ".join(bits) if bits else "")

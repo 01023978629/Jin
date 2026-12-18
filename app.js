@@ -1557,6 +1557,7 @@
     var w = watchdogState() || {};
     var on = w.enabled === true;
     var busy = BK.watchdogBusy === true;
+    var more = BK.watchdogMore === true;
     var off = BK.state !== 'server' || busy;
     var stale = Number(w.staleMin) || 30;
     var cool = Number(w.cooldownMin) || 60;
@@ -1607,31 +1608,6 @@
         (list ? '<ul class="wd-list">' + list + '</ul>'
               : '<p class="wd-clear">' + icon('check') + '<span>' +
                 (on ? '지금은 멈춘 작업방도, 연결 오류도 없습니다' : '감시가 꺼져 있어 찾지 않습니다') + '</span></p>') +
-        '<div class="rule-row"><span class="set-body"><strong>멈춤으로 볼 기준</strong>' +
-          '<small>이만큼 움직임이 없으면 알립니다 (답 · 승인을 기다리는 방만)</small></span>' +
-          '<select class="sb-select" data-act="watchdog-stale" aria-label="멈춤 기준 시간"' +
-            (off || !on ? ' disabled' : '') + '>' + opts(staleTimes, stale) + '</select></div>' +
-        '<div class="rule-row"><span class="set-body"><strong>같은 문제 다시 알리기</strong>' +
-          '<small>문제가 그대로면 이 간격으로 한 번씩만 알립니다 (잠깐 풀렸다 다시 생긴 문제도 이 간격을 지킵니다)</small></span>' +
-          '<select class="sb-select" data-act="watchdog-cooldown" aria-label="쿨다운"' +
-            (off || !on ? ' disabled' : '') + '>' + opts(coolTimes, cool) + '</select></div>' +
-        '<div class="rule-row"><span class="set-body"><strong>한 시간에 알리는 양</strong>' +
-          '<small>넘은 알림은 버리지 않고 다음 시간으로 미룹니다</small></span>' +
-          '<select class="sb-select" data-act="watchdog-max" aria-label="한 시간 알림 상한"' +
-            (off || !on ? ' disabled' : '') + '>' + opts(capTimes, cap) + '</select></div>' +
-        '<div class="rule-row"><span class="set-body"><strong>밤에는 조용히</strong>' +
-          '<small>이 시간에는 알리지 않고 모아 두었다가, 끝나면 한 장으로 요약해 보냅니다</small></span>' +
-          '<button class="switch" role="switch" aria-label="밤에는 조용히" aria-checked="' +
-            quietOn + '"' + (off || !on ? ' disabled' : '') + ' data-act="watchdog-quiet"></button></div>' +
-        (quietOn
-          ? '<div class="rule-row"><span class="set-body"><strong>조용한 시간</strong>' +
-            '<small>한국 시간 — 자정을 넘어도 됩니다</small></span><span class="wd-quiet">' +
-            '<select class="sb-select" data-act="watchdog-quiet-start" aria-label="조용한 시간 시작"' +
-              (off || !on ? ' disabled' : '') + '>' + hourOpts(quietStart) + '</select>' +
-            '<span>~</span>' +
-            '<select class="sb-select" data-act="watchdog-quiet-end" aria-label="조용한 시간 끝"' +
-              (off || !on ? ' disabled' : '') + '>' + hourOpts(quietEnd) + '</select></span></div>'
-          : '') +
         (w.quietNow === true
           ? '<p class="order-hint">지금은 밤 쉬는 시간입니다 — 알림을 모아 두었다가 끝나면 한 장으로 보냅니다' +
             (Number(w.quietHeld) ? ' (모아 둔 알림 ' + Number(w.quietHeld) + '건)' : '') + '.</p>'
@@ -1639,12 +1615,46 @@
         (queuedCount
           ? '<p class="order-hint">카톡봇이 꺼져 있어 아직 가지 않은 알림 <b>' + queuedCount + '건</b> — 카톡봇을 켜면 함께 갑니다.</p>'
           : '') +
-        '<div class="rule-row"><span class="set-body"><strong>카톡봇이 꺼져 있어도 알림</strong>' +
-          '<small>기본은 꺼짐 — PC 를 끄면 카톡봇도 함께 꺼지는 것이 정상이라 오탐을 줄입니다</small></span>' +
-          '<button class="switch" role="switch" aria-label="카톡봇이 꺼져 있어도 알림" aria-checked="' +
-            (w.watchKakaobotOff === true) + '"' + (off || !on ? ' disabled' : '') + ' data-act="watchdog-kakao-off"></button></div>' +
-        '<button class="btn btn-sm btn-ghost" data-act="watchdog-tick"' + (off ? ' disabled' : '') + '>' +
-          icon('refresh') + '지금 한 번 점검</button>';
+        '<p class="order-hint wd-sum">현재 기준 — 멈춤 <b>' + stale + '분</b> · 같은 문제 다시 알림 <b>' + cool + '분</b> · 한 시간 <b>' +
+          (cap ? cap + '건' : '제한 없음') + '</b> · 밤 <b>' +
+          (quietOn ? esc(quietStart + '~' + quietEnd) + ' 조용히' : '조용히 안 함') + '</b></p>' +
+        '<div class="wd-actions">' +
+          '<button class="btn btn-sm btn-ghost" data-act="watchdog-tick"' + (off ? ' disabled' : '') + '>' +
+            icon('refresh') + '지금 한 번 점검</button>' +
+          '<button class="btn btn-sm btn-ghost" data-act="watchdog-more" aria-expanded="' + more +
+            '" aria-controls="wd-details">' + (more ? '세부 설정 접기' : '세부 설정 펼치기') + '</button>' +
+        '</div>' +
+        '<div id="wd-details" class="wd-details"' + (more ? '' : ' hidden') + '>' +
+          '<div class="rule-row"><span class="set-body"><strong>멈춤으로 볼 기준</strong>' +
+            '<small>이만큼 움직임이 없으면 알립니다 (답 · 승인을 기다리는 방만)</small></span>' +
+            '<select class="sb-select" data-act="watchdog-stale" aria-label="멈춤 기준 시간"' +
+              (off || !on ? ' disabled' : '') + '>' + opts(staleTimes, stale) + '</select></div>' +
+          '<div class="rule-row"><span class="set-body"><strong>같은 문제 다시 알리기</strong>' +
+            '<small>문제가 그대로면 이 간격으로 한 번씩만 알립니다 (잠깐 풀렸다 다시 생긴 문제도 이 간격을 지킵니다)</small></span>' +
+            '<select class="sb-select" data-act="watchdog-cooldown" aria-label="쿨다운"' +
+              (off || !on ? ' disabled' : '') + '>' + opts(coolTimes, cool) + '</select></div>' +
+          '<div class="rule-row"><span class="set-body"><strong>한 시간에 알리는 양</strong>' +
+            '<small>넘은 알림은 버리지 않고 다음 시간으로 미룹니다</small></span>' +
+            '<select class="sb-select" data-act="watchdog-max" aria-label="한 시간 알림 상한"' +
+              (off || !on ? ' disabled' : '') + '>' + opts(capTimes, cap) + '</select></div>' +
+          '<div class="rule-row"><span class="set-body"><strong>밤에는 조용히</strong>' +
+            '<small>이 시간에는 알리지 않고 모아 두었다가, 끝나면 한 장으로 요약해 보냅니다</small></span>' +
+            '<button class="switch" role="switch" aria-label="밤에는 조용히" aria-checked="' +
+              quietOn + '"' + (off || !on ? ' disabled' : '') + ' data-act="watchdog-quiet"></button></div>' +
+          (quietOn
+            ? '<div class="rule-row"><span class="set-body"><strong>조용한 시간</strong>' +
+              '<small>한국 시간 — 자정을 넘어도 됩니다</small></span><span class="wd-quiet">' +
+              '<select class="sb-select" data-act="watchdog-quiet-start" aria-label="조용한 시간 시작"' +
+                (off || !on ? ' disabled' : '') + '>' + hourOpts(quietStart) + '</select>' +
+              '<span>~</span>' +
+              '<select class="sb-select" data-act="watchdog-quiet-end" aria-label="조용한 시간 끝"' +
+                (off || !on ? ' disabled' : '') + '>' + hourOpts(quietEnd) + '</select></span></div>'
+            : '') +
+          '<div class="rule-row"><span class="set-body"><strong>카톡봇이 꺼져 있어도 알림</strong>' +
+            '<small>기본은 꺼짐 — PC 를 끄면 카톡봇도 함께 꺼지는 것이 정상이라 오탐을 줄입니다</small></span>' +
+            '<button class="switch" role="switch" aria-label="카톡봇이 꺼져 있어도 알림" aria-checked="' +
+              (w.watchKakaobotOff === true) + '"' + (off || !on ? ' disabled' : '') + ' data-act="watchdog-kakao-off"></button></div>' +
+        '</div>';
     }
     return '<section class="card" id="watchdog-card">' +
       '<div class="card-head"><h2>' + icon('shield') + '자동 감시</h2><span class="sub">' +
@@ -1739,6 +1749,12 @@
     bkWatchdogPost({ quietStart: d.start || '23:00', quietEnd: d.end || '07:00' }, '밤 쉬는 시간을 켰어요');
   }
 
+  /* 자동 감시 카드의 세부 설정(기준 · 쿨다운 · 상한 · 조용한 시간 · 카톡봇 꺼짐) 접기/펼치기 */
+  function bkWatchdogMore() {
+    BK.watchdogMore = BK.watchdogMore !== true;
+    render();
+  }
+
   /* 아침·저녁 자동 브리핑 (scripts/daily_briefing.py) */
   function briefingState() { return (BK.health && BK.health.briefing) || null; }
 
@@ -1775,8 +1791,8 @@
     var stepOff = ((b.stepOff || {})[slot] === true);
     var tag;
     if (sentAt) tag = '<span class="bf-tag on">오늘 카톡 보냄 ' + esc(sentAt.slice(11, 16)) + '</span>';
-    else if (queuedAt) tag = '<span class="bf-tag">카톡봇 꺼짐 — 켜지면 감</span>';
-    else if (stepOff) tag = '<span class="bf-tag">단계 꺼짐 — 자동 발송 안 함</span>';
+    else if (queuedAt) tag = '<span class="bf-tag queued">카톡봇 꺼짐 — 켜지면 감</span>';
+    else if (stepOff) tag = '<span class="bf-tag off">단계 꺼짐 — 자동 발송 안 함</span>';
     else tag = '<span class="bf-tag">오늘 아직</span>';
     return '<div class="bf-block" data-slot="' + esc(slot) + '">' +
       '<div class="bf-head"><b>' + esc(label) + '</b><em>' + esc(at) + '</em>' +
@@ -3229,6 +3245,7 @@
       case 'watchdog-toggle': bkWatchdogToggle(); break;
       case 'watchdog-kakao-off': bkWatchdogKakaoOff(); break;
       case 'watchdog-quiet': bkWatchdogQuiet(); break;
+      case 'watchdog-more': bkWatchdogMore(); break;
       case 'watchdog-tick': bkWatchdogTick(); break;
       case 'briefing-toggle': bkBriefingToggle(); break;
       case 'briefing-make': bkBriefingMake(); break;
@@ -3670,6 +3687,7 @@
     viewOnly: false,        /* 휴대폰 보기(보기 전용) — /api/health 의 viewOnly */
     phoneBusy: false,
     watchdogBusy: false,
+    watchdogMore: false,    /* 자동 감시 세부 설정 펼침 — 기본은 접힘 */
     watchdogAt: 0,
     briefingBusy: false,
     briefingAt: 0,
@@ -5194,7 +5212,8 @@
     return '<span class="' + cls + '" title="' + esc(title) + '">' + inner + '</span>';
   }
   function rmPrTags(prs, link) {
-    var list = (prs || []).filter(function (p) { return p && p.number; }).slice(0, 4);
+    /* linkedPrs 는 오래된 것 → 최신 차례 — 최신 PR 네 개를 앞에 보여 줍니다 */
+    var list = (prs || []).filter(function (p) { return p && p.number; }).slice(-4).reverse();
     return list.length ? '<div class="rm-prs">' + list.map(function (p) { return rmPrTag(p, link); }).join('') + '</div>' : '';
   }
 

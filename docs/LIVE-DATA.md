@@ -62,8 +62,8 @@ python scripts/build_live_state.py --check                    # 3) 개인정보 
   폴더가 다른 곳에 있으면 환경변수 `JIN_KAKAOBOT_DIR` 을 씁니다. 저장소 공개본을 손으로 만들 때는 `--skip kakaobot` 을 줍니다.
 * 한 저장소를 읽지 못해도 나머지는 계속 모읍니다(그 저장소만 지난 값을 둡니다). 그 결과 PR 카드가 크게 줄면 서버가 기존 파일을 지킵니다(`source_gap`).
 * `mm-kakaobot` 은 비공개 저장소입니다. **기본값이 안전한 쪽**입니다 — `build_live_state.py` 를 그냥 돌리면 공개 저장소에 올릴 파일로 보고
-  그 저장소 PR 제목을 '비공개 저장소 PR' 로 가립니다(`--public` 을 붙여도 같습니다). 이 PC 화면에서만 쓰는 `data/live-state.local.json` 만
-  `--local` 로 제목까지 그대로 만들며, 서버의 동기화(`/api/sync`)도 `--local` 로 부릅니다.
+  그 저장소 PR 제목을 '비공개 저장소 PR' 로, 작업 브랜치 이름(`headRefName`)은 'private-branch' 로 가립니다(`--public` 을 붙여도 같습니다).
+  이 PC 화면에서만 쓰는 `data/live-state.local.json` 만 `--local` 로 제목 · 브랜치 이름까지 그대로 만들며, 서버의 동기화(`/api/sync`)도 `--local` 로 부릅니다.
 * `git push` 는 `data/live-state.json` 만 하면 됩니다. `sources/` 는 `.gitignore` 에 있습니다.
 
 ### 손으로 넣는 원천 (선택)
