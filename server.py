@@ -2325,14 +2325,17 @@ class Handler(BaseHTTPRequestHandler):
             status = WATCHDOG.update_settings(body.get("enabled"), body.get("staleMin"), body.get("cooldownMin"),
                                               body.get("pollSec"), body.get("watchKakaobotOff"),
                                               body.get("maxPerHour"), body.get("quietStart"),
-                                              body.get("quietEnd"))
+                                              body.get("quietEnd"),
+                                              pickle_stale_min=body.get("pickleStaleMin"),
+                                              alert_streak=body.get("alertStreak"))
         except jin_watchdog.WatchdogError as e:
             add_log("watchdog", "자동 감시 설정을 바꾸지 못함", e.message, ok=False)
             return self._err(e.status, e.code, e.message, {"watchdog": WATCHDOG.status()})
         quiet = "%s~%s" % (status["quietStart"], status["quietEnd"]) if status.get("quietOn") else "밤 쉬는 시간 없음"
         add_log("watchdog", "자동 감시 설정 바꿈",
-                "%s · %d분 넘으면 멈춤 · 쿨다운 %d분 · 한 시간 %s · %s" % (
-                    "켜짐" if status["enabled"] else "꺼짐", status["staleMin"], status["cooldownMin"],
+                "%s · 멈춤 %d분 · 피클 답 대기 %d분 · 연속 %d회 · 쿨다운 %d분 · 한 시간 %s · %s" % (
+                    "켜짐" if status["enabled"] else "꺼짐", status["staleMin"], status["pickleStaleMin"],
+                    status["alertStreak"], status["cooldownMin"],
                     ("%d건" % status["maxPerHour"]) if status["maxPerHour"] else "제한 없음", quiet))
         return self._json({"ok": True, "watchdog": WATCHDOG.status()})
 

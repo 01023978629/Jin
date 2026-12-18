@@ -1567,6 +1567,8 @@
     var more = BK.watchdogMore === true;
     var off = BK.state !== 'server' || busy;
     var stale = Number(w.staleMin) || 30;
+    var pickleStale = Number(w.pickleStaleMin) || 180;
+    var streak = Number(w.alertStreak) || 3;
     var cool = Number(w.cooldownMin) || 60;
     var cap = w.maxPerHour == null ? 3 : Number(w.maxPerHour);
     var quietOn = w.quietOn === true;
@@ -1575,10 +1577,14 @@
     var quietEnd = String(w.quietEnd || quietDefault.end);
     var queuedCount = Number(w.queuedCount) || 0;
     var staleTimes = [[15, '15분'], [30, '30분'], [60, '1시간'], [120, '2시간'], [360, '6시간']];
+    var pickleTimes = [30, 60, 120, 180, 360, 720, 1440].map(function (n) { return [n, n + '분']; });
+    var streakOptions = [];
+    for (var n = 1; n <= 10; n += 1) streakOptions.push([n, n + '회']);
     var coolTimes = [[30, '30분'], [60, '1시간'], [180, '3시간'], [360, '6시간'], [720, '12시간']];
     var capTimes = [[0, '제한 없음'], [1, '한 시간 1건'], [2, '한 시간 2건'], [3, '한 시간 3건'],
                     [5, '한 시간 5건'], [10, '한 시간 10건']];
     if (!staleTimes.some(function (p) { return p[0] === stale; })) staleTimes.push([stale, stale + '분']);
+    if (!pickleTimes.some(function (p) { return p[0] === pickleStale; })) pickleTimes.push([pickleStale, pickleStale + '분']);
     if (!coolTimes.some(function (p) { return p[0] === cool; })) coolTimes.push([cool, cool + '분']);
     if (!capTimes.some(function (p) { return p[0] === cap; })) capTimes.push([cap, '한 시간 ' + cap + '건']);
     var opts = function (list, now) {
@@ -1622,7 +1628,8 @@
         (queuedCount
           ? '<p class="order-hint">카톡봇이 꺼져 있어 아직 가지 않은 알림 <b>' + queuedCount + '건</b> — 카톡봇을 켜면 함께 갑니다.</p>'
           : '') +
-        '<p class="order-hint wd-sum">현재 기준 — 멈춤 <b>' + stale + '분</b> · 같은 문제 다시 알림 <b>' + cool + '분</b> · 한 시간 <b>' +
+        '<p class="order-hint wd-sum">현재 기준 — 멈춤 <b>' + stale + '분</b> · 피클 답 대기 <b>' + pickleStale +
+          '분</b> · 첫 알림 <b>연속 ' + streak + '회</b> · 같은 문제 다시 알림 <b>' + cool + '분</b> · 한 시간 <b>' +
           (cap ? cap + '건' : '제한 없음') + '</b> · 밤 <b>' +
           (quietOn ? esc(quietStart + '~' + quietEnd) + ' 조용히' : '조용히 안 함') + '</b></p>' +
         '<div class="wd-actions">' +
@@ -1633,9 +1640,17 @@
         '</div>' +
         '<div id="wd-details" class="wd-details"' + (more ? '' : ' hidden') + '>' +
           '<div class="rule-row"><span class="set-body"><strong>멈춤으로 볼 기준</strong>' +
-            '<small>이만큼 움직임이 없으면 알립니다 (답 · 승인을 기다리는 방만)</small></span>' +
+            '<small>그 외 답 대기와 모든 대표 승인 대기에 적용합니다</small></span>' +
             '<select class="sb-select" data-act="watchdog-stale" aria-label="멈춤 기준 시간"' +
               (off || !on ? ' disabled' : '') + '>' + opts(staleTimes, stale) + '</select></div>' +
+          '<div class="rule-row"><span class="set-body"><strong>피클 작업방 멈춤 기준</strong>' +
+            '<small>피클1~4 답 대기에 적용합니다</small></span>' +
+            '<select class="sb-select" data-act="watchdog-pickle-stale" aria-label="피클 작업방 멈춤 기준"' +
+              (off || !on ? ' disabled' : '') + '>' + opts(pickleTimes, pickleStale) + '</select></div>' +
+          '<div class="rule-row"><span class="set-body"><strong>연속 N회 보일 때 알림</strong>' +
+            '<small>같은 문제가 연속으로 보이면 첫 알림을 보냅니다</small></span>' +
+            '<select class="sb-select" data-act="watchdog-alert-streak" aria-label="첫 알림 연속 감지 횟수"' +
+              (off || !on ? ' disabled' : '') + '>' + opts(streakOptions, streak) + '</select></div>' +
           '<div class="rule-row"><span class="set-body"><strong>같은 문제 다시 알리기</strong>' +
             '<small>문제가 그대로면 이 간격으로 한 번씩만 알립니다 (잠깐 풀렸다 다시 생긴 문제도 이 간격을 지킵니다)</small></span>' +
             '<select class="sb-select" data-act="watchdog-cooldown" aria-label="쿨다운"' +
@@ -3549,11 +3564,13 @@
       return;
     }
 
-    if (act === 'watchdog-stale' || act === 'watchdog-cooldown') {
+    var wdNumberFields = { 'watchdog-stale': 'staleMin', 'watchdog-cooldown': 'cooldownMin',
+                           'watchdog-pickle-stale': 'pickleStaleMin', 'watchdog-alert-streak': 'alertStreak' };
+    if (Object.prototype.hasOwnProperty.call(wdNumberFields, act)) {
       var wdN = Number(t.value);
       if (!wdN) return;
       var wdBody = {};
-      wdBody[act === 'watchdog-stale' ? 'staleMin' : 'cooldownMin'] = wdN;
+      wdBody[wdNumberFields[act]] = wdN;
       bkWatchdogPost(wdBody, '자동 감시 설정을 바꿨어요');
       return;
     }

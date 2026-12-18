@@ -86,6 +86,7 @@ RETRY_SEC = 60                                # 카톡을 못 넣었을 때 다�
 TEXT_MAX = 600                                # 카톡 한 장에 담는 글자 수 (kakaobot_notify.NOTICE_MAX)
 PR_LIST_MAX = 5                               # 브리핑에 이름을 적는 PR 수 (나머지는 건수로만)
 KEEP_DAYS = 14                                # 보낸 기록은 이만큼만 남깁니다
+PICKLE_STALE_MIN_DEFAULT = 180
 STALE_MIN_DEFAULT = 30                        # 감시 설정을 못 읽을 때 '멈춤' 기준
 ROOM_WAITING = ("waiting", "review")          # 답 · 승인을 기다리는 단계
 ROOM_ALIVE = ("running", "paused")            # 끝나지 않은 방 (일시 정지도 사람을 기다립니다)
@@ -252,7 +253,7 @@ def pr_stats(outputs, when):
     return total
 
 
-def room_stats(items, when, stale_min=STALE_MIN_DEFAULT):
+def room_stats(items, when, stale_min=STALE_MIN_DEFAULT, pickle_stale_min=PICKLE_STALE_MIN_DEFAULT):
     """작업방 요약 → 답 대기 · 승인 대기 · 멈춘 방 수 (방 제목은 보지 않습니다)."""
     waiting = review = 0
     for item in (items or []):
@@ -268,7 +269,7 @@ def room_stats(items, when, stale_min=STALE_MIN_DEFAULT):
     stale = 0
     if watchdog is not None and hasattr(watchdog, "stale_rooms"):
         try:
-            stale = len(watchdog.stale_rooms(items, float(when), int(stale_min) * 60))
+            stale = len(watchdog.stale_rooms(items, float(when), int(stale_min) * 60, int(pickle_stale_min) * 60))
         except Exception:                      # noqa: BLE001 — 세지 못해도 나머지 줄은 만듭니다
             stale = 0
     return {"waiting": waiting, "review": review, "stale": stale,
@@ -607,13 +608,15 @@ class Briefing:
             self._log_once("작업방 상태를 읽지 못해 방 수를 세지 못했어요 (%s)" % type(e).__name__)
             return None
 
-    def _stale_min(self):
+    def _stale_minutes(self):
         if self.wd is not None:
             try:
-                return int(self.wd.settings().get("staleMin") or STALE_MIN_DEFAULT)
+                settings = self.wd.settings()
+                return (int(settings.get("staleMin") or STALE_MIN_DEFAULT),
+                        int(settings.get("pickleStaleMin") or PICKLE_STALE_MIN_DEFAULT))
             except Exception:                  # noqa: BLE001
                 pass
-        return STALE_MIN_DEFAULT
+        return STALE_MIN_DEFAULT, PICKLE_STALE_MIN_DEFAULT
 
     def _wd_status(self):
         if self.wd is None:
@@ -667,7 +670,7 @@ class Briefing:
         has_data = bool(isinstance(live, dict) and live)
         prs = pr_stats(live.get("outputs"), now)
         prs["noData"] = not has_data
-        rooms = room_stats(self._room_items(), now.timestamp(), self._stale_min())
+        rooms = room_stats(self._room_items(), now.timestamp(), *self._stale_minutes())
         return prs, rooms, wd_snapshot(self._wd_status()), live_reference(live, now), has_data
 
     # ── 만들기 · 보내기 ──
@@ -698,6 +701,17 @@ class Briefing:
                 self._save_state(st)
         return doc
 
+    def _slot_until(self, doc, now):
+        """다음 활성 슬롯이나 자정까지 유효합니다. 지난 슬롯의 수동 발송은 당일 자정까지입니다."""
+        times, _source, off = self.times(now)
+        current = now.hour * 60 + now.minute
+        slot_minute = _hhmm(doc["time"])
+        start = max(current, slot_minute if slot_minute is not None else current)
+        other_times = (_hhmm(times[slot]) for slot in SLOTS if slot != doc["slot"] and slot not in off)
+        end = min((minute for minute in other_times if minute is not None and minute > start), default=1440)
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return now_iso((midnight + timedelta(minutes=end)).timestamp())
+
     def send(self, slot, now=None):
         """브리핑을 만들고 카톡으로 한 번 보냅니다. 같은 날 같은 슬롯은 다시 보내지 않습니다.
 
@@ -706,13 +720,31 @@ class Briefing:
         """
         now = now or datetime.fromtimestamp(float(self.clock()), KST)
         doc = self.build(slot, now)
+        with self.lock:
+            return self._send_built(doc, now)
+
+    def _send_built(self, doc, now):
+        slot = doc["slot"]
         key = "briefing:%s:%s" % (doc["date"], slot)
-        if kakaobot_notify is None:
+        previous = self.sent_today(now).get(slot)
+        if not isinstance(previous, dict):
+            previous = {}
+        until = previous.get("until") or self._slot_until(doc, now)
+        attempt = int(previous.get("attempt") or 0)
+        if previous.get("skipped") == "stale" and previous.get("pending"):
+            attempt += 1
+        if attempt:
+            key += ":%d" % attempt
+        expires = parse_iso(until)
+        if expires is not None and now.timestamp() >= expires and not (
+                previous.get("sentAt") or previous.get("queuedAt")):
+            res = {"ok": False, "skipped": "stale"}
+        elif kakaobot_notify is None:
             res = {"ok": False, "why": "no_module"}
         else:
             try:
                 res = kakaobot_notify.send_notice(self.data, doc["text"], key,
-                                                  dirs=self.notify_dirs, log=self._log_once)
+                                                  dirs=self.notify_dirs, log=self._log_once, until=until)
             except Exception as e:             # noqa: BLE001 — 알림 때문에 브리핑이 멈추지 않게
                 self._log_once("브리핑 카톡을 넣지 못했어요 (%s)" % type(e).__name__)
                 res = {"ok": False, "why": "error"}
@@ -720,7 +752,7 @@ class Briefing:
                  "ok": bool(res.get("ok")), "why": res.get("why") or "",
                  "skipped": res.get("skipped") or "", "pending": False, "sentAt": "",
                  "queuedAt": "", "queuedFile": "", "delivery": "pending",
-                 "stepOff": doc.get("stepOff") is True}
+                 "until": until, "attempt": attempt, "stepOff": doc.get("stepOff") is True}
         if res.get("ok") and not res.get("skipped"):
             entry["queuedAt"] = entry["at"]
             entry["queuedFile"] = Path(res.get("file") or "").name if res.get("file") else ""
@@ -729,6 +761,9 @@ class Briefing:
                 entry["delivery"] = "sent"
             else:
                 entry["delivery"] = "queued"             # 카톡봇이 꺼져 있음 — 보냄으로 적지 않습니다
+        elif res.get("skipped") == "stale":
+            entry["until"] = res.get("until") or until
+            self._record_stale(entry, now)
         elif res.get("skipped"):
             entry["queuedAt"] = entry["at"]              # 이미 넣은 알림 — 다시 넣지 않습니다
             entry["queuedFile"] = self._notice_file_name(key)
@@ -736,15 +771,18 @@ class Briefing:
         else:
             entry["pending"] = True                    # 카톡봇 폴더가 없다 · 못 썼다 — RETRY_SEC 뒤 다시
             self._log_once("브리핑 카톡을 넣지 못했어요 (%s: %s)" % (key, res.get("why", "")))
-        with self.lock:
-            st = self.state()
-            day = st["sent"].setdefault(doc["date"], {})
-            if not isinstance(day, dict):
-                day = st["sent"][doc["date"]] = {}
-            day[slot] = entry
-            if entry["sentAt"]:
-                st["lastSentAt"] = entry["sentAt"]
-            self._save_state(st)
+        st = self.state()
+        day = st["sent"].setdefault(doc["date"], {})
+        if not isinstance(day, dict):
+            day = st["sent"][doc["date"]] = {}
+        if entry["skipped"] == "seen" and previous.get("sentAt"):
+            entry = previous                    # 이미 보낸 슬롯의 기록을 보존합니다
+        day[slot] = entry
+        if entry["sentAt"]:
+            st["lastSentAt"] = max(st.get("lastSentAt") or "", entry["sentAt"])
+        elif entry["skipped"] == "stale" and previous.get("sentAt"):
+            self._refresh_last_sent(st)
+        self._save_state(st)
         return {"ok": bool(res.get("ok")), "why": res.get("why") or "",
                 "skipped": res.get("skipped") or "", "pending": entry["pending"],
                 "sentAt": entry["sentAt"], "queuedAt": entry["queuedAt"],
@@ -768,21 +806,25 @@ class Briefing:
         except Exception:                      # noqa: BLE001
             return ""
 
-    def notice_pending(self, name=""):
-        """요청 폴더에 아직 처리되지 않은 알림 파일이 남았는지 — 폴더를 못 찾으면 True."""
-        if kakaobot_notify is None or not hasattr(kakaobot_notify, "requests_dir"):
-            return True
-        try:
-            folder = kakaobot_notify.requests_dir(self.notify_dirs)
-            return kakaobot_notify.notice_pending(folder, name)
-        except Exception:                      # noqa: BLE001
-            return True
+    @staticmethod
+    def _record_stale(entry, now):
+        expires = parse_iso(entry.get("until"))
+        entry.update(ok=False, skipped="stale", queuedAt="", queuedFile="", sentAt="",
+                     pending=expires is not None and now.timestamp() < expires,
+                     tryAt=now_iso(now.timestamp()))
+        entry["delivery"] = "pending" if entry["pending"] else "expired"
+
+    @staticmethod
+    def _refresh_last_sent(st):
+        st["lastSentAt"] = max((entry["sentAt"] for day in st["sent"].values() if isinstance(day, dict)
+                                for entry in day.values() if isinstance(entry, dict) and entry.get("sentAt")),
+                               default="")
 
     def promote_queued(self, now=None):
         """카톡봇이 꺼져 요청만 넣어 둔(queued) 브리핑 중, 봇이 켜져 요청 파일을 처리한 것을 '보냄'으로 승격합니다.
 
         카톡봇은 알림을 하고 나면 요청 파일을 requests\\done 으로 옮깁니다 — 봇이 켜져 있고 그 파일이
-        요청 폴더에 없으면 간 것이므로 sentAt · delivery='sent' 로 갱신하고 lastSentAt 도 채웁니다.
+        요청 폴더에 없으면 결과를 확인하고, 만료 결과가 없을 때 sentAt · lastSentAt 을 채웁니다.
         폴더를 확인하지 못하면 보냈다고 적지 않습니다. 돌려주는 값: 승격한 건수.
         """
         if not self._bot_ready():
@@ -790,6 +832,8 @@ class Briefing:
         now = now or datetime.fromtimestamp(float(self.clock()), KST)
         stamp = now_iso(now.timestamp())
         done = 0
+        stale = False
+        folder = kakaobot_notify.requests_dir(self.notify_dirs)
         with self.lock:
             st = self.state()
             days = st.get("sent") if isinstance(st.get("sent"), dict) else {}
@@ -800,15 +844,25 @@ class Briefing:
                     entry = day.get(slot)
                     if not isinstance(entry, dict):
                         continue
-                    if not entry.get("queuedAt") or entry.get("sentAt"):
-                        continue                    # 이미 보냈거나 대기 중이 아닙니다
-                    if self.notice_pending(str(entry.get("queuedFile") or "")):
+                    if not entry.get("queuedAt"):
+                        continue
+                    name = entry.get("queuedFile") or ""
+                    if kakaobot_notify.notice_pending(folder, name):
                         continue                    # 아직 요청 파일이 남아 있습니다
+                    result = kakaobot_notify.notice_result(folder, name)
+                    if result and result.get("skipped") == "stale":
+                        self._record_stale(entry, now)
+                        stale = True
+                        continue
+                    if entry.get("sentAt"):
+                        continue
                     entry["sentAt"] = stamp
                     entry["delivery"] = "sent"
                     st["lastSentAt"] = stamp
                     done += 1
-            if done:
+            if stale:
+                self._refresh_last_sent(st)
+            if done or stale:
                 self._save_state(st)
         return done
 

@@ -7,8 +7,8 @@
 
 감시하는 것
   · **멈춘 작업방** — 일시 정지(paused)가 아닌 진행 중(running) 방이 답 · 승인을 기다리는 단계에서
-    기준 시간(기본 30분) 넘게 아무 움직임이 없을 때. 마지막 움직임은 활동 · 메시지 · 답 · 단계 시작/완료
-    기록 중 가장 늦은 것입니다.
+    기준 시간(기본 30분, 피클 답 대기는 180분) 넘게 아무 움직임이 없을 때. 마지막 움직임은
+    활동 · 메시지 · 답 · 단계 시작/완료 기록 중 가장 늦은 것입니다.
   · **연결 오류** — 켜 둔 연결만 봅니다. 꺼 둔 기능은 오류가 아닙니다(오탐 방지).
     - 피클 드라이브(rooms_drive): 켜져 있는데 폴더를 못 찾거나 쓸 수 없거나 마지막 확인이 실패
     - 휴대폰 공기계(droidpod_link): 켜져 있는데 연결이 끊겼거나 마지막 확인이 실패
@@ -17,6 +17,7 @@
       '꺼져 있음' 은 기본으로 알리지 않습니다(PC 를 끄면 봇도 꺼지는 것이 정상) — 설정에서 켜면 알립니다.
 
 알림 · 기록
+  · 같은 문제가 연속 점검(기본 3회)에서 보이면 처음 알립니다.
   · 같은 방 · 같은 연결로 매 점검마다 울리지 않게 쿨다운(기본 60분)을 두고, **문제가 풀려도 그 기록을 쿨다운 동안
     남겨 둡니다** — 잠깐 풀렸다 다시 생기는 문제(flapping)로 같은 알림이 되풀이되지 않게 하려는 것입니다.
   · **한 시간에 알리는 양**(기본 3건, 0이면 제한 없음)과 **밤 쉬는 시간**(기본 23:00~07:00 KST)을 둡니다.
@@ -64,6 +65,10 @@ SCHEMA_STATE = "jin-watchdog-state/1"
 
 DEFAULT_STALE_MIN = 30                        # 이만큼 움직임이 없으면 '멈춤'
 STALE_MIN_MIN, STALE_MIN_MAX = 5, 720
+DEFAULT_PICKLE_STALE_MIN = 180
+PICKLE_STALE_MIN_MIN, PICKLE_STALE_MIN_MAX = 30, 1440
+DEFAULT_ALERT_STREAK = 3
+ALERT_STREAK_MIN, ALERT_STREAK_MAX = 1, 10
 DEFAULT_COOLDOWN_MIN = 60                     # 같은 문제를 다시 알리기까지
 COOLDOWN_MIN_MIN, COOLDOWN_MIN_MAX = 5, 1440
 DEFAULT_POLL_SEC = 60                         # 점검 주기(초)
@@ -201,7 +206,7 @@ def _int(value, default, low, high, name):
         raise WatchdogError("bad_" + name, "%s 값이 올바르지 않습니다" % name)
     try:
         n = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise WatchdogError("bad_" + name, "%s 은(는) 숫자로 보내 주세요" % name)
     if not low <= n <= high:
         raise WatchdogError("bad_" + name, "%s 은(는) %d~%d 사이여야 합니다" % (name, low, high))
@@ -209,10 +214,10 @@ def _int(value, default, low, high, name):
 
 
 # ── 감지 — 방 ────────────────────────────────────────────────────────────────
-def room_issue(item, now, stale_sec):
+def room_issue(item, now, stale_sec, pickle_stale_sec=DEFAULT_PICKLE_STALE_MIN * 60):
     """방 하나가 기준 시간 넘게 멈춰 있으면 알림 한 건, 아니면 None.
 
-    item 은 `rooms.RoomStore.watch_rooms()` 가 주는 요약(id · status · step · stepName · stepStatus · lastAt)."""
+    item 은 `rooms.RoomStore.watch_rooms()` 가 주는 요약(id · status · step · stepName · stepStatus · agent · lastAt)."""
     if not isinstance(item, dict) or item.get("status") != "running":
         return None                            # 일시 정지 · 중단 · 완료는 멈춘 것이 아닙니다
     if item.get("stepStatus") not in ROOM_ACTIVE:
@@ -221,6 +226,8 @@ def room_issue(item, now, stale_sec):
     if last is None:
         return None
     idle = float(now) - last
+    if item.get("stepStatus") == "waiting" and str(item.get("agent")).startswith("pickle"):
+        stale_sec = pickle_stale_sec
     if idle < stale_sec:
         return None
     minutes = int(idle // 60)
@@ -235,9 +242,9 @@ def room_issue(item, now, stale_sec):
             "stepStatus": item.get("stepStatus"), "since": item.get("lastAt") or ""}
 
 
-def stale_rooms(items, now, stale_sec):
+def stale_rooms(items, now, stale_sec, pickle_stale_sec=DEFAULT_PICKLE_STALE_MIN * 60):
     """멈춘 작업방 목록 — 오래 멈춘 것부터."""
-    out = [x for x in (room_issue(i, now, stale_sec) for i in (items or [])) if x]
+    out = [x for x in (room_issue(i, now, stale_sec, pickle_stale_sec) for i in (items or [])) if x]
     out.sort(key=lambda x: x.get("idleMin") or 0, reverse=True)
     return out
 
@@ -395,6 +402,7 @@ class Watchdog:
     @staticmethod
     def _defaults():
         return {"schema": SCHEMA_SETTINGS, "enabled": True, "staleMin": DEFAULT_STALE_MIN,
+                "pickleStaleMin": DEFAULT_PICKLE_STALE_MIN, "alertStreak": DEFAULT_ALERT_STREAK,
                 "cooldownMin": DEFAULT_COOLDOWN_MIN, "pollSec": DEFAULT_POLL_SEC,
                 "maxPerHour": DEFAULT_MAX_PER_HOUR,
                 "quietStart": DEFAULT_QUIET_START, "quietEnd": DEFAULT_QUIET_END,
@@ -415,13 +423,20 @@ class Watchdog:
             if doc.get("watchKakaobotOff") is True:
                 out["watchKakaobotOff"] = True
             for key, default, low, high in (("staleMin", DEFAULT_STALE_MIN, STALE_MIN_MIN, STALE_MIN_MAX),
+                                            ("pickleStaleMin", DEFAULT_PICKLE_STALE_MIN,
+                                             PICKLE_STALE_MIN_MIN, PICKLE_STALE_MIN_MAX),
+                                            ("alertStreak", DEFAULT_ALERT_STREAK,
+                                             ALERT_STREAK_MIN, ALERT_STREAK_MAX),
                                             ("cooldownMin", DEFAULT_COOLDOWN_MIN, COOLDOWN_MIN_MIN, COOLDOWN_MIN_MAX),
                                             ("pollSec", DEFAULT_POLL_SEC, POLL_MIN, POLL_MAX),
                                             ("maxPerHour", DEFAULT_MAX_PER_HOUR, MAX_PER_HOUR_MIN,
                                              MAX_PER_HOUR_MAX)):
                 try:
-                    out[key] = max(low, min(high, int(doc.get(key, default))))
-                except (TypeError, ValueError):
+                    value = doc.get(key, default)
+                    if key in ("pickleStaleMin", "alertStreak") and type(value) not in (int, str):
+                        continue
+                    out[key] = max(low, min(high, int(value)))
+                except (TypeError, ValueError, OverflowError):
                     out[key] = default
             for key, default in (("quietStart", DEFAULT_QUIET_START), ("quietEnd", DEFAULT_QUIET_END)):
                 value = doc.get(key, default)
@@ -448,7 +463,8 @@ class Watchdog:
         os.replace(tmp, self.settings_file)
 
     def update_settings(self, enabled=None, stale_min=None, cooldown_min=None, poll_sec=None,
-                        watch_kakaobot_off=None, max_per_hour=None, quiet_start=None, quiet_end=None):
+                        watch_kakaobot_off=None, max_per_hour=None, quiet_start=None, quiet_end=None,
+                        pickle_stale_min=None, alert_streak=None):
         """감시 설정을 바꿉니다 — 값이 틀리면 WatchdogError. 바뀐 설정을 돌려줍니다."""
         with self.lock:
             doc = dict(self.settings())
@@ -461,6 +477,10 @@ class Watchdog:
                     raise WatchdogError("bad_off_alert", "카톡봇 꺼짐 알림 값은 true 또는 false 여야 합니다")
                 doc["watchKakaobotOff"] = watch_kakaobot_off
             doc["staleMin"] = _int(stale_min, doc["staleMin"], STALE_MIN_MIN, STALE_MIN_MAX, "staleMin")
+            doc["pickleStaleMin"] = _int(pickle_stale_min, doc["pickleStaleMin"],
+                                        PICKLE_STALE_MIN_MIN, PICKLE_STALE_MIN_MAX, "pickleStaleMin")
+            doc["alertStreak"] = _int(alert_streak, doc["alertStreak"],
+                                      ALERT_STREAK_MIN, ALERT_STREAK_MAX, "alertStreak")
             doc["cooldownMin"] = _int(cooldown_min, doc["cooldownMin"], COOLDOWN_MIN_MIN, COOLDOWN_MIN_MAX,
                                       "cooldownMin")
             doc["pollSec"] = _int(poll_sec, doc["pollSec"], POLL_MIN, POLL_MAX, "pollSec")
@@ -555,7 +575,7 @@ class Watchdog:
             except Exception as e:             # noqa: BLE001 — rooms.json 이 깨져도 서버는 그대로
                 self._log_once("작업방 상태를 읽지 못해 멈춘 방을 보지 못했어요 (%s)" % type(e).__name__)
         if items is not None:
-            issues += stale_rooms(items, now, st["staleMin"] * 60)
+            issues += stale_rooms(items, now, st["staleMin"] * 60, st["pickleStaleMin"] * 60)
         bot = self._kakaobot_summary()
         self._bot_summary = bot             # 알림을 넣은 때 카톡봇이 켜져 있었는지 보려고 한 번만 읽습니다
         issues += connection_issues(
@@ -630,12 +650,24 @@ class Watchdog:
                 have["kind"] = issue.get("kind") or have.get("kind")
                 have["label"] = issue.get("label") or ""
                 have["detail"] = issue.get("detail") or ""
-                last = parse_iso(have.get("sentAt") or "") or parse_iso(have.get("queuedAt") or "")
+                have["streak"] = int(have.get("streak") or 0) + 1
+                if not have.get("count") and not have.get("pending") and have["streak"] < st["alertStreak"]:
+                    continue
+                if not quiet and key in doc["quietHeld"]:
+                    continue                   # 요약을 다시 넣을 때까지 한 장으로 유지합니다
+                last = parse_iso(have.get("sentAt")) or parse_iso(have.get("queuedAt"))
+                if have.get("delivery") == "expired":
+                    last = parse_iso(have.get("tryAt"))
                 if have.get("pending"):
                     due = now - (parse_iso(have.get("tryAt")) or 0) >= RETRY_SEC
                 else:
                     due = last is None or now - last >= cooldown
                 if not due:
+                    continue
+                until = have.get("until") if have.get("delivery") == "retry_stale" else None
+                expires = parse_iso(until)
+                if expires is not None and now >= expires:
+                    self._record_stale(have, now, until)
                     continue
                 have["tryAt"] = res["at"]
                 if quiet:
@@ -652,8 +684,9 @@ class Watchdog:
                 have["count"] = int(have.get("count") or 0) + 1
                 # 알림 열쇠는 '이번에 문제가 생긴 때 + 차례' — 문제가 풀렸다 다시 생기면 새 열쇠가 됩니다.
                 token = "%s-%d" % (have.get("firstAt") or res["at"], have["count"])
-                sent = self._notify(issue, token)
-                self._record_send(doc, have, sent, res, now, "watchdog:%s:%s" % (key, token))
+                until = until or now_iso(now + cooldown)
+                sent = self._notify(issue, token, until=until)
+                self._record_send(doc, have, sent, res, now, "watchdog:%s:%s" % (key, token), until=until)
 
             resolved = []
             for key in list(alerts):
@@ -666,6 +699,8 @@ class Watchdog:
                 doc["quietHeld"].pop(key, None)
                 if not rec.get("resolvedAt"):
                     rec["resolvedAt"] = res["at"]       # 기록은 쿨다운 동안 남깁니다(flapping 방지)
+                    rec["streak"] = 0
+                    rec["pending"] = False
                     resolved.append(key)
                     continue
                 last = parse_iso(rec.get("sentAt") or "") or parse_iso(rec.get("queuedAt") or "") \
@@ -700,43 +735,53 @@ class Watchdog:
         except Exception:                      # noqa: BLE001
             return ""
 
-    def _notice_pending(self, name=""):
-        """요청 폴더에 아직 처리되지 않은 알림 파일이 남았는지 — 폴더를 못 찾으면 True."""
-        if kakaobot_notify is None or not hasattr(kakaobot_notify, "requests_dir"):
-            return True
-        try:
-            folder = kakaobot_notify.requests_dir(self.notify_dirs)
-            return kakaobot_notify.notice_pending(folder, name)
-        except Exception:                      # noqa: BLE001
-            return True
-
     def _promote_queued(self, doc, now):
         """카톡봇이 꺼져 요청만 넣어 둔 알림(queued) 중, 봇이 켜져 요청 파일을 처리한 것을 보냄으로 승격합니다.
 
         카톡봇은 알림을 하고 나면 요청 파일을 requests\\done 으로 옮깁니다 — 봇이 켜져 있고 그 파일이
-        요청 폴더에 없으면 간 것이므로 sentAt 을 채워 queuedCount 가 풀리게 합니다.
+        요청 폴더에 없으면 결과를 확인하고, 만료 결과가 없을 때 sentAt 을 채웁니다.
         폴더를 확인하지 못하면 보냈다고 적지 않습니다. 돌려주는 값: 승격한 건수.
         """
         if not self._bot_ready():
             return 0
         alerts = doc.get("alerts") if isinstance(doc.get("alerts"), dict) else {}
-        waiting = [a for a in alerts.values()
-                   if isinstance(a, dict) and a.get("queuedAt") and not a.get("sentAt")]
+        waiting = [a for a in alerts.values() if isinstance(a, dict) and a.get("queuedAt")]
         if not waiting:
             return 0
+        folder = kakaobot_notify.requests_dir(self.notify_dirs)
         stamp = now_iso(now)
         done = 0
         for rec in waiting:
-            if self._notice_pending(str(rec.get("queuedFile") or "")):
+            name = rec.get("queuedFile") or ""
+            if kakaobot_notify.notice_pending(folder, name):
                 continue                       # 아직 처리 안 된 요청 파일이 남아 있습니다
+            result = kakaobot_notify.notice_result(folder, name)
+            if result and result.get("skipped") == "stale":
+                self._record_stale(rec, now, rec.get("until"))
+                continue
+            if rec.get("sentAt"):
+                continue
             rec["sentAt"] = stamp
             rec["delivery"] = "sent"
             done += 1
         return done
 
-    def _record_send(self, doc, have, sent, res, now, key=""):
+    @staticmethod
+    def _record_stale(rec, now, until):
+        expires = parse_iso(until)
+        expired = expires is not None and now >= expires
+        rec.pop("queuedAt", None)
+        rec.pop("queuedFile", None)
+        rec["sentAt"] = ""
+        rec["tryAt"] = now_iso(now)
+        rec["until"] = until
+        rec["pending"] = not expired and not rec.get("resolvedAt")
+        rec["delivery"] = "expired" if expired else "retry_stale"
+
+    def _record_send(self, doc, have, sent, res, now, key="", until=None):
         """알림 한 장의 결과를 기록 — 실제로 못 간 알림은 sentAt(보냄)으로 적지 않습니다."""
         if sent.get("ok") and not sent.get("skipped"):
+            have["until"] = until
             have["queuedAt"] = res["at"]
             have["queuedFile"] = (Path(sent["file"]).name if sent.get("file")
                                    else (have.get("queuedFile") or ""))
@@ -751,6 +796,9 @@ class Watchdog:
                 res["queued"] += 1
             res["notified"] += 1
             self._bump_hour(doc, now)
+        elif sent.get("skipped") == "stale":
+            self._record_stale(have, now, sent.get("until") or until or have.get("until"))
+            res["pending"] += int(have["pending"])
         elif sent.get("skipped"):
             # 이미 넣은 알림 — 다시 넣지 않습니다(보냄 기록은 그대로 둡니다).
             have["queuedAt"] = have.get("queuedAt") or res["at"]
@@ -762,7 +810,8 @@ class Watchdog:
                 have["delivery"] = "sent"
         else:
             have["pending"] = True                   # 카톡봇 폴더가 없다 · 못 썼다 — RETRY_SEC 뒤 다시
-            have["delivery"] = "pending"
+            if have.get("delivery") != "retry_stale":
+                have["delivery"] = "pending"
             res["pending"] += 1
             self._log_once("카톡 알림을 넣지 못했어요 (%s: %s)" % (have.get("label") or "?", sent.get("why", "")))
 
@@ -817,7 +866,15 @@ class Watchdog:
             return
         stamp = now_iso(now)
         digest_key = "watchdog:quiet:%s-%s" % (hour_key(now), len(keep))
-        sent = self._send_text(text, digest_key)
+        until = now_iso(now + st["cooldownMin"] * 60)
+        sent = self._send_text(text, digest_key, until=until)
+        if sent.get("skipped") == "stale":
+            for key in keep:
+                rec = doc["alerts"].get(key)
+                if isinstance(rec, dict):
+                    self._record_stale(rec, now, sent.get("until") or until)
+                    res["pending"] += int(rec["pending"])
+            return
         if not sent.get("ok"):
             doc["quietHeld"] = keep                  # 못 넣었으면 다음 점검에 다시
             self._log_once("밤사이 알림을 넣지 못했어요 (%s)" % sent.get("why", ""))
@@ -835,7 +892,9 @@ class Watchdog:
             rec = alerts.get(key) if isinstance(alerts.get(key), dict) else None
             if rec is None:
                 continue
-            rec["queuedAt"] = rec.get("queuedAt") or stamp
+            rec["until"] = until
+            rec["count"] = int(rec.get("count") or 0) + int(not sent.get("skipped"))
+            rec["queuedAt"] = stamp
             rec["queuedFile"] = digest_file or rec.get("queuedFile") or ""
             rec["sentAt"] = stamp if delivered else ""
             rec["delivery"] = "sent" if delivered else "queued"
@@ -844,20 +903,21 @@ class Watchdog:
             rec.pop("resolvedAt", None)
         self._log("자동 감시 — 밤사이 보류한 알림 %d건을 한 장으로 보냈어요" % len(keep))
 
-    def _send_text(self, text, key):
+    def _send_text(self, text, key, until=None):
         """카톡봇 요청 폴더에 notify 한 장 — 같은 열쇠는 한 번만."""
         if kakaobot_notify is None:
             return {"ok": False, "why": "no_module"}
         try:
             return kakaobot_notify.send_notice(self.data, text, key,
-                                               dirs=self.notify_dirs, log=self._log_once)
+                                               dirs=self.notify_dirs, log=self._log_once, until=until)
         except Exception as e:                 # noqa: BLE001 — 알림 때문에 감시가 멈추지 않게
             self._log_once("카톡 알림을 넣지 못했어요 (%s)" % type(e).__name__)
             return {"ok": False, "why": "error"}
 
-    def _notify(self, issue, token):
+    def _notify(self, issue, token, until=None):
         """문제 하나를 카톡 한 장으로 — 같은 문제 · 같은 차례는 한 번만."""
-        return self._send_text(alert_text(issue), "watchdog:%s:%s" % (issue.get("key", "?"), token))
+        return self._send_text(alert_text(issue), "watchdog:%s:%s" % (issue.get("key", "?"), token),
+                               until=until)
 
     # ── 화면 · API ──
     def status(self, now=None):
@@ -876,6 +936,9 @@ class Watchdog:
         return {
             "enabled": st["enabled"] is True,
             "staleMin": st["staleMin"], "staleMinMin": STALE_MIN_MIN, "staleMinMax": STALE_MIN_MAX,
+            "pickleStaleMin": st["pickleStaleMin"], "pickleStaleMinMin": PICKLE_STALE_MIN_MIN,
+            "pickleStaleMinMax": PICKLE_STALE_MIN_MAX,
+            "alertStreak": st["alertStreak"], "alertStreakMin": ALERT_STREAK_MIN, "alertStreakMax": ALERT_STREAK_MAX,
             "cooldownMin": st["cooldownMin"], "cooldownMinMin": COOLDOWN_MIN_MIN, "cooldownMinMax": COOLDOWN_MIN_MAX,
             "pollSec": st["pollSec"], "pollMin": POLL_MIN, "pollMax": POLL_MAX,
             "maxPerHour": st["maxPerHour"], "maxPerHourMin": MAX_PER_HOUR_MIN, "maxPerHourMax": MAX_PER_HOUR_MAX,
