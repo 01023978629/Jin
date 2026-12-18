@@ -29,6 +29,8 @@ ORIGIN = "카톡 나와의 채팅"      # 카톡봇 '피클 <할 일>' 이 만�
 AGENT = "pickle1"
 PREVIEW = 300                    # 알림에 싣는 답 앞부분(자)
 NAME_HEAD = "pickle1"            # 요청 파일 이름 머리 — 카톡봇이 읽는 *.json
+NOTICE_HEAD = "pickle1-notice"   # 자동 감시 알림 파일 이름 머리 (같은 요청 폴더 · 같은 notify 꼴)
+NOTICE_MAX = 600                 # 감시 알림 한 장에 싣는 글자 수
 KEEP_KEYS = 500                  # 보낸 기록은 이만큼만 남깁니다
 LOCK_STALE = 60                  # 이만큼 지난 .tmp 는 앞선 쓰기가 죽은 것으로 보고 지웁니다(초)
 DIR_ENV = "JIN_KAKAOBOT_DIR"
@@ -165,6 +167,54 @@ class Notifier:
             self._log("카톡 알림 보낸 기록을 남기지 못했어요 (%s)" % e)
         return {"ok": True, "file": str(path)}
 
+    # ── 감시 알림(자동 감시 — 멈춘 작업방 · 연결 오류) ──
+    def send_notice(self, text, key):
+        """알림 한 장을 씁니다 — 같은 key 는 한 번만(보낸 기록에 남김).
+
+        돌려주는 값은 send() 와 같습니다: {'ok': True, 'file': …} · 건너뜀 {'ok': True, 'skipped': 'seen'} ·
+        못 보냄 {'ok': False, 'why': 'empty' | 'no_dir' | 'write'}. 오류를 밖으로 던지지 않습니다.
+        감시는 문제마다 key 를 새로 만들어(차례 번호를 붙여) 쿨다운이 지나면 다시 알릴 수 있습니다."""
+        body_text = str(text or "").strip()
+        if not body_text:
+            return {"ok": False, "why": "empty"}
+        key = str(key or "notice")[:120]
+        if key in self._sent():
+            return {"ok": True, "skipped": "seen"}
+        folder = requests_dir(self.dirs)
+        if folder is None:
+            self._log("카톡봇 요청 폴더를 찾지 못해 알림을 넣지 못했어요")
+            return {"ok": False, "why": "no_dir"}
+        name = self._notice_name(folder, key)
+        path = folder / name
+        body = {"cmd": "notify", "args": {"text": body_text[:NOTICE_MAX]}, "id": key}
+        try:
+            tmp = folder / (name + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(body, f, ensure_ascii=False)
+                f.write("\n")
+            os.replace(tmp, path)
+        except OSError as e:
+            self._log("카톡봇 요청 폴더에 쓰지 못해 알림을 넣지 못했어요 (%s)" % e)
+            return {"ok": False, "why": "write"}
+        try:
+            self._remember(key, path)
+        except OSError as e:
+            self._log("카톡 알림 보낸 기록을 남기지 못했어요 (%s)" % e)
+        return {"ok": True, "file": str(path)}
+
+    def _notice_name(self, folder, key):
+        """`pickle1-notice-<열쇠>-<시각>.json` — 같은 초에 겹치면 뒤에 번호."""
+        # 파일 이름은 앞 세 마디만 — 'watchdog:room:r1:<언제>-<차례>' → 'watchdog-room-r1'
+        slug = BASE_NAME_RE.sub("", "-".join(str(key).split(":")[:3]))[:32] or "notice"
+        base = "%s-%s-%s" % (NOTICE_HEAD, slug, _stamp())
+        name = base + ".json"
+        n = 2
+        while (folder / name).exists():
+            name = "%s-%d.json" % (base, n)
+            n += 1
+        self._sweep(folder)
+        return name
+
     def _file_name(self, folder, room, answer):
         """`pickle1-<방>-<단계>-<시각>.json` — 같은 초에 겹치면 뒤에 번호."""
         room_id = BASE_NAME_RE.sub("", str(room.get("id") or "r"))[:16] or "r"
@@ -196,3 +246,8 @@ class Notifier:
 def send(data_dir, room, answer, dirs=None, log=None):
     """한 번 쓰기 — rooms.py 가 부르는 짧은 길."""
     return Notifier(data_dir, dirs=dirs, log=log).send(room, answer)
+
+
+def send_notice(data_dir, text, key, dirs=None, log=None):
+    """한 번 쓰기 — 자동 감시(scripts/watchdog.py)가 부르는 짧은 길. 같은 key 는 한 번만."""
+    return Notifier(data_dir, dirs=dirs, log=log).send_notice(text, key)

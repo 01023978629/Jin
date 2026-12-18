@@ -28,6 +28,7 @@ Python 3 하나로 바로 뜹니다.
   · GET  /api/doctor          PC 환경 자가 진단(scripts/doctor.py) 결과
   · GET  /api/logs            최근 백엔드 실행 로그 (data/server-logs.json)
   · GET/POST /api/phone-view  휴대폰 보기(같은 와이파이의 휴대폰에서 화면 보기) 상태 · 켜기/끄기 — 이 PC 화면에서만
+  · GET/POST /api/watchdog    멈춘 작업방 · 연결 오류 자동 감시 상태 · 설정 · 지금 한 번 점검 (계획 2차)
 
 휴대폰 보기 — 같은 와이파이의 휴대폰에서 Jin 화면을 봅니다 (보기 전용)
   · 이 PC 의 Jin 화면 설정에서 스위치를 켜면 '포트 + 1'(기본 8766)에 보기 전용 문이 하나 더 열립니다.
@@ -197,6 +198,15 @@ except Exception as _drive_err:                            # noqa: BLE001
     PICKLE_DRIVE = None
     say("[rooms_drive] 불러오지 못했습니다: %s" % _drive_err)
 
+try:
+    import watchdog as jin_watchdog                         # noqa: E402 — 멈춘 작업방 · 연결 오류 자동 감시
+    WATCHDOG = jin_watchdog.Watchdog(DATA, ROOMS, PICKLE_DRIVE, DROIDPOD, TELEGRAM)
+    WATCHDOG.errlog = lambda message: add_log("watchdog", "자동 감시 오류", message, ok=False)
+except Exception as _watchdog_err:                          # noqa: BLE001
+    jin_watchdog = None
+    WATCHDOG = None
+    say("[watchdog] 불러오지 못했습니다: %s" % _watchdog_err)
+
 ROOMS_INBOX_POLL = 6.0              # 작업방 수신함의 답 파일을 확인하는 주기(초) — 화면이 읽는 주기와 같습니다
 ROOMS_RUN_POLL = 3.0                # 자동 실행할 단계가 생겼는지 보는 주기(초)
 ROOMS_WORK = DATA / "rooms-work"    # 자동 실행이 CLI 를 부르는 빈 작업 폴더 (저장소 파일을 건드리지 않게)
@@ -220,7 +230,8 @@ DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox")
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
-              "pickle-drive.json"}                                      # 드라이브 폴더 경로(이 PC 의 절대 경로)
+              "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
+              "watchdog.json", "watchdog-state.json"}                   # 감시 설정 · 마지막 점검 기록
 
 
 def static_blocked(parts):
@@ -2056,6 +2067,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_droidpod(method)
         if path == "/api/pickle-drive":
             return self._api_pickle_drive(method)
+        if path == "/api/watchdog":
+            return self._api_watchdog(method)
         if path == "/api/rooms" or path.startswith("/api/rooms/") or path == "/api/cards" or path.startswith("/api/cards/"):
             return self._api_rooms(method, path)
         if path.startswith("/api/"):
@@ -2129,6 +2142,7 @@ class Handler(BaseHTTPRequestHandler):
                     "runs": len(list(AI_RUNS_DIR.glob("*.json"))) if AI_RUNS_DIR.is_dir() else 0,
                     **agent_settings_view(rt["settings"])},
             "pickleDrive": (PICKLE_DRIVE.status(show_folder=this_pc) if PICKLE_DRIVE is not None else None),
+            "watchdog": (WATCHDOG.status() if WATCHDOG is not None else None),
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
                        "current": WORKER.current, "pollSec": WORKER_POLL},
             "scheduler": {"enabled": bool((rt.get("scheduler") or {}).get("enabled")),
@@ -2209,6 +2223,35 @@ class Handler(BaseHTTPRequestHandler):
         add_log("drive", "피클 드라이브 설정 바꿈", "%s · %d초마다 · %s" % (
             "켜짐" if status["enabled"] else "꺼짐", status["pollSec"], status.get("folder", "")))
         return self._json({"ok": True, "status": status})
+
+    def _api_watchdog(self, method):
+        """멈춘 작업방 · 연결 오류 자동 감시 — 보기는 어디서나, 바꾸기 · 지금 점검은 이 PC 화면에서만."""
+        if WATCHDOG is None:
+            return self._err(503, "watchdog_off", "자동 감시를 쓸 수 없습니다 — 작업방 모듈을 불러오지 못했습니다")
+        this_pc = getattr(self, "_this_pc", True)
+        if method in ("GET", "HEAD"):
+            return self._json({"ok": True, "watchdog": WATCHDOG.status()})
+        if not this_pc:
+            return self._err(403, "local_only", "자동 감시 설정은 이 PC 의 Jin 화면에서만 바꿀 수 있습니다")
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "bad_json", "본문을 JSON 으로 보내 주세요")
+        if body.get("tick") is True:
+            res = WATCHDOG.tick()              # 지금 한 번 살펴봅니다(쿨다운 · 보낸 기록은 그대로)
+            add_log("watchdog", "자동 감시 한 번 점검",
+                    "%s%s" % (WATCHDOG.detail_text(), " · 알림 %d건" % res["notified"] if res.get("notified") else ""))
+            return self._json({"ok": True, "watchdog": WATCHDOG.status(), "tick": res})
+        try:
+            status = WATCHDOG.update_settings(body.get("enabled"), body.get("staleMin"), body.get("cooldownMin"),
+                                              body.get("pollSec"), body.get("watchKakaobotOff"))
+        except jin_watchdog.WatchdogError as e:
+            add_log("watchdog", "자동 감시 설정을 바꾸지 못함", e.message, ok=False)
+            return self._err(e.status, e.code, e.message, {"watchdog": WATCHDOG.status()})
+        add_log("watchdog", "자동 감시 설정 바꿈",
+                "%s · %d분 넘으면 멈춤 · 쿨다운 %d분" % ("켜짐" if status["enabled"] else "꺼짐",
+                                                    status["staleMin"], status["cooldownMin"]))
+        return self._json({"ok": True, "watchdog": WATCHDOG.status()})
 
     def _api_telegram(self, method):
         """작업방 텔레그램 중계 설정 — 토큰은 받기만 하고 돌려주지 않습니다."""
@@ -2880,6 +2923,17 @@ def main():
 
         threading.Thread(target=rooms_drive.run_forever, args=(PICKLE_DRIVE, STOP, _pd_log, _pd_info),
                          name="jin-pickle-drive", daemon=True).start()
+
+    if WATCHDOG is not None and not args.no_worker and not os.environ.get("JIN_WATCHDOG_OFF"):
+        # 멈춘 작업방 · 연결 오류 — 60초(설정)마다 살피고, 새 문제나 쿨다운이 지난 문제를 카톡으로 한 번 알립니다.
+        def _wd_log(msg):
+            add_log("watchdog", "자동 감시 오류", msg, ok=False)
+
+        def _wd_info(title, detail):
+            add_log("watchdog", title, detail)
+
+        threading.Thread(target=jin_watchdog.run_forever, args=(WATCHDOG, STOP, _wd_log, _wd_info),
+                         name="jin-watchdog", daemon=True).start()
 
     if ROOMS is not None and not args.no_worker:
         # 화면을 열어 두지 않아도 수신함의 답 파일을 반영합니다(휴대폰으로 승인 알림이 가려면 필요).

@@ -2026,6 +2026,33 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .conn[data-state="static"]{background:var(--amber-soft);border-color:#f2ddb9;color:var(--amber)}
 .conn[data-state="static"] i{background:#d08a1e;box-shadow:0 0 0 3px rgba(208,138,30,.16)}
 
+/* 자동 감시 — 멈춘 작업방 · 연결 오류 (scripts/watchdog.py) */
+.wd-badge{
+  display:inline-flex;align-items:center;gap:6px;
+  height:28px;padding:0 10px;border-radius:999px;
+  border:1px solid var(--line);background:#fff;
+  font-size:11.5px;font-weight:650;color:var(--ink-2);white-space:nowrap;
+}
+.wd-badge[hidden]{display:none}
+.wd-badge svg{width:14px;height:14px;flex:none}
+.wd-badge[data-state="ok"]{background:var(--green-soft);border-color:#c9e9d8;color:var(--green)}
+.wd-badge[data-state="warn"]{background:var(--amber-soft);border-color:#f2ddb9;color:var(--amber)}
+.wd-list{list-style:none;margin:10px 0 4px;padding:0;display:flex;flex-direction:column;gap:8px}
+.wd-item{display:flex;flex-direction:column;gap:3px;padding:9px 12px;border-radius:12px;
+  background:var(--amber-soft);border:1px solid #f2ddb9}
+.wd-item[data-kind="connection"]{background:var(--red-soft);border-color:#f6d3d3}
+.wd-what{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--ink)}
+.wd-what b{font-weight:700}
+.wd-what em{font-style:normal;font-size:11px;font-weight:650;color:var(--ink-2)}
+.wd-why{font-size:11.5px;color:var(--ink-2);line-height:1.45}
+.wd-clear{display:flex;align-items:center;gap:8px;margin:10px 0 4px;padding:9px 12px;border-radius:12px;
+  background:var(--green-soft);border:1px solid #c9e9d8;font-size:12px;color:var(--green)}
+.wd-clear svg{width:14px;height:14px;flex:none}
+@media (max-width:760px){
+  .wd-badge{padding:0 8px;height:26px}
+  .wd-badge b{display:none}
+}
+
 .sync-btn{
   display:inline-flex;align-items:center;gap:6px;
   height:30px;padding:0 12px;border-radius:999px;
