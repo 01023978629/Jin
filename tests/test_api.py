@@ -154,6 +154,41 @@ class ServerProcess:
             self.proc.stderr.close()
 
 
+class QueueRestartTest(unittest.TestCase):
+    def start_with(self, items):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = make_copy(Path(tmp.name))
+        queue = base / "data" / "command-queue.json"
+        queue.write_text(json.dumps({"items": items}), encoding="utf-8")
+        srv = ServerProcess(base, worker=False)
+        self.addCleanup(srv.stop)
+        status, health = srv.json("/api/health")
+        self.assertEqual(status, 200)
+        logs = json.loads((base / "data" / "server-logs.json").read_text(encoding="utf-8"))["logs"]
+        return health["queue"], json.loads(queue.read_text(encoding="utf-8"))["items"], logs
+
+    def test_restart_finishes_interrupted_commands_before_health(self):
+        loop, handoff = {"enabled": True, "maxRounds": 3}, {"team": "lead"}
+        stats, items, logs = self.start_with([
+            {"id": "a", "status": "running", "loop": loop, "handoff": handoff, "paused": True},
+            {"id": "b", "status": "running", "cancel_requested": True},
+        ])
+        self.assertEqual(stats["active"], 0)
+        self.assertEqual([item["status"] for item in items], ["failed", "canceled"])
+        for item in items:
+            self.assertEqual(item["result_summary"], "허브 재시작으로 중단 — 다시 실행 버튼으로 다시")
+            self.assertTrue(item["finished_at"])
+        self.assertEqual((items[0]["loop"], items[0]["handoff"]), (loop, handoff))
+        self.assertEqual(sum(log["message"] == "허브 재시작으로 중단" for log in logs), 1)
+
+    def test_restart_keeps_queued_and_finished_commands(self):
+        unchanged = [{"id": "b", "status": "queued"}, {"id": "c", "status": "done"}]
+        stats, items, _ = self.start_with([{"id": "a", "status": "running"}] + unchanged)
+        self.assertEqual(items[1:], unchanged)
+        self.assertEqual((stats["active"], stats["queued"], stats["running"]), (1, 1, 0))
+
+
 class LocalLiveFileTest(unittest.TestCase):
     """이 PC 에서 동기화한 data/live-state.local.json 이 있으면 화면은 그 파일을 받습니다."""
 

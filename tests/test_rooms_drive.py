@@ -326,6 +326,45 @@ class AnswerTest(DriveBase):
         self.drive.tick()
         self.assertEqual(self.store.ingest(), 0)
 
+    def test_revise_after_reopen_archives_old_answers_across_restart(self):
+        rid = self.pickle_room(approval="auto")["id"]
+        self.enable()
+        self.drive.tick()
+        self.store.set_state(rid, "stop")
+        self.store.set_state(rid, "reopen")
+        self.drive.tick()
+        self.drop(rid + "-1-r2.answer.md", "수정 전")
+        self.store.revise(rid, "다시 검토")
+        store = make_store(self.tmp)
+        drive = rooms_drive.PickleDrive(store.data, store)
+        drive.tick()
+        self.assertEqual(store.ingest(), 0)
+        self.assertEqual(store.detail(rid)["status"], "running")
+        self.assertEqual(len(list(self.done_dir().glob("*-r2.answer.md"))), 1)
+        self.assertEqual(sum(e["title"] == "지난 요청의 답이라 반영 안 함" for e in drive.take_events()), 1)
+        req, = self.req_dir().glob("*.request.md")
+        self.assertEqual(req.name, rid + "-1-r3.request.md")
+        self.assertIn(rid + "-1-r3.answer.md", req.read_text(encoding="utf-8"))
+        self.drop(rid + "-1-r3.answer.md", "최종")
+        drive.tick()
+        self.assertEqual(store.ingest(), 1)
+        self.assertEqual(store.detail(rid)["outputs"][0]["text"], "최종")
+
+    def test_paused_revision_and_next_pickle_step_share_room_counter(self):
+        rid = self.store.create_room("검토", "요청", [{"agent": "pickle1"}] * 2, approval="auto")["id"]
+        self.enable()
+        self.store.set_state(rid, "pause")
+        self.store.revise(rid, "수정")
+        self.drop(rid + "-1.answer.md", "옛 답")
+        self.drive.tick()
+        self.assertFalse(list(self.ans_dir().iterdir()))
+        self.store.set_state(rid, "resume")
+        self.drop(rid + "-1-r2.answer.md", "수정 답")
+        self.drive.tick()
+        self.assertEqual(self.store.ingest(), 1)
+        self.drive.tick()
+        self.assertTrue((self.req_dir() / (rid + "-2-r3.request.md")).exists())
+
     def test_reopen_second_step_twice_and_measure_wait(self):
         rid = self.store.create_room("확인", "요청", [{"name": "준비", "agent": "codex"},
             {"name": "검토", "agent": "pickle1"}], approval="auto")["id"]
@@ -433,7 +472,56 @@ class AnswerTest(DriveBase):
         self.assertEqual(len(kept), 2, "같은 이름의 옛 답을 덮어썼습니다: %s" % [p.name for p in kept])
 
 
+    def test_archive_retries_after_completion_without_redelivery(self):
+        rid = self.pickle_room(approval="auto")["id"]
+        self.enable()
+        self.drive.tick()
+        big = "가" * 7000
+        name = rid + "-1.answer.md"
+        self.drop(name, big)
+        with patch.object(self.drive, "_move", side_effect=PermissionError):
+            self.drive.tick()
+            self.assertTrue(self.drive.last_error)
+            self.assertEqual(self.drive.last_result["answers"], 1)
+            self.assertEqual(self.store.ingest(), 1)
+            self.assertEqual(self.store.detail(rid)["status"], "done")
+        store = make_store(self.tmp)
+        drive = rooms_drive.PickleDrive(store.data, store)
+        with patch.object(store, "queue_drive_answer") as queue:
+            drive.tick()
+            drive.tick()
+            queue.assert_not_called()
+        self.assertFalse((self.ans_dir() / name).exists())
+        original, = self.done_dir().glob("*.answer.md")
+        self.assertEqual(original.read_text(encoding="utf-8"), big)
+        self.assertEqual(store.ingest(), 0)
+
+    def test_inbox_failure_then_archive_failure_before_ingest(self):
+        rid = self.pickle_room()["id"]
+        self.enable()
+        self.drive.tick()
+        self.drop(rid + "-1.answer.md", "원문")
+        with patch.object(self.store, "queue_drive_answer", side_effect=PermissionError):
+            self.drive.tick()
+        self.assertFalse(list(self.done_dir().glob("*.answer.md")))
+        with patch.object(self.drive, "_move", side_effect=PermissionError):
+            self.drive.tick()
+        drive = rooms_drive.PickleDrive(self.store.data, self.store)
+        with patch.object(self.store, "queue_drive_answer") as queue:
+            drive.tick()
+            queue.assert_not_called()
+        self.assertEqual(self.store.ingest(), 1)
+        self.assertEqual(self.store.detail(rid)["outputs"][0]["text"], "원문")
+        self.assertEqual(len(list(self.done_dir().glob("*.answer.md"))), 1)
+
+
 class FailureTest(DriveBase):
+    def test_outage_never_shortens_long_poll(self):
+        self.enable()
+        self.drive.update_settings(poll_sec=900)
+        self.folder.rename(self.tmp / "offline")
+        self.assertEqual([self.drive.tick() for _ in range(3)], [900, 900, 900])
+
     def test_folder_gone_keeps_the_server_alive(self):
         room = self.pickle_room()
         self.enable()

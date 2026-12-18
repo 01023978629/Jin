@@ -1018,6 +1018,25 @@ def run_doctor(port=None, cache_sec=3.0):
 
 
 # ── 24시 엔진 : 큐 ──────────────────────────────────────────────────────
+def recover_interrupted_commands():
+    """포트를 확보한 뒤 워커가 시작하기 전에 이전 프로세스의 작업만 정리합니다."""
+    with STATE_LOCK:
+        doc = queue_doc()
+        interrupted = [it for it in doc["items"] if isinstance(it, dict) and it.get("status") == "running"]
+        if not interrupted:
+            return
+        stamp = now_iso()
+        for item in interrupted:
+            item["status"] = "canceled" if item.pop("cancel_requested", False) else "failed"
+            item["finished_at"] = stamp
+            item["result_summary"] = "허브 재시작으로 중단 — 다시 실행 버튼으로 다시"
+            for key in ("paused", "paused_at", "paused_where"):
+                item.pop(key, None)
+        doc["updatedAt"] = stamp
+        write_json(QUEUE_FILE, doc)
+    add_log("command", "허브 재시작으로 중단", "이전 실행 작업 %d건 정리" % len(interrupted), ok=False)
+
+
 def queue_stats(items):
     st = {"queued": 0, "running": 0, "done": 0, "failed": 0, "canceled": 0, "total": len(items)}
     paused = 0
@@ -2936,6 +2955,7 @@ def run_hub(args):
     url = "http://%s:%d/" % ("127.0.0.1" if args.host in ("0.0.0.0", "") else args.host, BOUND_PORT)
 
     add_log("server", "서버 시작", "%s · Python %s" % (url, sys.version.split()[0]))
+    recover_interrupted_commands()
 
     # 휴대폰 보기 — 화면 설정에서 켜 둔 PC 는 서버가 뜰 때 보기 전용 문도 같이 엽니다.
     phone_note = "꺼짐 (화면 설정에서 켭니다)"

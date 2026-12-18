@@ -374,9 +374,9 @@ class RoomStore:
         return None
 
     def _start_step(self, room, step, reopening=False):
+        self._new_request(room, step)
         step["status"] = "waiting"
         step["startedAt"] = now_iso()
-        self._new_request(step)
         self._write_request(room, step)
         if reopening:
             return
@@ -671,7 +671,7 @@ class RoomStore:
                 self._start_step(room, step)
             else:
                 step["status"] = "waiting"
-                self._new_request(step)
+                self._new_request(room, step)
                 self._write_request(room, step)
             self._save(doc)
             return self.room_view(room)
@@ -699,8 +699,6 @@ class RoomStore:
                     raise RoomError("bad_state", "중단한 작업방만 다시 열 수 있습니다")
                 room["status"] = "running"
                 if step["status"] in ("waiting", "todo"):
-                    if step["agent"] == "pickle1":
-                        step["driveRound"] = step.get("driveRound", 1) + 1
                     self._start_step(room, step, reopening=True)
                 self._activity(room, "%d단계에서 작업방 다시 열기" % step["no"])
             elif action == "stop":
@@ -719,10 +717,16 @@ class RoomStore:
     # 단계의 "auto" 칸: 없음 = 아직 안 함 · running = CLI 실행 중 · failed = 못 함(다시 실행을 눌러야 함)
     # · held = 일시 정지 중에 받은 답을 파일로 둠. 새 요청(_start_step · 수정 요청)이면 지웁니다.
     @staticmethod
-    def _new_request(step):
+    def _new_request(room, step):
         """요청 글을 새로 쓸 때마다(단계 시작 · 수정 요청) 번호를 올리고 자동 실행 표시를 지웁니다.
 
         자동 실행은 CLI 가 도는 몇 분 사이에 수정 요청이 들어왔는지를 이 번호로 가립니다."""
+        if step["agent"] == "pickle1":
+            # 예전 방은 이미 시작한 피클 단계에만 첫 회차가 있습니다.
+            last = max((s.get("driveRound", 1) for s in room["steps"]
+                        if s["agent"] == "pickle1" and s["status"] != "todo"),
+                       default=0)
+            step["driveRound"] = last + 1
         step.pop("driveSentAt", None)
         step["rev"] = int(step.get("rev") or 0) + 1
         step.pop("auto", None)
@@ -1105,23 +1109,39 @@ class RoomStore:
             if changed:
                 self._save(doc)
 
+    def drive_answer_history(self):
+        """끝난 방도 포함합니다. 전달한 회차의 원본이 답 폴더에 남았으면 보관만 다시 합니다."""
+        with self.lock:
+            doc = self._load()
+        return {self._base(room, st): (st.get("driveRound", 1), st.get("driveDeliveredRound"),
+                                       st["status"] in ("done", "review"))
+                for room in doc["rooms"] for st in room["steps"]
+                if st["agent"] == "pickle1" and st["status"] != "todo"}
+
     def queue_drive_answer(self, item, raw):
         # 드라이브를 읽는 사이 중단 후 다시 열린 방에 이전 답이 들어가지 않게 합니다.
         with self.lock:
-            room = self._room(self._load(), item["room"])
+            doc = self._load()
+            room = self._room(doc, item["room"])
             if not self.drive_target(room, item):
                 return False
+            step = self.current(room)
+            if step.get("driveDeliveredRound") == item["driveRound"]:
+                return False
             self.inbox.mkdir(parents=True, exist_ok=True)
-            path = self.inbox / (self._base(room, self.current(room)) + ".answer.md")
+            path = self.inbox / (self._base(room, step) + ".answer.md")
             tmp = path.with_name(path.name + ".tmp")
             tmp.write_bytes(raw)
             os.replace(tmp, path)
+            step["driveDeliveredRound"] = item["driveRound"]
+            self._save(doc)
             return True
 
     def drive_target(self, room, item):
         step = self.current(room)
         return (room["status"] == "running" and step and step["status"] == "waiting"
                 and step["agent"] == "pickle1" and step["no"] == item["step"]
+                and step.get("driveRound", 1) == item["driveRound"]
                 and step.get("rev", 0) == item["rev"])
 
     # ── 감시(scripts/watchdog.py) — 멈춘 작업방 찾기 ──
