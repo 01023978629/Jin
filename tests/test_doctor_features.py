@@ -170,6 +170,60 @@ class WatchdogCheckTest(DoctorCase):
         self.assertIn("꺼짐", row["detail"])
 
 
+class BackupCheckTest(DoctorCase):
+    def make_backup(self, name, files=None):
+        d = self.data / "backups" / name
+        d.mkdir(parents=True, exist_ok=True)
+        for fname, text in (files or {}).items():
+            (d / fname).write_text(text, encoding="utf-8")
+        return d
+
+    def test_no_folder_is_warned(self):
+        row = doctor.check_backup()
+        self.assertEqual((row["id"], row["label"]), ("backup", "상태 백업"))
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("백업 폴더 없음", row["detail"])
+        self.assertTrue(row["hint"])
+
+    def test_empty_or_manifest_only_backup_is_warned(self):
+        self.make_backup("20261218-1230")
+        row = doctor.check_backup()
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("최근 백업 비어 있음", row["detail"])
+        self.make_backup("20261218-1230", {"manifest.json": "{}"})
+        row = doctor.check_backup()
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("비어 있음", row["detail"])
+
+    def test_recent_backup_with_three_kept_is_ok(self):
+        self.make_backup("20261218-1030", {"rooms.json": "{}"})      # NOW 12:30 → 2시간 전
+        self.make_backup("20261217-1030", {"rooms.json": "{}"})
+        self.make_backup("20261216-1030", {"rooms.json": "{}"})
+        row = doctor.check_backup()
+        self.assertEqual(row["status"], "ok", row)
+        self.assertIn("2시간 전", row["detail"])
+        self.assertIn("보존 3건", row["detail"])
+        self.assertIn("20261218-1030", row["detail"])
+        self.assertEqual(row["hint"], "")
+
+    def test_stale_backup_25_hours_is_warned(self):
+        self.make_backup("20261217-1130", {"rooms.json": "{}"})      # NOW 12:30 → 25시간 전
+        row = doctor.check_backup()
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("25시간 전", row["detail"])
+        self.assertIn("보존 1건", row["detail"])
+        self.assertTrue(row["hint"])
+
+    def test_minutes_and_nonstandard_folder_ignored(self):
+        self.make_backup("20261218-1220", {"rooms.json": "{}"})      # 10분 전
+        self.make_backup("manual-note", {"rooms.json": "{}"})        # 비정규 이름은 세지 않음
+        self.make_backup("not-a-date", {"rooms.json": "{}"})
+        row = doctor.check_backup()
+        self.assertEqual(row["status"], "ok", row)
+        self.assertIn("10분 전", row["detail"])
+        self.assertIn("보존 1건", row["detail"])
+
+
 class BriefingCheckTest(DoctorCase):
     HEALTH = {"briefing": {"enabled": True, "sendKakao": True,
                            "times": {"morning": "06:17", "evening": "18:00"},
@@ -260,7 +314,7 @@ class DoctorOutputTest(unittest.TestCase):
         self.assertIn(done.returncode, (0, 2), done.stderr.decode("utf-8", "replace")[-400:])
         doc = json.loads(done.stdout.decode("utf-8"))
         rows = {c["id"]: c for c in doc["checks"]}
-        for cid in ("drive", "watchdog", "briefing"):
+        for cid in ("drive", "watchdog", "briefing", "backup"):
             self.assertIn(cid, rows, list(rows))
             self.assertIn(rows[cid]["status"], ("ok", "warn", "skip"))
         self.assertNotIn("G:\\내 드라이브", done.stdout.decode("utf-8"))

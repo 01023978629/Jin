@@ -83,6 +83,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -90,6 +91,7 @@ import threading
 import time
 import traceback
 import webbrowser
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -165,6 +167,12 @@ except Exception as _ai_err:                                # noqa: BLE001
     say("[ai_runner] 불러오지 못했습니다: %s" % _ai_err)
 
 try:
+    import state_backup as jin_backup                        # noqa: E402 — 런타임 상태 자동 백업 · 복구(계획 12차)
+except Exception as _backup_err:                            # noqa: BLE001
+    jin_backup = None
+    say("[state_backup] 불러오지 못했습니다: %s" % _backup_err)
+
+try:
     import rooms                                            # noqa: E402 — 작업방(Agents Room) · 칸반
     ROOMS = rooms.RoomStore(DATA)
     ROOMS.log_fn = lambda message: add_log("rooms", message, ok=False)   # 카톡 알림 실패도 실행 로그 한 줄
@@ -238,7 +246,7 @@ SOURCE_MARKERS = [
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
-             ("data", "rooms-work")}                                                    # 실행 상세는 API 로만 (예전 초안 폴더도 막음)
+             ("data", "rooms-work"), ("data", "backups")}                              # 실행 상세 · 상태 백업은 정적으로 내보내지 않음
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
@@ -258,6 +266,8 @@ def static_blocked(parts):
     if bare and bare[0] in DENY_TOP:
         return 403, "forbidden", "원천 자료(sources/)는 서버가 내보내지 않습니다"
     if len(bare) >= 2 and (bare[0], bare[1]) in DENY_DIRS:
+        if (bare[0], bare[1]) == ("data", "backups"):
+            return 403, "forbidden", "상태 백업은 정적 파일로 내보내지 않습니다"
         return 403, "forbidden", "실행 상세는 API(/api/runs)로만 읽습니다"
     if any(n.startswith(".") for n in names) or (bare and bare[-1] in DENY_NAMES):
         return 404, "not_found", "없는 파일입니다"
@@ -300,6 +310,51 @@ def now_iso():
     return datetime.now(KST).isoformat(timespec="seconds")
 
 
+SWALLOWED_LOCK = threading.Lock()
+SWALLOWED_ERRORS = deque(maxlen=100)
+# 절대 경로가 오류 글에 섞여 나가지 않도록 가립니다 (드라이브 문자 · UNC · /Users · /home 등)
+_ERR_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/][^\s]*|(?:\\\\|//)[^\s]*|/(?:Users|home|tmp|var|private|root)/[^\s]*)")
+
+
+def record_swallowed_error(where, exc):
+    """조용히 삼켜진 예외를 최근 100건까지 메모리에 남깁니다 (절대 경로 마스킹)."""
+    msg = " ".join(str(exc or "").split())
+    msg = _ERR_PATH_RE.sub("(경로 가림)", msg)[:120]
+    entry = {
+        "at": now_iso(),
+        "ts": time.time(),
+        "where": str(where or "unknown")[:40],
+        "type": type(exc).__name__ if isinstance(exc, BaseException) else "Error",
+        "message": msg,
+    }
+    with SWALLOWED_LOCK:
+        SWALLOWED_ERRORS.append(entry)
+
+
+def swallowed_errors_summary(now_ts=None, recent_limit=5, include_recent=True):
+    """최근 24시간(86400초) 이내 삼켜진 예외 건수 · 요약. 휴대폰 보기에는 recent 를 빼고 줍니다."""
+    cutoff = (now_ts if now_ts is not None else time.time()) - 86400
+    with SWALLOWED_LOCK:
+        items = [e for e in SWALLOWED_ERRORS if e.get("ts", 0) >= cutoff]
+    out = {"last24h": len(items)}
+    if not items:
+        out["summary"] = "최근 24시간 삼켜진 예외 없음"
+        if include_recent:
+            out["recent"] = []
+        return out
+    by_where = {}
+    for e in items:
+        by_where[e["where"]] = by_where.get(e["where"], 0) + 1
+    top = " · ".join("%s %d" % (k, v) for k, v in sorted(by_where.items(), key=lambda x: -x[1])[:3])
+    out["summary"] = "최근 24시간 예외 %d건 (%s)" % (len(items), top)
+    if include_recent:
+        limit = max(0, int(recent_limit))
+        picked = items[-limit:] if limit else []
+        out["recent"] = [{k: e[k] for k in ("at", "where", "type", "message")}
+                         for e in reversed(picked)]
+    return out
+
+
 def hhmm():
     return datetime.now(KST).strftime("%H:%M")
 
@@ -310,7 +365,8 @@ def read_json(path, default):
             return json.load(f)
     except FileNotFoundError:
         return default
-    except Exception:                                   # noqa: BLE001
+    except Exception as e:                              # noqa: BLE001
+        record_swallowed_error("read_json", e)
         return default
 
 
@@ -1511,10 +1567,21 @@ def run_cycle(reason="auto"):
             sch["lastCycle"] = cycle
             latest["scheduler"] = sch
             write_json(RUNTIME_FILE, latest)
+        # 30분마다 도는 이 사이클에서 런타임 상태를 자동 백업합니다 (계획 12차).
+        # 백업은 실패해도 사이클을 멈추지 않고 /api/health errors 에 남깁니다.
+        if jin_backup is not None:
+            try:
+                backup_doc = jin_backup.run_backup(RUNTIME_FILE.parent)
+                result["backup"] = {k: backup_doc.get(k) for k in
+                                    ("ok", "name", "files", "skipped", "removed")}
+            except Exception as e:                       # noqa: BLE001
+                traceback.print_exc()
+                record_swallowed_error("backup", e)
+                add_log("loop", "상태 자동 백업 실패", str(e)[:140], ok=False)
         add_log("loop", "24시 루프 사이클 종료", "다음 %s" % (sch["nextAt"][11:16] or "—"),
                 ok=cycle["ok"], ms=cycle["ms"])
         return {"ok": cycle["ok"], "cycle": cycle, "stage": result.get("stage"),
-                "scheduler": sch,
+                "scheduler": sch, "backup": result.get("backup"),
                 "sync": ({k: sync_doc.get(k) for k in ("ok", "fallback", "message", "reason")}
                          if sync_doc else None)}
     finally:
@@ -1544,8 +1611,9 @@ class CommandWorker(threading.Thread):
                         self.current = ""
                         self.processed += 1
                     did = True
-            except Exception:                            # noqa: BLE001
+            except Exception as e:                       # noqa: BLE001
                 traceback.print_exc()
+                record_swallowed_error("worker", e)
             if not did:
                 WAKE.wait(WORKER_POLL)
                 WAKE.clear()
@@ -1563,8 +1631,9 @@ class LoopScheduler(threading.Thread):
         while not STOP.is_set():
             try:
                 self.tick()
-            except Exception:                            # noqa: BLE001
+            except Exception as e:                       # noqa: BLE001
                 traceback.print_exc()
+                record_swallowed_error("scheduler", e)
             STOP.wait(SCHED_POLL)
         say("[scheduler] 스케줄러 종료")
 
@@ -2056,8 +2125,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             self._route("GET")
-        except Exception:                                # noqa: BLE001
+        except Exception as e:                           # noqa: BLE001
             traceback.print_exc()
+            record_swallowed_error("http_get", e)
             self._err(500, "server_error", "서버에서 예상하지 못한 오류가 났습니다")
 
     def do_HEAD(self):
@@ -2068,8 +2138,9 @@ class Handler(BaseHTTPRequestHandler):
             self._route("POST")
         except ValueError as e:
             self._err(400, "invalid_body", str(e))
-        except Exception:                                # noqa: BLE001
+        except Exception as e:                           # noqa: BLE001
             traceback.print_exc()
+            record_swallowed_error("http_post", e)
             self._err(500, "server_error", "서버에서 예상하지 못한 오류가 났습니다")
 
     def _route(self, method):
@@ -2227,6 +2298,8 @@ class Handler(BaseHTTPRequestHandler):
                           "nextAt": (rt.get("scheduler") or {}).get("nextAt", ""),
                           "running": SCHED_STATE["running"],
                           "intervalMin": (rt.get("scheduler") or {}).get("sync_interval_min")},
+            # 최근 24시간 조용히 삼켜진 예외 요약 — 휴대폰 보기에는 recent 목록을 빼고 줍니다
+            "errors": swallowed_errors_summary(include_recent=bool(this_pc)),
             "runtimeSavedAt": rt.get("savedAt", ""),
             "sources": sources_summary(),
             "root": str(ROOT) if this_pc else "",       # 이 PC 의 폴더 경로는 다른 기기에 알리지 않습니다

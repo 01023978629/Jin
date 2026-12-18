@@ -182,6 +182,21 @@ class SyncProtectionTest(unittest.TestCase):
         self.assertEqual(scheduler["nextAt"], "")
         self.assertEqual(scheduler["cycles"], 1)
 
+    def test_cycle_also_backs_up_state(self):
+        state = server.runtime_default()
+        state["scheduler"]["enabled"] = True
+        server.write_json(self.runtime, state)
+
+        with patch.object(server, "do_sync", return_value={"ok": True, "message": "ok"}):
+            result = server.run_cycle("auto")
+        self.assertTrue(result["ok"])
+        backup = result.get("backup") or {}
+        self.assertTrue(backup.get("ok"), backup)
+        self.assertIn("runtime-state.json", backup.get("files") or [])
+        bdir = self.runtime.parent / "backups" / backup["name"]
+        self.assertTrue((bdir / "runtime-state.json").is_file())
+        self.assertTrue((bdir / "manifest.json").is_file())
+
 
 class CollectorTest(unittest.TestCase):
     def test_github_keeps_previous_repo_when_one_fails(self):

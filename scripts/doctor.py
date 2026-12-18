@@ -15,6 +15,7 @@
                          있는지 · 얼마나 오래됐는지 · 형식이 맞는지
   카톡봇               — 켜져 있는지 · 멈춤 · 읽기 오류 난 방 개수 (이름은 내보내지 않음)
   피클 드라이브 · 자동 감시 · 아침·저녁 브리핑 — 켜짐 · 오류 여부 · 마지막 확인/발송 (읽기만)
+  상태 백업            — 마지막 백업 시각 · 보존 건수 (data/backups · 읽기만)
   sources/            — 원천 자료가 있는지 (개수만)
   data/ 쓰기 권한      — 런타임 파일을 만들 수 있는지
   포트 바인딩          — 8765 를 이 서버가 쓰는지, 아니면 쓸 수 있는지
@@ -69,6 +70,10 @@ BRIEFING_STATE = "briefing-state.json"
 
 # 이보다 오래 점검 기록이 없으면 '돌고 있나?' 로 봅니다 (감시 · 브리핑은 60초마다 한 번씩 봅니다)
 STALE_TICK_MIN = 15
+
+# 상태 자동 백업이 이보다 오래됐으면 확인이 필요합니다 (24시 루프 사이클마다 쌓입니다)
+BACKUP_STALE_HOURS = 24
+_BACKUP_NAME_RE = re.compile(r"^\d{8}-\d{4}$")
 
 # 경로로 보이는 글 — 진단 줄에 싣지 않습니다(드라이브 폴더 · 이 PC 사정)
 _PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/][^\s]*|(?:\\\\|//)[^\s]*"
@@ -377,6 +382,43 @@ def check_briefing(health=None):
     return _row("briefing", "아침·저녁 브리핑", OK, detail + " · 점검 " + at, "")
 
 
+def check_backup():
+    """상태 백업 — 마지막 백업 시각 및 보존 건수 (읽기만 합니다)."""
+    bdir = DATA / "backups"
+    if not bdir.is_dir():
+        return _row("backup", "상태 백업", WARN, "백업 폴더 없음",
+                    "python3 scripts/state_backup.py 로 백업을 만들거나 24시 루프를 켜 두세요")
+    valid = []
+    for p in bdir.iterdir():
+        if not p.is_dir() or not _BACKUP_NAME_RE.match(p.name):
+            continue
+        try:
+            dt = datetime.strptime(p.name, "%Y%m%d-%H%M").replace(tzinfo=KST)
+        except ValueError:
+            continue
+        valid.append((dt, p))
+    if not valid:
+        return _row("backup", "상태 백업", WARN, "보존된 백업 없음",
+                    "python3 scripts/state_backup.py 로 첫 백업을 남겨 주세요")
+    valid.sort(key=lambda x: x[0], reverse=True)
+    latest_dt, latest_dir = valid[0]
+    count = len(valid)
+    has_json = any(f.is_file() and f.suffix == ".json" and f.name != "manifest.json"
+                   for f in latest_dir.iterdir())
+    if not has_json:
+        return _row("backup", "상태 백업", WARN,
+                    "최근 백업 비어 있음 · 보존 %d건" % count,
+                    "data/ 에 상태 파일이 있는지 확인한 뒤 다시 백업해 주세요")
+    mins = _minutes_since(latest_dt.isoformat(timespec="seconds"))
+    if mins is not None and mins > BACKUP_STALE_HOURS * 60:
+        return _row("backup", "상태 백업", WARN,
+                    "마지막 백업 %d시간 전 · 보존 %d건" % (mins // 60, count),
+                    "24시 자동 루프나 백업 실행이 멈췄는지 확인해 주세요")
+    when = "방금" if not mins else ("%d분 전" % mins if mins < 60 else "%d시간 전" % (mins // 60))
+    return _row("backup", "상태 백업", OK,
+                "최근 %s (%s) · 보존 %d건" % (when, latest_dir.name, count), "")
+
+
 def check_write():
     tmp = DATA / ".doctor-write.tmp"
     try:
@@ -467,6 +509,7 @@ def run_checks(port=8765):
         check_pickle_drive(health),
         check_watchdog(health),
         check_briefing(health),
+        check_backup(),
         check_write(),
     ]
     port_row, server_up = check_port(port)

@@ -158,6 +158,29 @@ PC 화면에서 그 휴대폰에 켜 둔 때만 되고, 미리보기의 [만들�
   (둘 다 Git 제외 · 정적 서빙 차단).
 - `--no-worker` 로 띄우면 브리핑 스레드는 돌지 않고, `python scripts/daily_briefing.py --slot morning` 으로 만들어 볼 수 있습니다.
 
+## 상태 자동 백업 · 복구 + /api/health 예외 요약 (2026-12-18 · 계획 12차)
+
+24시 루프가 돌면서 `data/` 의 핵심 상태 JSON 이 조용히 덮어써지거나 깨지면 되돌릴 방법이 없었습니다.
+`scripts/state_backup.py` 가 24시 루프 사이클(기본 30분)마다 런타임 상태를 `data/backups/YYYYMMDD-HHMM/` 로 백업하고 최근 7일만 남깁니다.
+
+- **백업 대상 12종** — `rooms.json` · `runtime-state.json` · `command-queue.json` · `watchdog.json` · `watchdog-state.json` ·
+  `briefing.json` · `briefing-state.json` · `rooms-kakao-notify.json` · `pickle-drive.json` · `droidpod.json` · `droidpod-inbox.json` · `telegram.json`.
+- **원자적 백업** — 임시 폴더(`.tmp-YYYYMMDD-HHMM`)에 JSON 을 검증해 복사하고 `manifest.json`(생성 시각 · 파일 목록 · 건너뜀)을 남긴 뒤 한 번에 이름을 바꿉니다.
+  깨진 JSON 은 백업하지 않고 `skipped` 로 기록합니다. 같은 분에 다시 돌면 같은 폴더를 새 내용으로 바꿉니다.
+- **7일 보존** — `YYYYMMDD-HHMM` 꼴 백업 폴더만 보고 7일(`--keep-days`)을 넘긴 것만 지웁니다. 비정규 이름 폴더는 건드리지 않습니다.
+- **복구 `--restore [YYYYMMDD-HHMM|latest]`** — 형식이 아닌 이름(`../server.py` 등)은 거부하고, 백업 안 파일 하나라도 JSON 이 깨졌으면
+  `corrupted_backup` 으로 중단해 기존 `data/` 파일을 하나도 덮어쓰지 않습니다. 모든 파일을 임시 파일에 먼저 쓴 뒤 `os.replace` 로 바꾸며,
+  `manifest.json` 은 `data/` 로 되돌리지 않습니다. `--dry-run` 은 대상만 확인합니다. `--json` 으로 결과를 JSON 으로 받습니다.
+- **보안 가드** — 백업 사본에는 토큰 · 폴더 경로가 들어 있는 파일(`droidpod.json` · `pickle-drive.json` · `telegram.json` 등)이 있으므로
+  `.gitignore` 에 `data/backups/` 를 넣고, `server.py` 정적 가드(`DENY_DIRS`)도 `("data", "backups")` 를 403 으로 막습니다.
+- **PC 진단 `check_backup()`** — `data/backups/` 없음 · 보존된 백업 없음 · 최근 백업에 상태 JSON 없음 · 마지막 백업이 24시간을 넘김 → `확인(warn)`,
+  정상이면 `최근 N분/시간 전 (YYYYMMDD-HHMM) · 보존 N건` 으로 `정상(ok)` 입니다.
+- **`/api/health` 의 `errors`** — `record_swallowed_error()` 가 워커(`worker`) · 스케줄러(`scheduler`) · HTTP GET/POST(`http_get` · `http_post`) ·
+  `read_json`(`FileNotFoundError` 제외)에서 조용히 삼킨 예외를 최근 100건까지 메모리에 남기고
+  `{"last24h": N, "recent": [...최대 5건], "summary": "최근 24시간 예외 N건 (...)"}` 로 요약합니다.
+  오류 글의 절대 경로(드라이브 · `/Users` · `/home` 등)는 `(경로 가림)` 으로 가리며, 휴대폰 보기(`viewOnly`)에는 `recent` 목록을 빼고 `last24h` · `summary` 만 내려보냅니다.
+- `--no-worker` 로 띄우면 자동 백업은 돌지 않습니다. `python scripts/state_backup.py --json` 으로 지금 한 번 백업할 수 있습니다.
+
 ## 휴대폰에서 Jin 화면 보기 (2026-12-15)
 
 같은 와이파이에 연결한 휴대폰에서 Jin 화면을 **보기 전용**으로 엽니다. 인터넷에는 열지 않습니다.
@@ -338,7 +361,8 @@ scripts/collect_live_sources.py   원천 수집 (깃허브 PR · 검사 · Jin �
 scripts/build_live_state.py       LIVE 상태 생성 + 개인정보 검사 (sources/ → data/live-state.json)
 scripts/ai_runner.py              AI 실행 엔진 (코딩 · 동기화 · PC 진단 · CLI 점검 · T3 라운드 루프)
 scripts/account_usage.py          계정 사용량 읽기 (로컬 전용)
-scripts/doctor.py                 PC 환경 자가 진단 (python · git · gh · CLI · LIVE 데이터 · 원천 · 쓰기 · 포트 · HTTP 가드)
+scripts/doctor.py                 PC 환경 자가 진단 (python · git · gh · CLI · LIVE 데이터 · 원천 · 상태 백업 · 쓰기 · 포트 · HTTP 가드)
+scripts/state_backup.py           런타임 상태 JSON 롤링 백업(7일 보존) · --restore 안전 복구 (계획 12차)
 scripts/kakaobot_status.py        카톡봇 켜짐 · 멈춤 · 방 오류 개수 요약 (읽기만 · 이름 없음)
 scripts/console.py                콘솔 출력 도우미 — cp949 콘솔이 못 찍는 글자로 스크립트가 멈추지 않게
 scripts/rooms_drive.py            피클1 작업방 요청 · 답을 구글 드라이브 폴더로 (가림 · 20KB · _처리함)
@@ -690,7 +714,8 @@ python scripts/build_live_state.py --check    # data/live-state.json 개인정�
 | --- | --- |
 | `tests/test_loop_engine.py` · `tests/test_server_loop.py` | v5.6 루프 규칙 · 판정 · 일시정지 (함수 단위) |
 | `tests/test_account_usage.py` | 계정 사용량 읽기 (PR #2) |
-| `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일 차단 · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 · 이 PC 의 `live-state.local.json` 을 대신 내보내고 저장소 파일은 그대로 |
+| `tests/test_api.py` | 저장소를 임시 폴더로 복사해 `server.py` 를 실제로 띄우고 HTTP 로 확인 — 상태 · 정적 서빙과 `sources/`·런타임 파일·`data/backups/` 차단(403) · `loop_rules` 저장/보정 · 지시 접수 → 조회 → 일시정지 거절 → 취소 · 잘못된 입력 400 · 큐/실행 기록/스케줄러/로그 · 계정 사용량 로컬 전용 · 워커가 일반 지시를 끝까지 실행(dry-run) · `content` 유형 400 · `/api/outputs` 404 · 이 PC 의 `live-state.local.json` 을 대신 내보내고 저장소 파일은 그대로 · `/api/health` `errors`(24시간 필터 · 최대 5건 · 경로 가림 · 휴대폰 보기 `recent` 생략) · `read_json` 깨진 파일 기록 |
+| `tests/test_state_backup.py` | 런타임 상태 자동 백업 · 복구 (Jin 계획 12차) — 누락 · 깨진 JSON 혼합 백업(`skipped`) · 같은 분 재백업 교체 · 7일 보존 경계(8일 전 삭제 · 7일 경계 · 6일 23시간 전 · 비정규 폴더 유지) · `--restore` 안전장치(`../` 거부 · 손상된 백업이 하나라도 있으면 덮어쓰지 않고 중단 · 빈 백업 거부 · `manifest.json` 미복사 · dry-run 무변경 · latest 선택) · CLI `--json` · `--restore` · `--dry-run` |
 | `tests/test_pr_ci_tracking.py` | PR · 검사 추적 (Jin 계획 1차 · 6차 보완) — 수집기가 `mm-kakaobot` 을 검사 상태와 함께 모으고 한 저장소가 터져도 나머지를 마저 모으는지(가짜 `gh`) · 카톡봇 PR 이 결과물 · 개발·점검팀 루프에 들어가는지 · 기본값(공개본)과 `--local` 의 제목 · 작업 브랜치 이름(`headRefName`) 가리기(명령줄까지) · 작업방 답 · 요청 · 수정 요청 글의 PR 주소 · `owner/repo#n` · `PR #n` 추출과 중복 · **상한 12개는 최신 참조 우선**(오래된 것부터 빠짐) · 알 수 없는 번호는 링크를 지어내지 않음 · 실제 서버에서 LIVE 검사 배지(통과 · 실패) |
 | `tests/test_rooms_followups.py` | 작업방 · 텔레그램 뒷손질 — 한 휴대폰이 막혀도 다른 휴대폰 · 받기는 계속 · 화면을 닫아도 답 파일 반영(실제 서버) · cp949 콘솔에서 서버 · 진단 스크립트가 멈추지 않음. 와이파이 공개 모드에서 이 PC 화면만 통과하는지는 `tests/test_rooms_review.py` |
 | `tests/test_rooms_autorun.py` | 작업방 자동 실행 — 진짜 AI 는 부르지 않고 가짜 `claude` · `codex` 로 확인. 스위치가 꺼져 있으면 부르지 않음 · 한 번에 하나씩 오래 기다린 순서 · 수정 요청/중단/화면 등록 뒤 늦게 온 답은 버림 · 일시 정지 중 답은 두었다가 반영 · 실패하면 스스로 다시 하지 않음 · 코덱스는 읽기 전용 · 실제 서버에서 답 등록까지 |
