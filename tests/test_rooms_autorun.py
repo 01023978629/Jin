@@ -230,7 +230,7 @@ class StoreAutoTest(StoreCase):
         job = self.job()
         self.claim(job)
         self.store.auto_fail(job["room"], job["step"], job["rev"], "가" * 5000)
-        self.assertEqual(len(self.step(r["id"])["auto"]["note"]), rooms.AUTO_NOTE_MAX)
+        self.assertEqual(len(self.step(r["id"])["auto"]["note"]), 300)
 
     def test_retry_only_after_a_failure(self):
         r = self.room()
@@ -391,7 +391,7 @@ class RunnerTest(StoreCase):
         self.room("제한 시간 바닥")
         self.cfg["timeout"] = 5
         self.runner.tick()
-        self.assertEqual(self.cli.calls[1]["timeout"], ai_runner.CLI_TIMEOUT_MIN)
+        self.assertEqual(self.cli.calls[1]["timeout"], 60)
 
     def test_runner_shows_what_it_is_running(self):
         r = self.room()

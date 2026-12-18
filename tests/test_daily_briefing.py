@@ -357,7 +357,7 @@ class TextTest(Base):
         doc = br.build("evening", at(hour=18, minute=30))
         self.assertIn("오늘 머지 1건", doc["text"])
         self.assertIn("저녁 브리핑", doc["text"])
-        self.assertLessEqual(len(doc["text"]), db.TEXT_MAX)
+        self.assertLessEqual(len(doc["text"]), 600)
         self.assertIsInstance(text, str)
 
     def test_hanging_lines_are_masked(self):

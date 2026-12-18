@@ -39,6 +39,7 @@ import test_api  # noqa: E402
 from test_static_guard import short_name  # noqa: E402
 
 PHONE_HOST = "192.168.0.7"              # 휴대폰 주소창에 넣는 PC 주소 꼴 (실제로 붙는 곳은 127.0.0.1)
+EXPECTED_PHONE_PORTS = 10              # 운영 상수가 바뀌어도 시험은 기본 포트 다음 10개를 기준으로 합니다.
 
 # 보기 전용 문으로 보내 보는 '바꾸는 요청' — 하나도 통하면 안 됩니다
 CHANGES = [
@@ -133,7 +134,7 @@ class PhoneViewSwitchTest(PhoneDoorCase):
         with tempfile.TemporaryDirectory() as tmp:
             other = test_api.ServerProcess(test_api.make_copy(Path(tmp)), worker=False, phone_test=True)
             try:
-                self.assertGreater(abs(self.srv.port - other.port), server.PHONE_PORT_TRIES)
+                self.assertGreater(abs(self.srv.port - other.port), EXPECTED_PHONE_PORTS)
                 port = self.turn_on()
                 status, doc = other.json("/api/phone-view", "POST", {"on": True})
                 self.assertEqual(status, 200, doc)
@@ -183,7 +184,7 @@ class PhoneViewSwitchTest(PhoneDoorCase):
         self.assertIs(doc["on"], True)
         port = doc["port"]
         self.assertGreater(port, self.srv.port)                 # 포트 + 1 부터 빈 번호
-        self.assertLessEqual(port, self.srv.port + 10)
+        self.assertLessEqual(port, self.srv.port + EXPECTED_PHONE_PORTS)
         for url in doc["addresses"]:                             # 휴대폰에 넣을 주소 — 숫자 주소 + 그 문의 포트
             self.assertRegex(url, r"^http://\d+\.\d+\.\d+\.\d+:%d/$" % port)
             self.assertNotIn("127.0.0.1", url)
@@ -236,9 +237,10 @@ class PhoneViewSwitchTest(PhoneDoorCase):
             self.phone(port, "/api/health")
 
     def test_no_free_port_is_reported_and_stays_off(self):
+        self.assertEqual(server.PHONE_PORT_TRIES, EXPECTED_PHONE_PORTS)
         blockers = []
         try:
-            for port in range(self.srv.port + 1, self.srv.port + server.PHONE_PORT_TRIES + 1):
+            for port in range(self.srv.port + 1, self.srv.port + EXPECTED_PHONE_PORTS + 1):
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 if os.name != "nt":
                     # 서버의 문과 같은 방식으로 잡습니다. 방금 닫힌 연결이 남은 번호는 이 옵션 없이는

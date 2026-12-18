@@ -566,7 +566,7 @@ class QuietTest(Base):
         self.assertIn("밤사이 보류한 알림 1건", text)
         self.assertIn("3시간째 답 대기", text)
         self.assertNotIn("604", text)
-        self.assertLessEqual(len(text), watchdog.ALERT_MAX)
+        self.assertLessEqual(len(text), 300)
 
     def test_equal_quiet_times_turn_quiet_off_and_release_held_once(self):
         """밤사이 모아 둔 알림이 있는 상태에서 시작 = 끝으로 밤 쉬는 시간을 끄면 한 장만 보냅니다."""
@@ -779,7 +779,7 @@ class AlertTextTest(Base):
         self.assertIn("45분", text)
         for bad in ("604", "010", "1234", "수정타운", "둔산동"):
             self.assertNotIn(bad, text)
-        self.assertLessEqual(len(text), watchdog.ALERT_MAX)
+        self.assertLessEqual(len(text), 300)
 
     def test_connection_alert_masks_url_and_path(self):
         issue = watchdog.telegram_issue({"configured": True,
