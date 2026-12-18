@@ -1742,6 +1742,14 @@ def do_sync(days=14, quick=False):
         }
 
     os.replace(LIVE_NEXT, LIVE_FILE)
+    watch = {"events": [], "count": 0}
+    if ROOMS and (SOURCES / "github.json").is_file():
+        try:
+            with (SOURCES / "github.json").open(encoding="utf-8") as source:
+                watch = ROOMS.watch_prs(json.load(source))
+        except Exception as exc:                            # noqa: BLE001
+            watch["error"] = type(exc).__name__
+            add_log("rooms", "연결 PR 감시 실패", watch["error"], ok=False)
     meta = live_meta()
     label = meta.get("generatedLabel") or hhmm()
     add_log("sync", "동기화 완료 · " + label,
@@ -1753,6 +1761,7 @@ def do_sync(days=14, quick=False):
         "ok": True,
         "fallback": False,
         "message": "최신 데이터로 동기화했어요",
+        "watchSummary": watch,
         "steps": steps,
         "sources": found,
         "live": meta,
