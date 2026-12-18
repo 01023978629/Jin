@@ -5283,7 +5283,7 @@
     if (count >= limit - 2) {
       hint = 'PR ' + count + '/' + limit + '개 ';
       if (count < limit) hint += '연결됨 · ' + (limit - count) + '자리 남음';
-      else if (prs.every(function (p) { return p.manual; })) {
+      else if (prs.every(function (p) { return p && p.manual; })) {
         hint += '가득 참 — 새로 연결하려면 직접 연결한 PR을 먼저 해제해 주세요';
       } else hint += '가득 참 — 새로 연결하면 가장 오래된 자동 연결이 교체됩니다';
     }

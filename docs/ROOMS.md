@@ -230,6 +230,13 @@ args = ["-3", "C:\\work\\github-jin\\scripts\\rooms_mcp.py"]
 알림에는 **방 제목이 아니라 방 id 와 단계 이름**만 싣고, 단계 이름 · 연결 오류 글에 섞여 들어온 전화번호 · 동·호수도 가립니다(현장 주소 · 동·호수 · 전화번호가 제목에 들어갈 수 있어서).
 설정 화면의 '자동 감시' 카드 · 상단 '감시 N건' 배지 · `GET /api/health`(`watchdog`) · `GET/POST /api/watchdog` 로 다룹니다.
 
+## 상태 자동 백업 (`scripts/state_backup.py`, 계획 12차)
+
+작업방 글(`data/rooms.json`)을 포함한 런타임 상태 JSON 12종은 24시 루프 사이클(기본 30분)마다 `data/backups/YYYYMMDD-HHMM/` 로 백업되고 최근 7일만 남습니다.
+깨진 JSON 은 백업하지 않고 `skipped` 로 남기며, `--restore latest`(또는 백업 이름)는 모든 파일을 검증한 뒤에만 `data/` 로 되돌립니다(하나라도 손상이면 중단 · `manifest.json` 미복사).
+백업 사본에는 토큰 · 폴더 경로가 들어 있는 파일의 사본이 있으므로 `data/backups/` 는 `.gitignore` 에 있고 정적 파일로도 403 차단됩니다.
+`GET /api/health` 의 `errors` 는 최근 24시간 조용히 삼켜진 예외 건수 · 요약(최대 5건 · 경로 가림 · 휴대폰 보기는 `recent` 생략)을 알려 줍니다.
+
 ## API
 
 | 길 | 하는 일 |

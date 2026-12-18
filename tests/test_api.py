@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 COPY_TOP = ["index.html", "app.js", "styles.css", "server.py", "scripts", "tests"]
 COPY_DATA = ["boot.js", "live-state.json", "mock-state.js"]
+BACKUP_MARK = "BACKUP-SECRET-"
 
 
 def free_port():
@@ -171,6 +172,11 @@ class ApiWithoutWorkerTest(unittest.TestCase):
     def setUpClass(cls):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.base = make_copy(Path(cls._tmp.name))
+        # 상태 백업 사본도 정적 파일로 새지 않는지 보기 위해 표식이 든 파일을 둡니다.
+        backup_dir = cls.base / "data" / "backups" / "20261218-2200"
+        backup_dir.mkdir(parents=True)
+        (backup_dir / "rooms.json").write_text('{"marker": "' + BACKUP_MARK + 'ROOMS"}',
+                                                encoding="utf-8")
         cls.srv = ServerProcess(cls.base, worker=False)
 
     @classmethod
@@ -183,6 +189,16 @@ class ApiWithoutWorkerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(doc.get("ok"))
         self.assertEqual(doc.get("mode"), "local-backend")
+
+    def test_health_includes_swallowed_error_summary(self):
+        status, doc = self.srv.json("/api/health")
+        self.assertEqual(status, 200)
+        errs = doc.get("errors")
+        self.assertIsInstance(errs, dict, doc)
+        self.assertEqual(errs.get("last24h"), 0)
+        self.assertEqual(errs.get("recent"), [])
+        self.assertIn("summary", errs)
+        self.assertNotIn(str(self.base), json.dumps(errs, ensure_ascii=False))
 
     def test_index_has_backend_marker(self):
         status, raw = self.srv.get("/")
@@ -197,10 +213,20 @@ class ApiWithoutWorkerTest(unittest.TestCase):
     def test_static_guards(self):
         blocked = ["/sources/calendar.json", "/data/runtime-state.json", "/data/command-queue.json",
                    "/data/server-logs.json", "/data/t3.json", "/data/ai-runs/x.json",
-                   "/data/generated/x.md", "/.gitignore", "/data/../server.py"]
+                   "/data/generated/x.md", "/data/backups/20261218-2200/rooms.json",
+                   "/.gitignore", "/data/../server.py"]
         for path in blocked:
             status, _ = self.srv.get(path)
             self.assertIn(status, (403, 404), path)
+
+    def test_static_guard_blocks_state_backups(self):
+        for path in ("/data/backups/20261218-2200/rooms.json",
+                     "/DATA/Backups/20261218-2200/rooms.json",
+                     "/data/backups%2F20261218-2200%2Frooms.json",
+                     "/data/backups/20261218-2200/"):
+            status, raw = self.srv.get(path)
+            self.assertEqual(status, 403, path)
+            self.assertNotIn(BACKUP_MARK, raw.decode("utf-8", "replace"), path)
 
     def test_runtime_loop_rules_clamped(self):
         status, doc = self.srv.json("/api/runtime", "POST",
@@ -317,6 +343,77 @@ class ApiWorkerTest(unittest.TestCase):
         # 실행 상세는 정적 경로로는 읽히지 않습니다.
         status, _ = self.srv.get("/data/ai-runs/%s.json" % run_id)
         self.assertIn(status, (403, 404))
+
+
+class SwallowedErrorSummaryTest(unittest.TestCase):
+    """최근 24시간 삼켜진 예외 요약 (server.py) — 모듈을 직접 불러 함수 단위로 확인합니다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._prev = sys.modules.pop("server", None)
+        for p in (str(ROOT / "scripts"), str(ROOT)):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        import server as srv
+        cls.srv = srv
+        with srv.SWALLOWED_LOCK:
+            cls._saved = list(srv.SWALLOWED_ERRORS)
+
+    @classmethod
+    def tearDownClass(cls):
+        with cls.srv.SWALLOWED_LOCK:
+            cls.srv.SWALLOWED_ERRORS.clear()
+            cls.srv.SWALLOWED_ERRORS.extend(cls._saved)
+        sys.modules.pop("server", None)
+        if cls._prev is not None:
+            sys.modules["server"] = cls._prev
+
+    def setUp(self):
+        with self.srv.SWALLOWED_LOCK:
+            self.srv.SWALLOWED_ERRORS.clear()
+
+    def test_summary_filters_24h_limits_recent_and_masks_paths(self):
+        srv = self.srv
+        srv.record_swallowed_error("worker", RuntimeError("old failed C:\\Users\\minji\\Jin\\data\\rooms.json"))
+        with srv.SWALLOWED_LOCK:
+            srv.SWALLOWED_ERRORS[-1]["ts"] -= 86401       # 24시간보다 오래된 항목
+        for i in range(6):
+            srv.record_swallowed_error("http_get", ValueError("/home/minji/jin/%d boom" % i))
+
+        out = srv.swallowed_errors_summary()
+        self.assertEqual(out["last24h"], 6)
+        self.assertEqual(len(out["recent"]), 5)
+        self.assertIn("http_get 6", out["summary"])
+        self.assertEqual(out["recent"][0]["message"], "(경로 가림) boom")   # 최신이 앞에 · 경로 가림
+        for item in out["recent"]:
+            self.assertEqual(item["where"], "http_get")
+            self.assertEqual(item["type"], "ValueError")
+            self.assertIn("(경로 가림)", item["message"])
+            self.assertNotIn("/home/", item["message"])
+        self.assertNotIn("minji", json.dumps(out, ensure_ascii=False))
+
+        phone = srv.swallowed_errors_summary(include_recent=False)   # 휴대폰 보기
+        self.assertEqual(phone["last24h"], 6)
+        self.assertNotIn("recent", phone)
+        self.assertIn("summary", phone)
+
+    def test_empty_summary(self):
+        out = self.srv.swallowed_errors_summary()
+        self.assertEqual(out["last24h"], 0)
+        self.assertEqual(out["recent"], [])
+        self.assertIn("없음", out["summary"])
+
+    def test_read_json_records_corrupt_file_only(self):
+        srv = self.srv
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            bad.write_text("{bad", encoding="utf-8")
+            self.assertEqual(srv.read_json(bad, {"fallback": True}), {"fallback": True})
+            self.assertEqual(srv.read_json(Path(tmp) / "missing.json", {"x": 1}), {"x": 1})
+        out = srv.swallowed_errors_summary()
+        self.assertEqual(out["last24h"], 1)
+        self.assertEqual(out["recent"][0]["where"], "read_json")
+        self.assertEqual(out["recent"][0]["type"], "JSONDecodeError")
 
 
 if __name__ == "__main__":
