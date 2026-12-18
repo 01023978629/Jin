@@ -1,5 +1,8 @@
 """One local Jin health check per scheduled invocation. Never stop a listener."""
 import argparse
+from contextlib import contextmanager
+import errno
+import os
 from datetime import datetime, timezone
 import http.client
 import json
@@ -12,6 +15,82 @@ import time
 
 HOST = "127.0.0.1"
 MAX_LOG = 1024 * 1024
+
+
+@contextmanager
+def file_lock(path):
+    """Lock byte zero, matching FileStream.Lock(0, 1) on Windows."""
+    path.parent.mkdir(exist_ok=True)
+    with path.open("a+b") as stream:
+        stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            yield False
+        else:
+            yield True  # Closing the handle releases the lock.
+
+
+@contextmanager
+def hub_lock(data, port):
+    if os.name != "nt":
+        with file_lock(data / f"hub-{port}.lock") as acquired:
+            yield acquired
+        return
+
+    # Keep the named object alive across Windows sessions until the hub exits.
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateMutexW
+    create.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    create.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    ctypes.set_last_error(0)
+    handle = create(None, False, rf"Global\JinHub-{port}")
+    error = ctypes.get_last_error()
+    if not handle:
+        raise ctypes.WinError(error)
+    try:
+        yield error != 183  # ERROR_ALREADY_EXISTS
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def stop_snapshot(data):
+    try:
+        raw = (data / "keeper-hold.local.json").read_bytes()
+        doc = json.loads(raw)
+        if isinstance(doc, dict) and doc.get("reason") == "stop":
+            return raw
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def clear_previous_stop(data, previous):
+    if previous is None:
+        return
+    # A concurrent keeper probe may be waiting for this very server. It
+    # times out after five seconds. Never wait on a restart or a new hold.
+    deadline = time.monotonic() + 6
+    while stop_snapshot(data) == previous:
+        with file_lock(data / "keeper.lock") as acquired:
+            if acquired:
+                if stop_snapshot(data) == previous:
+                    (data / "keeper-hold.local.json").unlink()
+                    log_result(data / "keeper.log", "cleared-stop-hold")
+                return
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.1)
 
 
 def probe(port, timeout=5):
@@ -94,17 +173,21 @@ def hold_status(path, now):
 
 
 def check(root, port, dry_run=False, details=None):
+    if dry_run:
+        return _check(root, port, dry_run, details)
+    with file_lock(root / "data" / "keeper.lock") as acquired:
+        if not acquired:
+            return "busy"
+        return _check(root, port, dry_run, details)
+
+
+def _check(root, port, dry_run, details):
     data = root / "data"
     hold = data / "keeper-hold.local.json"
     state = data / "keeper-state.local.json"
-    held = hold.exists()
     status = probe(port)
     if status == "healthy":
         if not dry_run:
-            # Never clear a hold created during this probe. The stop script
-            # also keeps its file open without delete sharing until shutdown.
-            if held:
-                hold.unlink(missing_ok=True)
             state.unlink(missing_ok=True)
         return "healthy"
     if status != "empty":

@@ -157,6 +157,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import http_rooms
 import keepawake
+import keeper
 from account_usage import LiveCodexUsage, account_usage
 from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
 from server_helpers import MAX_BODY, ResponseMixin
@@ -262,7 +263,7 @@ DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox")
              ("data", "rooms-work"), ("data", "backups")}                              # 실행 상세 · 상태 백업은 정적으로 내보내지 않음
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
-              "keeper-hold.local.json", "keeper-state.local.json", "keeper.log",
+              "keeper-hold.local.json", "keeper-state.local.json", "keeper.log", "keeper.lock",
               "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
@@ -284,6 +285,8 @@ def static_blocked(parts):
         if (bare[0], bare[1]) == ("data", "backups"):
             return 403, "forbidden", "상태 백업은 정적 파일로 내보내지 않습니다"
         return 403, "forbidden", "실행 상세는 API(/api/runs)로만 읽습니다"
+    if bare and re.fullmatch(r"hub-\d+\.lock", bare[-1]):
+        return 404, "not_found", "없는 파일입니다"
     if any(n.startswith(".") for n in names) or (bare and bare[-1] in DENY_NAMES):
         return 404, "not_found", "없는 파일입니다"
     return None
@@ -2884,7 +2887,7 @@ class PhoneServer(ThreadingHTTPServer):
 
 # ── 시작 ────────────────────────────────────────────────────────────────────
 def main():
-    global BOUND_PORT, BOUND_HOST, QUIET
+    global QUIET
     ap = argparse.ArgumentParser(description="만물인테리어 24시 AI 운영 허브 — 로컬 백엔드")
     ap.add_argument("--host", default="127.0.0.1", help="기본 127.0.0.1 (이 PC에서만). 와이파이 공개는 0.0.0.0")
     ap.add_argument("--port", type=int, default=8765)
@@ -2894,6 +2897,17 @@ def main():
                     help="큐 워커 · 24시 스케줄러를 켜지 않고 HTTP 만 띄웁니다 (점검 · 테스트용)")
     args = ap.parse_args()
     QUIET = bool(args.quiet)
+    with keeper.hub_lock(DATA, args.port) as acquired:
+        if not acquired:
+            keeper.log_result(DATA / "keeper.log", "duplicate-hub port=%d" % args.port)
+            say("Jin already running on port %d." % args.port)
+            return 0
+        return run_hub(args)
+
+
+def run_hub(args):
+    global BOUND_PORT, BOUND_HOST
+    previous_stop = keeper.stop_snapshot(DATA)
 
     for p in (RUNTIME_FILE, QUEUE_FILE, LOGS_FILE):
         if not p.exists():
@@ -3044,6 +3058,7 @@ def main():
                                  name="jin-pc-health", daemon=True)
     pc_thread.start()
     try:
+        keeper.clear_previous_stop(DATA, previous_stop)
         httpd.serve_forever()
     except KeyboardInterrupt:
         say("\n서버를 끕니다…")

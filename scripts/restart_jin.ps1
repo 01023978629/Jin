@@ -26,6 +26,7 @@ function Get-JinHealth {
     return $h
 }
 
+$keeperLock = $null
 try {
     . (Join-Path $PSScriptRoot 'keeper_hold.ps1')
     $result.oldPid = Get-JinListener
@@ -52,7 +53,15 @@ try {
         $result.message = 'WhatIf: would restart Jin.'
         $result.startedAt = $health.startedAt
     } elseif ($PSCmdlet.ShouldProcess("Jin on port $Port", 'Restart')) {
-        $holdStream = New-JinHold 'restart'
+        $keeperLock = Enter-JinKeeperLock
+        if ((Get-JinListener) -ne $result.oldPid) { throw 'Listener changed.' }
+        $health = Get-JinHealth
+        if ([DateTimeOffset]::Parse($health.startedAt) -ne $before -or $health.syncing -or
+            $health.scheduler.running -or $health.worker.current -or $health.queue.active) {
+            throw 'Jin changed or is busy.'
+        }
+        $token = [guid]::NewGuid().ToString()
+        $holdStream = New-JinHold 'restart' $token
         try {
             Stop-Process -Id $result.oldPid
             Wait-Process -Id $result.oldPid -Timeout 5 -ErrorAction SilentlyContinue
@@ -77,7 +86,7 @@ try {
             Start-Sleep -Milliseconds 500
         }
         if (!$result.startedAt) { throw 'Startup timed out.' }
-        [IO.File]::Delete($holdPath)
+        Complete-JinRestart $token
         $result.Remove('launch')
         $result.message = 'Restarted Jin.'
     } else { throw 'Cancelled.' }
@@ -85,6 +94,8 @@ try {
 } catch {
     $result.message = $_.Exception.Message
     if ($child -and !$child.HasExited) { $result.Remove('launch') }
+} finally {
+    if ($keeperLock) { $keeperLock.Dispose() }
 }
 $result.waitedSec = [int]$timer.Elapsed.TotalSeconds
 $result | ConvertTo-Json -Compress

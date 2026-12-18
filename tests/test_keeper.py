@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -19,6 +20,67 @@ import server
 
 @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell only")
 class PowerShellPreviewTests(unittest.TestCase):
+    def test_restart_removes_only_its_own_hold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            shutil.copy(ROOT / "scripts" / "keeper_hold.ps1", root)
+            subprocess.run([
+                "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-Command", r"""
+                $ErrorActionPreference = 'Stop'
+                $root = $PWD.Path
+                . .\keeper_hold.ps1
+                (New-JinHold restart first).Dispose()
+                Complete-JinRestart second
+                if (!(Test-Path $holdPath)) { exit 1 }
+                Complete-JinRestart first
+                if (Test-Path $holdPath) { exit 2 }
+                (New-JinHold stop).Dispose()
+                Complete-JinRestart first
+                if (!(Test-Path $holdPath)) { exit 3 }
+                """,
+            ], cwd=root, check=True, timeout=30)
+
+    def test_stop_waits_for_keeper_start_and_blocks_next_launch(self):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", 8781)) == 0:
+                self.skipTest("Test hub already running")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            for name in ("keeper_hold", "stop_jin"):
+                shutil.copy(ROOT / "scripts" / (name + ".ps1"), scripts)
+            hold = root / "data" / "keeper-hold.local.json"
+            # Observe actual lock contention before allowing startup to finish.
+            helper = scripts / "keeper_hold.ps1"
+            helper.write_text(helper.read_text().replace(
+                "catch [IO.IOException] {", "catch [IO.IOException] {\n"
+                "                [IO.File]::WriteAllText((Join-Path $root 'waiting'), '1')"))
+
+            def wait_ready(child, port):
+                self.stopper = subprocess.Popen([
+                    "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                    "Bypass", "-File", str(scripts / "stop_jin.ps1"), "-Port", str(port),
+                ], cwd=root, stdout=subprocess.DEVNULL)
+                deadline = time.monotonic() + 20
+                while not (root / "waiting").exists() and time.monotonic() < deadline:
+                    time.sleep(.05)
+                self.assertTrue((root / "waiting").exists())
+                self.assertIsNone(self.stopper.poll())
+                self.assertFalse(hold.exists())
+                return True
+
+            with patch.object(keeper, "probe", return_value="empty"), \
+                    patch.object(keeper, "launch") as launch, \
+                    patch.object(keeper, "wait_ready", side_effect=wait_ready):
+                self.assertEqual(keeper.check(root, 8781), "started")
+                self.assertEqual(self.stopper.wait(timeout=45), 0)
+                self.assertEqual(json.loads(hold.read_bytes())["reason"], "stop")
+                self.assertEqual(keeper.check(root, 8781), "held")
+                launch.assert_called_once()
+
     def test_empty_port_previews_emit_only_json_without_writing_hold(self):
         with socket.socket() as probe:
             if probe.connect_ex(("127.0.0.1", 8781)) == 0:
@@ -156,13 +218,51 @@ class KeeperTests(unittest.TestCase):
             self.assertEqual(self.check(), "held")
         self.spawn.assert_not_called()
 
-    def test_health_clears_hold_except_dry_run(self):
-        self.hold.touch()
+    def test_health_never_clears_manual_stop(self):
+        self.write_hold("stop", 1)
         self.healthy()
         self.assertEqual(self.check(True), "healthy")
         self.assertTrue(self.hold.exists())
         self.assertEqual(self.check(), "healthy")
+        self.assertTrue(self.hold.exists())
+
+    def test_direct_start_clears_only_previous_stop(self):
+        self.write_hold("stop", 2)
+        previous = keeper.stop_snapshot(self.data)
+        self.write_hold("stop", 1)
+        keeper.clear_previous_stop(self.data, previous)
+        self.assertTrue(self.hold.exists())
+        keeper.clear_previous_stop(self.data, keeper.stop_snapshot(self.data))
         self.assertFalse(self.hold.exists())
+        self.assertIn("cleared-stop-hold", (self.data / "keeper.log").read_text())
+        self.write_hold("restart", 1)
+        self.assertIsNone(keeper.stop_snapshot(self.data))
+
+    def test_duplicate_exits_before_bind_and_workers(self):
+        with keeper.hub_lock(self.data, 8781) as acquired, \
+                patch.object(server, "DATA", self.data), patch.object(server, "say"), \
+                patch.object(sys, "argv", ["server.py", "--port", "8781"]), \
+                patch.object(server, "ThreadingHTTPServer") as bind, \
+                patch.object(server.WORKER, "start") as worker, \
+                patch.object(server.SCHEDULER, "start") as scheduler:
+            self.assertTrue(acquired)
+            self.assertEqual(server.main(), 0)
+            bind.assert_not_called()
+            worker.assert_not_called()
+            scheduler.assert_not_called()
+        self.assertIn("duplicate-hub", (self.data / "keeper.log").read_text())
+        with keeper.hub_lock(self.data, 8781) as acquired:
+            self.assertTrue(acquired)
+
+    def test_batch_passes_absolute_server_path(self):
+        self.assertIn('-B "%~dp0server.py" --port', (ROOT / "start_jin.bat").read_text())
+
+    def test_locked_keeper_skips_probe_and_launch(self):
+        with keeper.file_lock(self.data / "keeper.lock") as acquired:
+            self.assertTrue(acquired)
+            self.assertEqual(self.check(), "busy")
+        self.conn.connect.assert_not_called()
+        self.spawn.assert_not_called()
 
     def test_dry_run(self):
         self.assertEqual(self.check(True), "would-start")
@@ -194,7 +294,7 @@ class KeeperTests(unittest.TestCase):
         self.assertTrue(log.read_bytes().endswith(b" new\n"))
 
     def test_http_guard(self):
-        for name in [self.hold.name, self.state.name, "keeper.log"]:
+        for name in [self.hold.name, self.state.name, "keeper.log", "keeper.lock", "hub-8781.lock"]:
             self.assertEqual(server.static_blocked(["data", name.upper() + "."])[0], 404)
 
     def test_doctor(self):

@@ -7,6 +7,8 @@ data/runtime-state.json
 data/keeper-hold.local.json
 data/keeper-state.local.json
 data/keeper.log
+data/keeper.lock
+data/hub-*.lock
 data/command-queue.json
 data/server-logs.json
 data/.live-state.next.json

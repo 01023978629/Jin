@@ -601,7 +601,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_task.ps1 -K
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Keeper -Unregister
 ```
 
-일부러 끌 때는 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stop_jin.ps1`을 사용하세요. 중지 표시(`data/keeper-hold.local.json`)가 남아 자동 복구를 쉽니다. 직접 허브를 다시 켜면 다음 정상 확인 때 표시가 지워집니다. 확인 기록은 `data/keeper.log`에 남습니다.
+일부러 끌 때는 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stop_jin.ps1`을 사용하세요. 중지 표시(`data/keeper-hold.local.json`)가 남아 자동 복구를 쉽니다. 직접 허브를 다시 켜면 서버가 응답할 준비를 마칠 때 중지 표시가 지워집니다. Windows에서는 같은 포트의 두 번째 허브가 워커 시작 전에 종료됩니다. 지킴이 기동과 수동 중지·재시작은 같은 잠금으로 순서대로 처리합니다. 확인 기록은 `data/keeper.log`에 남습니다.
 
 재시작에 실패해 `restart` 표시가 남으면 표시를 만든 시각부터 15분 뒤에 자동 복구를 재개하고 `stale-restart-hold`를 기록합니다. 수동 중지(`stop`)에는 시간 제한이 없습니다. 표시 파일을 읽을 수 없으면 자동으로 켜지 않습니다.
 
