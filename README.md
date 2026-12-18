@@ -591,6 +591,18 @@ powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Unregister
 `server.py` 하나에 워커 · 스케줄러가 같이 들어 있어서, 이 작업 하나만 살아 있으면 24시 엔진이 계속 돕니다.
 잠깐 점검만 하고 싶으면 `python server.py --no-worker` 로 HTTP 만 띄웁니다.
 
+### 허브 지킴이 (Windows, 선택)
+
+로그인 중 10분마다 JinKeeper가 허브를 확인합니다. 포트가 비었을 때만 다시 켜며, 연속 실패 시 최근 1시간에 3번까지만 시도합니다. 다른 프로그램이나 응답이 늦은 허브는 그대로 둡니다.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Keeper
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Keeper -Status
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Keeper -Unregister
+```
+
+일부러 끌 때는 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stop_jin.ps1`을 사용하세요. 중지 표시(`data/keeper-hold.local.json`)가 남아 자동 복구를 쉽니다. 직접 허브를 다시 켜면 다음 정상 확인 때 표시가 지워집니다. 확인 기록은 `data/keeper.log`에 남습니다.
+
 **안전 (v5.4 에서도 그대로)**
 - 워커는 **이 PC 안에서 읽고 만드는 일만** 합니다. 게시 · 전송 · 결제 같은 외부 행동은 하지 않고 `dry-run` 으로 남깁니다.
 - 원천이 일부만 모여 PR 카드가 크게 줄면(40% 미만) **기존 `data/live-state.json` 을 그대로 둡니다** (`source_gap` 안전 폴백).

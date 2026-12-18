@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $server = Join-Path $root 'server.py'
+. (Join-Path $PSScriptRoot 'keeper_hold.ps1')
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $result = [ordered]@{ok=$false; oldPid=$null; newPid=$null; startedAt=$null; waitedSec=0; message=''}
 
@@ -51,11 +52,14 @@ try {
         $result.message = 'WhatIf: would restart Jin.'
         $result.startedAt = $health.startedAt
     } elseif ($PSCmdlet.ShouldProcess("Jin on port $Port", 'Restart')) {
-        Stop-Process -Id $result.oldPid
-        Wait-Process -Id $result.oldPid -Timeout 5 -ErrorAction SilentlyContinue
-        if (Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
-            throw 'Port still in use.'
-        }
+        $holdStream = New-JinHold 'restart'
+        try {
+            Stop-Process -Id $result.oldPid
+            Wait-Process -Id $result.oldPid -Timeout 5 -ErrorAction SilentlyContinue
+            if (Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
+                throw 'Port still in use.'
+            }
+        } finally { $holdStream.Dispose() }
         if ($CaptureLaunch) {
             $result.launch = @{exe=$proc.ExecutablePath; command=$proc.CommandLine}
         }
@@ -73,6 +77,7 @@ try {
             Start-Sleep -Milliseconds 500
         }
         if (!$result.startedAt) { throw 'Startup timed out.' }
+        [IO.File]::Delete($holdPath)
         $result.Remove('launch')
         $result.message = 'Restarted Jin.'
     } else { throw 'Cancelled.' }

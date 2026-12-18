@@ -1,0 +1,136 @@
+"""JinKeeper decisions use fake connections and processes only."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import doctor
+import keeper
+import server
+
+
+class KeeperTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.data = self.root / "data"
+        self.data.mkdir()
+        self.hold = self.data / "keeper-hold.local.json"
+        self.state = self.data / "keeper-state.local.json"
+        patcher = patch.object(keeper.http.client, "HTTPConnection")
+        self.conn = patcher.start().return_value
+        self.addCleanup(patcher.stop)
+        self.conn.connect.side_effect = ConnectionRefusedError()
+        patcher = patch.object(keeper.subprocess, "Popen")
+        self.spawn = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def check(self, dry=False):
+        return keeper.check(self.root, 8781, dry)
+
+    def healthy(self):
+        self.conn.connect.side_effect = None
+        self.conn.getresponse.return_value = Mock(
+            status=200, read=lambda size: b'{"ok":true,"server":"jin-local-backend","port":8781}')
+
+    def test_healthy(self):
+        self.healthy()
+        self.assertEqual(self.check(), "healthy")
+        self.spawn.assert_not_called()
+        self.conn.request.assert_called_once_with("GET", "/api/health")
+
+    def test_start_and_reset(self):
+        self.spawn.return_value.poll.return_value = None
+        self.spawn.side_effect = lambda *a, **kw: self.healthy() or self.spawn.return_value
+        self.assertEqual(self.check(), "started")
+        args, kwargs = self.spawn.call_args
+        self.assertEqual(Path(args[0][0]).name, "pythonw.exe")
+        self.assertEqual(args[0][1:], ["-X", "utf8", "-B", str(self.root / "server.py"),
+                                      "--host", "127.0.0.1", "--port", "8781", "--quiet"])
+        self.assertEqual(kwargs["cwd"], self.root)
+        self.assertFalse(self.state.exists())
+
+    def test_listener_timeout_reset_and_foreign_response(self):
+        self.conn.connect.side_effect = None
+        self.conn.getresponse.side_effect = [
+            TimeoutError(), ConnectionResetError(), Mock(status=302),
+            Mock(status=200, read=lambda size: b"invalid"),
+            Mock(status=200, read=lambda size: b'{"ok":true,"port":8781}')]
+        for _ in range(5):
+            self.assertEqual(self.check(), "occupied")
+        self.conn.connect.side_effect = TimeoutError()
+        self.assertEqual(self.check(), "occupied")
+        self.spawn.assert_not_called()
+
+    def test_startup_deadline(self):
+        child = Mock()
+        child.poll.return_value = None
+        with patch.object(keeper.time, "monotonic", side_effect=[0, 59, 60, 60]), \
+                patch.object(keeper, "probe", return_value="occupied") as probe:
+            self.assertFalse(keeper.wait_ready(child, 8781))
+            probe.assert_called_once_with(8781, 1)
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_hold(self):
+        self.hold.touch()
+        self.assertEqual(self.check(), "held")
+        self.assertTrue(self.hold.exists())
+        self.spawn.assert_not_called()
+
+    def test_health_clears_hold_except_dry_run(self):
+        self.hold.touch()
+        self.healthy()
+        self.assertEqual(self.check(True), "healthy")
+        self.assertTrue(self.hold.exists())
+        self.assertEqual(self.check(), "healthy")
+        self.assertFalse(self.hold.exists())
+
+    def test_dry_run(self):
+        self.assertEqual(self.check(True), "would-start")
+        self.assertFalse(list(self.data.iterdir()))
+        self.spawn.assert_not_called()
+
+    def test_rolling_hour(self):
+        self.spawn.return_value.poll.return_value = 1
+        with patch.object(keeper.time, "time", side_effect=[0, 600, 1200, 3599, 3600]):
+            for _ in range(3):
+                self.assertEqual(self.check(), "start-failed")
+            self.assertEqual(self.check(), "limited")
+            self.assertEqual(self.spawn.call_count, 3)
+            self.assertEqual(self.check(), "start-failed")
+        self.assertEqual(json.loads(self.state.read_text()), [600, 1200, 3600])
+
+    def test_spawn_errors_count(self):
+        self.spawn.side_effect = FileNotFoundError()
+        for _ in range(3):
+            with self.assertRaises(FileNotFoundError):
+                self.check()
+        self.assertEqual(self.check(), "limited")
+
+    def test_log_tail(self):
+        log = self.data / "keeper.log"
+        log.write_bytes(b"old\n" * (keeper.MAX_LOG // 4))
+        keeper.log_result(log, "new")
+        self.assertLessEqual(log.stat().st_size, keeper.MAX_LOG)
+        self.assertTrue(log.read_bytes().endswith(b" new\n"))
+
+    def test_http_guard(self):
+        for name in [self.hold.name, self.state.name, "keeper.log"]:
+            self.assertEqual(server.static_blocked(["data", name.upper() + "."])[0], 404)
+
+    def test_doctor(self):
+        with patch.object(doctor, "_run") as run:
+            with patch.object(sys, "platform", "linux"):
+                self.assertEqual(doctor.check_keeper()["status"], "skip")
+                run.assert_not_called()
+            with patch.object(sys, "platform", "win32"):
+                for code, status in [(1, "warn"), (0, "ok")]:
+                    run.return_value = (code, "", "")
+                    self.assertEqual(doctor.check_keeper()["status"], status)
+                run.assert_called_with(["schtasks.exe", "/Query", "/TN", "JinKeeper"])

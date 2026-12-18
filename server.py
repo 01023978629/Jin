@@ -262,6 +262,7 @@ DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox")
              ("data", "rooms-work"), ("data", "backups")}                              # 실행 상세 · 상태 백업은 정적으로 내보내지 않음
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
+              "keeper-hold.local.json", "keeper-state.local.json", "keeper.log",
               "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
