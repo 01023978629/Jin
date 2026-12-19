@@ -245,6 +245,15 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
         env.start()
         self.addCleanup(env.stop)
 
+    def test_stall_minutes_are_independent_and_persisted(self):
+        self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["cliStallMin"], 20)
+        for bad in (True, 0, -1, None, "5", 1.5):
+            self.assertEqual(self.srv.json(AGENT_SETTINGS, "POST", {"cliStallMin": bad})[0], 400)
+        status, doc = self.srv.json(AGENT_SETTINGS, "POST", {"cliStallMin": 4})
+        self.assertEqual((status, doc["cliTimeoutSec"], doc["cliStallMin"]), (200, 600, 4))
+        self.srv.json("/api/runtime", "POST", {"settings": {"cliStallMin": 9}})
+        self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["cliStallMin"], 4)
+
     def test_get_defaults_and_account_status(self):
         status, doc = self.srv.json(AGENT_SETTINGS)
         self.assertEqual(status, 200, doc)

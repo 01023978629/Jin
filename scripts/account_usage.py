@@ -207,7 +207,7 @@ def _stop(proc):
         pass
     if os.name == "nt":                                # codex.cmd → node → codex.exe 까지
         try:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=10, **NO_WINDOW)
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, **NO_WINDOW)
         except Exception:                              # noqa: BLE001
             pass
     try:

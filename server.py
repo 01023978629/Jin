@@ -523,7 +523,7 @@ def runtime_default():
         "savedAt": "",
         "orders": [],
         "decisions": [],
-        "settings": {"allowLiveCli": False, "cliTimeoutSec": 600, "agentAccounts": {}, "phoneView": False},
+        "settings": {"allowLiveCli": False, "cliTimeoutSec": 600, "cliStallMin": 20, "agentAccounts": {}, "phoneView": False},
         "ui": {},
         "scheduler": scheduler_default(),
         "teams": {},
@@ -574,6 +574,7 @@ def load_runtime():
             settings.pop(old, None)
         settings["phoneView"] = settings.get("phoneView") is True
         if ai_runner is not None:
+            settings["cliStallMin"] = ai_runner.normalize_cli_stall(settings.get("cliStallMin"))
             settings["cliTimeoutSec"] = ai_runner.normalize_cli_timeout(settings["cliTimeoutSec"])
             settings["agentAccounts"] = ai_runner.normalize_agent_accounts(settings["agentAccounts"])
         if not isinstance(base["ui"], dict):
@@ -652,7 +653,7 @@ def child_env():
 def run_cmd(args, timeout=240):
     t0 = time.time()
     try:
-        p = subprocess.run(args, cwd=str(ROOT), capture_output=True, text=True,
+        p = subprocess.run(args, cwd=str(ROOT), stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            timeout=timeout, encoding="utf-8", errors="replace",
                            env=child_env(), **NO_WINDOW)
     except FileNotFoundError as e:
@@ -693,7 +694,7 @@ def team_roster():
 def agent_settings_view(settings):
     """팀별 실제 배정과 계정 준비 상태를 경로 없이 내보냅니다."""
     if ai_runner is None:
-        return {"cliTimeoutSec": 600, "agentAccounts": {t["id"]: "none" for t in team_roster()},
+        return {"cliTimeoutSec": 600, "cliStallMin": 20, "agentAccounts": {t["id"]: "none" for t in team_roster()},
                 "accounts": []}
     assignments = {t["id"]: ai_runner.account_for(t["id"], t["who"], settings["agentAccounts"])
                    for t in team_roster()}
@@ -703,7 +704,8 @@ def agent_settings_view(settings):
         agent = ai_runner.resolve_agent(account)
         accounts.append({"id": account, "label": agent["label"], "cli": agent["cli"],
                          "ready": agent["ready"], "reason": agent["reason"]})
-    return {"cliTimeoutSec": settings["cliTimeoutSec"], "agentAccounts": assignments, "accounts": accounts}
+    return {"cliTimeoutSec": settings["cliTimeoutSec"], "cliStallMin": settings.get("cliStallMin", 20),
+            "agentAccounts": assignments, "accounts": accounts}
 
 
 def team_usage(rt=None):
@@ -1255,6 +1257,7 @@ def run_command_action(item):
                             adapters={"sync": do_sync, "doctor": run_doctor},
                             allow_live=settings.get("allowLiveCli") is True,
                             account=account,
+                            cli_stall_min=settings.get("cliStallMin"),
                             cli_timeout=ai_runner.normalize_cli_timeout(settings.get("cliTimeoutSec")),
                             loop=loop_cfg,
                             pause_check=(lambda where: pause_gate(iid, where)),
@@ -1642,7 +1645,8 @@ SCHEDULER = LoopScheduler()
 def _room_run_settings():
     """'실제 AI 실행 허용' 이 꺼져 있으면 자동 실행도 CLI 를 부르지 않습니다."""
     settings = load_runtime()["settings"]
-    return {"allow": settings.get("allowLiveCli") is True, "timeout": settings.get("cliTimeoutSec")}
+    return {"allow": settings.get("allowLiveCli") is True, "timeout": settings.get("cliTimeoutSec"),
+            "stall": settings.get("cliStallMin")}
 
 
 def _room_run_called(account):
@@ -2518,7 +2522,10 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         has_accounts = "agentAccounts" in body
         timeout = body.get("cliTimeoutSec")
         assignments = body.get("agentAccounts")
-        if not (has_timeout or has_accounts):
+        stall = body.get("cliStallMin")
+        if "cliStallMin" in body and (type(stall) is not int or stall <= 0):
+            return self._err(400, "bad_setting", "CLI 출력 대기 시간은 양의 정수(분)여야 합니다")
+        if not (has_timeout or has_accounts or stall is not None):
             return self._err(400, "bad_setting", "CLI 제한 시간이나 팀별 AI 계정을 보내 주세요")
         if has_timeout and (type(timeout) is not int
                             or not ai_runner.CLI_TIMEOUT_MIN <= timeout <= ai_runner.CLI_TIMEOUT_MAX):
@@ -2533,6 +2540,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         with STATE_LOCK:
             rt = load_runtime()
             settings = rt["settings"]
+            if stall is not None:
+                settings["cliStallMin"] = stall
             if has_timeout:
                 settings["cliTimeoutSec"] = timeout
             if has_accounts:
@@ -2562,7 +2571,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             if isinstance(body.get("settings"), dict):
                 for k, v in body["settings"].items():
                     if k in ("phrases", "contact", "newPhotoAuto", "rules",
-                             "allowLiveCli", "cliTimeoutSec", "agentAccounts", "phoneView"):
+                             "allowLiveCli", "cliTimeoutSec", "cliStallMin", "agentAccounts", "phoneView"):
                         continue                    # AI 설정 · 휴대폰 보기는 전용 API 로만 바꿉니다
                     if k == "limit" and not isinstance(v, dict):
                         continue                    # 한도 설정은 {threshold, autoSwitch, …} 꼴만 받습니다

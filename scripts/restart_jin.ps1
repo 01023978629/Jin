@@ -72,7 +72,13 @@ try {
         if ($CaptureLaunch) {
             $result.launch = @{exe=$proc.ExecutablePath; command=$proc.CommandLine}
         }
-        $child = Start-Process -FilePath $proc.ExecutablePath -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden -PassThru
+        $start = [Diagnostics.ProcessStartInfo]::new($proc.ExecutablePath, $arguments)
+        $start.WorkingDirectory = $root
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $child = [Diagnostics.Process]::Start($start)
+        $child.StandardInput.Close()
         $result.newPid = $child.Id
         $startup = [Diagnostics.Stopwatch]::StartNew()
         while ($startup.Elapsed.TotalSeconds -lt 60) {
