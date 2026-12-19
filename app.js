@@ -5634,7 +5634,8 @@
 
   function rmPost(path, body, okMsg) {
     if (BK.state !== 'server') { toast('PC 의 Jin 서버에서만 바꿀 수 있어요', 'alert'); return Promise.resolve(null); }
-    return bkJson(path, { method: 'POST', body: JSON.stringify(body || {}), timeout: 8000 }).then(function (doc) {
+    return bkJson(path, { method: 'POST', body: JSON.stringify(body || {}),
+      timeout: body && body.attachments && body.attachments.length ? 330000 : 8000 }).then(function (doc) {
       if (!doc.ok) { toast(doc.message || '처리하지 못했어요', 'alert'); return null; }
       if (doc.room) { RM.sel = doc.room.id; RM.detail = doc.room; }
       if (okMsg) toast(okMsg);
@@ -5809,6 +5810,9 @@
     var stop = (r.status === 'running' || r.status === 'paused')
       ? '<button class="rm-stop" data-ract="room-stop">' + icon('x') + (RM.armStop && RM.armStop > Date.now() ? '한 번 더 누르면 중단해요' : '작업 중단') + '</button>' : '';
     return '<aside class="rm-side card"><div class="rm-h">작업 관리</div>' + box +
+      (r.attachments && r.attachments.length ? '<b>첨부 자료</b>' + r.attachments.map(function (a) {
+        return '<p class="rm-help rm-file">' + rmFileLabel(a) + '</p>';
+      }).join('') : '') +
       '<div class="rm-steps-h"><b>작업 단계</b><em>' + done + ' / ' + r.steps.length + '</em></div><ol class="rm-steps">' + steps + '</ol>' +
       '<dl class="rm-kv"><dt>승인 방식</dt><dd>' + (r.approval === 'auto' ? '자동 진행' : '단계마다 승인') + '</dd>' +
       '<dt>전달 방식</dt><dd>파일 · MCP</dd>' +
@@ -5865,6 +5869,70 @@
     }).join('');
   }
 
+  function rmFileLabel(a) {
+    return esc(a.name) + ' · ' + a.chars.toLocaleString('ko-KR') + '자' + (a.truncated ? ' · 뒤는 잘림' : '');
+  }
+
+  function rmAttachSetup() {
+    var box = el('rm-files'), input = el('rm-path'), check = el('rm-check'), note = el('rm-file-note');
+    var list = el('rm-file-list'), roots = el('rm-roots'), save = el('rm-save-roots');
+    var files = box.attachments = [], status = {}, busy = false;
+    function update(message) {
+      var why = !status.ready ? status.reason || '마크잇다운 확인 중…'
+        : !status.attachRoots.length ? '아래에서 첨부 허용 폴더를 먼저 설정하세요.'
+        : files.length >= 5 ? '최대 5개까지 첨부할 수 있어요.' : '';
+      input.disabled = check.disabled = busy || !!why;
+      save.disabled = busy || !status.ok;
+      note.textContent = message || why || 'PDF · DOCX · XLSX · PPTX · CSV · TXT · MD  |  파일당 25MB · 최대 5개';
+    }
+    function draw() {
+      list.innerHTML = files.map(function (a, i) {
+        return '<article><div class="rm-file-row"><b>' + rmFileLabel(a) + '</b>' +
+          '<button class="rm-mini" data-remove="' + i + '">빼기</button></div>' +
+          '<pre class="rm-pre">' + esc(a.preview || '추출된 글이 없어요.') + '</pre></article>';
+      }).join('');
+      update();
+    }
+    list.onclick = function (event) {
+      var index = event.target.getAttribute('data-remove');
+      if (index !== null) { files.splice(Number(index), 1); draw(); }
+    };
+    function post(url, data, done) {
+      busy = box.busy = true;
+      update(url === '/api/convert' ? '글로 바꾸는 중…' : '저장 중…');
+      bkJson(url, { method: 'POST', body: JSON.stringify(data), timeout: 70000 }).then(function (doc) {
+        busy = box.busy = false;
+        if (!doc.ok) return update(doc.message);
+        done(doc);
+        draw();
+      }).catch(function () { busy = box.busy = false; update('첨부 요청을 완료하지 못했어요.'); });
+    }
+    check.onclick = function () {
+      var path = input.value.trim().replace(/^"(.*)"$/, '$1');
+      if (!path) return update('파일 경로를 붙여넣으세요.');
+      if (files.some(function (a) { return a.path === path; })) return update('이미 첨부한 파일이에요.');
+      post('/api/convert', { path: path }, function (doc) {
+        doc.path = path;
+        files.push(doc);
+        input.value = '';
+      });
+    };
+    save.onclick = function () {
+      var paths = roots.value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+      post('/api/convert/settings', { attachRoots: paths }, function (doc) {
+        status.attachRoots = doc.attachRoots;
+        roots.value = doc.attachRoots.join('\n');
+        roots.parentNode.open = false;
+      });
+    };
+    update();
+    bkJson('/api/convert/status', { timeout: 35000 }).then(function (doc) {
+      status = doc;
+      roots.value = (doc.attachRoots || []).join('\n');
+      update(doc.message);
+    }).catch(function () { update('마크잇다운 상태를 확인하지 못했어요.'); });
+  }
+
   function rmOpenNewRoom(card) {
     var autoOk = !!(RM.auto && RM.auto.available && RM.auto.allowed);
     var steps = (RM.defaultSteps.length ? RM.defaultSteps : [{ name: '기획', agent: 'claude' }]).slice();
@@ -5877,6 +5945,13 @@
       (card ? '<p class="rm-help">카드 「' + esc(card.title) + '」 를 작업방에 연결해요. 카드는 방 진행 상태를 따라가요.</p>'
         : '<label class="rm-lab">제목<input id="rm-new-title" class="rm-in" maxlength="120" placeholder="예: 파트너 안내문 초안"></label>' +
           '<label class="rm-lab">요청 내용<textarea id="rm-new-req" class="rm-in" rows="4" placeholder="첫 담당자에게 보낼 요청을 적어요"></textarea></label>') +
+      '<section id="rm-files" class="rm-file"><label class="rm-lab" for="rm-path">첨부(파일 경로 붙여넣기)</label>' +
+      '<div class="rm-file-row"><input id="rm-path" class="rm-in" placeholder="이 PC의 파일 경로" disabled>' +
+      '<button id="rm-check" class="btn btn-sm" disabled>확인</button></div>' +
+      '<p class="rm-help" id="rm-file-note" role="status"></p><div id="rm-file-list"></div>' +
+      '<details class="rm-help"><summary>첨부 허용 폴더 설정</summary>' +
+      '<textarea class="rm-in" id="rm-roots" aria-label="허용 폴더" placeholder="한 줄에 한 폴더씩 최대 10개 · 비우면 첨부 꺼짐"></textarea>' +
+      '<button class="btn btn-sm" id="rm-save-roots" disabled>폴더 저장</button></details></section>' +
       '<div class="rm-lab">단계와 담당 에이전트</div>' + rows +
       '<p class="rm-help">피클은 한 앱에 피클 ID 하나만 로그인돼요. 피클2~4 는 휴대폰 등 다른 기기의 다른 ID 로 답을 받아 등록해요. 다츠1~3 은 코덱스1~3 앱의 ‘다츠’ 대화방이에요.</p>' +
       '<div class="rm-lab">승인 방식</div><label class="rm-radio"><input type="radio" name="rm-appr" value="each" checked> 단계마다 승인 (권장)</label>' +
@@ -5890,6 +5965,7 @@
       '<button class="btn btn-ghost" data-ract="sheet-close">닫기</button>' +
       '<button class="btn btn-primary" data-ract="room-create"' + (card ? ' data-card="' + esc(card.id) + '"' : '') + '>' + icon('play') + '만들고 시작</button>',
       { kicker: '작업방', wide: true });
+    rmAttachSetup();
   }
 
   function rmCollectSteps() {
@@ -6015,8 +6091,13 @@
         body.newCard = !!(el('rm-new-card') && el('rm-new-card').checked);
         if (!body.title) { toast('제목을 적어 주세요', 'alert'); return; }
       }
+      var box = el('rm-files');
+      if (box && box.busy) { toast('첨부 확인이 끝날 때까지 기다려 주세요', 'alert'); return; }
+      if (box && box.attachments.length) body.attachments = box.attachments.map(function (a) { return { path: a.path }; });
+      t.disabled = true;
       rmPost(path, body, '작업방을 만들고 첫 단계 요청을 수신함에 넣었어요').then(function (doc) {
-        if (doc) { closeSheet(); RM.mode = 'rooms'; RM.pane = 'chat'; render(); }
+        t.disabled = false;
+        if (doc && t.isConnected) { closeSheet(); RM.mode = 'rooms'; RM.pane = 'chat'; render(); }
       });
       return;
     }

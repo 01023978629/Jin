@@ -3,6 +3,8 @@
 import os
 from datetime import datetime, timezone
 
+import doc_convert
+
 
 def _drive_wait(room, drive):
     if not room.get("waiting"):
@@ -48,12 +50,20 @@ def api_rooms(handler, method, path, ctx):
             body = handler._body()
         except ValueError:
             return handler._err(400, "bad_body", "JSON 객체로 보내 주세요")
+        docs = []
+        if "attachments" in body and (parts == ["rooms"] or
+                                      (len(parts) == 3 and parts[0] == "cards" and parts[2] == "room")):
+            try:
+                docs = doc_convert.attachments(body["attachments"])
+            except ValueError as exc:
+                return handler._err(400, "bad_attachment", str(exc))
         if parts == ["rooms"]:
             # mode(카톡봇 · 다른 도구가 보내는 승인 방식) — approval 이 없으면 mode 로 읽습니다.
             # origin 은 만든 곳(예: 카톡 나와의 채팅 · 텔레그램 휴대폰) — 방에 남겨 카톡 알림이 봅니다.
             room = store.create_room(body.get("title"), body.get("request"), body.get("steps"),
                                      body.get("approval") or body.get("mode") or "each", new_card=bool(body.get("newCard")),
-                                     auto_run=body.get("autoRun") is True, origin=body.get("origin") or "")
+                                     auto_run=body.get("autoRun") is True, origin=body.get("origin") or "",
+                                     attachments=docs)
             ctx.add_log("rooms", "작업방 만들기 · " + room["title"])
             ctx.rooms_wake()
             return handler._json({"ok": True, "room": room})
@@ -101,7 +111,7 @@ def api_rooms(handler, method, path, ctx):
             return handler._json({"ok": True, "card": card})
         if len(parts) == 3 and parts[0] == "cards" and parts[2] == "room":
             room = store.room_from_card(parts[1], body.get("steps"), body.get("approval") or "each",
-                                        auto_run=body.get("autoRun") is True)
+                                        auto_run=body.get("autoRun") is True, attachments=docs)
             ctx.add_log("rooms", "카드로 작업방 만들기 · " + room["title"])
             ctx.rooms_wake()
             return handler._json({"ok": True, "room": room})

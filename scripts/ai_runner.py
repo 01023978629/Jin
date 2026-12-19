@@ -333,7 +333,7 @@ def _stop_reason(rc, err):
     return None
 
 
-def _communicate_cli(p, prompt, timeout, stop, answer_limit):
+def _communicate_cli(p, prompt, timeout, stop, answer_limit, preserve_stdout=False):
     # 줄바꿈 없는 진행 표시도 활동입니다. 입력 쓰기가 막혀도 감시는 계속합니다.
     started = last = time.monotonic()
     minutes = _STALL_MIN.get()
@@ -407,10 +407,11 @@ def _communicate_cli(p, prompt, timeout, stop, answer_limit):
                 for lines in streams)
     if answer_limit and p.returncode == 0:
         out = "".join(answer)
-    return p.returncode, out.strip(), err.strip()
+    return p.returncode, (out if preserve_stdout else out.strip()), err.strip()
 
 
-def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0, on_started=None):
+def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0, on_started=None,
+            preserve_stdout=False):
     t0 = time.time()
     e = dict(os.environ)
     e.update(env or {})
@@ -424,13 +425,13 @@ def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0,
                         on_started()
                     except Exception as exc:
                         record_swallowed_error("ai_runner.on_started", exc)
-                rc, out, err = _communicate_cli(cli, input_text, timeout, stop, answer_limit)
+                rc, out, err = _communicate_cli(cli, input_text, timeout, stop, answer_limit, preserve_stdout)
             return rc, out, err, round((time.time() - t0) * 1000)
         p = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              encoding="utf-8", errors="replace", env=e, **NO_WINDOW)
         out, err = p.communicate(input_text, timeout=timeout)
-        return p.returncode, (out or "").strip(), (err or "").strip(), round((time.time() - t0) * 1000)
+        return p.returncode, (out if preserve_stdout else (out or "").strip()), (err or "").strip(), round((time.time() - t0) * 1000)
     except FileNotFoundError as ex:
         return 127, "", "실행 파일을 찾지 못했습니다: %s" % ex, round((time.time() - t0) * 1000)
     except subprocess.TimeoutExpired:

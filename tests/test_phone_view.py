@@ -459,6 +459,35 @@ class PhoneDoorPrivateFilesTest(PhoneDoorCase):
             self.assertEqual(s, 200, path)
 
 
+class AttachmentPhoneTest(PhoneDoorCase):
+    def test_legacy_card_attachment_before_and_after_answer(self):
+        store = rooms.RoomStore(self.base / "data")
+        card = store.create_card({"title": "자료 카드"})
+        docs = [dict(name="sample.txt", text="SAMPLE-ONLY", chars=11, truncated=False)]
+        room = store.room_from_card(card["id"], attachments=docs)
+        saved = json.loads(store.file.read_text(encoding="utf-8"))
+        self.assertTrue(saved["rooms"][-1].pop("pcOnly"))
+        store.file.write_text(json.dumps(saved), encoding="utf-8")
+        port = self.turn_on()
+        path = "/api/rooms/" + room["id"]
+        for answered in (False, True):
+            if answered:
+                self.assertEqual(200, self.srv.json(path + "/answer", "POST", {"text": "SAMPLE-ONLY"})[0])
+            local = self.srv.json(path)[1]["room"]
+            self.assertTrue(local["pcOnly"])
+            self.assertIn("sample.txt", str(local["activity"]))
+            if answered:
+                self.assertIn("SAMPLE-ONLY", str(local["outputs"]))
+            status, listing = self.phone(port, "/api/rooms")
+            self.assertEqual(200, status)
+            self.assertEqual([], listing["rooms"])
+            self.assertEqual([], listing["cards"])
+            status, detail = self.phone(port, path)
+            self.assertEqual(404, status)
+            for marker in ("sample.txt", "SAMPLE-ONLY"):
+                self.assertNotIn(marker, str((listing, detail)))
+
+
 class PhoneDoorPcOnlyRoomsTest(PhoneDoorCase):
     """이 PC 에서만 다루는 작업방(pcOnly)은 보기 전용 문으로 목록에도 글에도 나오지 않습니다.
 
