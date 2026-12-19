@@ -31,6 +31,8 @@
 """
 
 import argparse
+import codecs
+import io
 from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -317,7 +319,15 @@ def is_stall(rc, err):
     return rc == 124 and bool(re.fullmatch(r"멈춤 — [0-9]+분 동안 출력 없음", err))
 
 
-def _communicate_cli(p, prompt, timeout):
+def _stop_reason(rc, err):
+    if is_stall(rc, err):
+        return "cli_stall"
+    if rc == 124 and re.fullmatch(r"[0-9]+초 제한을 넘겨 중단했습니다", err):
+        return "cli_timeout"
+    return None
+
+
+def _communicate_cli(p, prompt, timeout, stop, answer_limit):
     # 줄바꿈 없는 진행 표시도 활동입니다. 입력 쓰기가 막혀도 감시는 계속합니다.
     started = last = time.monotonic()
     minutes = _STALL_MIN.get()
@@ -325,19 +335,27 @@ def _communicate_cli(p, prompt, timeout):
     streams = [deque(), deque()]
     errors = []
 
+    answer = []
+
     def read(pipe, lines):
         nonlocal last
         size = 0
+        left = answer_limit if pipe is p.stdout else 0
+        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), True)
         try:
             with pipe:
                 while True:
                     chunk = pipe.read1(16384)
+                    if left:
+                        part = decoder.decode(chunk, final=not chunk)[:left]
+                        answer.append(part)
+                        left -= len(part)
                     if not chunk:
                         break
                     last = time.monotonic()
-                    lines.extend(chunk.splitlines(keepends=True))
+                    lines.append(chunk)
                     size += len(chunk)
-                    # 작업방 답 20만 글자와 마스킹 경계 앞뒤를 보존합니다.
+                    # 실행 로그 끝부분과 마스킹 경계 앞뒤를 보존합니다.
                     while size > 1_000_000:
                         size -= len(lines.popleft())
         except OSError as exc:
@@ -357,14 +375,16 @@ def _communicate_cli(p, prompt, timeout):
     threads.append(threading.Thread(target=write, daemon=True))
     for thread in threads:
         thread.start()
-    while p.poll() is None or any(t.is_alive() for t in threads):
+    # 파이프가 열려 있는 동안에는 부모를 회수하지 않아 그룹 번호 재사용을 막습니다.
+    while any(t.is_alive() for t in threads) or p.poll() is None:
         now = time.monotonic()
         deadline = last + idle
         remaining = min(started + timeout, deadline) - now
         if remaining <= 0:
-            kill_tree(p, streaming=True)
+            stop()
+            p.wait()
             for thread in threads:
-                thread.join(timeout=0.5)
+                thread.join()
             if deadline < started + timeout:
                 return 124, "", "멈춤 — %d분 동안 출력 없음" % minutes
             return 124, "", "%d초 제한을 넘겨 중단했습니다" % timeout
@@ -373,19 +393,21 @@ def _communicate_cli(p, prompt, timeout):
         raise errors[0]
     out, err = (b"".join(lines).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
                 for lines in streams)
+    if answer_limit and p.returncode == 0:
+        out = "".join(answer)
     return p.returncode, out.strip(), err.strip()
 
 
-def run_cmd(args, cwd, timeout=30, env=None, input_text=None):
+def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0):
     t0 = time.time()
     e = dict(os.environ)
     e.update(env or {})
     p = None
     try:
         if input_text is not None:
-            p = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, env=e, **NO_WINDOW)
-            rc, out, err = _communicate_cli(p, input_text, timeout)
+            from cli_process import cli_process
+            with cli_process(args, cwd, e) as (cli, stop):
+                rc, out, err = _communicate_cli(cli, input_text, timeout, stop, answer_limit)
             return rc, out, err, round((time.time() - t0) * 1000)
         p = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -399,11 +421,11 @@ def run_cmd(args, cwd, timeout=30, env=None, input_text=None):
         return 124, "", "%d초 제한을 넘겨 중단했습니다" % timeout, round((time.time() - t0) * 1000)
     except Exception as ex:                              # noqa: BLE001
         record_swallowed_error("ai_runner.run_cli", ex)
-        kill_tree(p, streaming=input_text is not None)
+        kill_tree(p)
         return 1, "", str(ex), round((time.time() - t0) * 1000)
 
 
-def kill_tree(p, wait=5, streaming=False):
+def kill_tree(p, wait=5):
     """제한 시간을 넘긴 프로세스를 자식까지 끝냅니다.
 
     윈도우에서 claude.cmd · codex.cmd 는 cmd /c 를 거쳐 뜨므로 cmd 만 죽이면 진짜 CLI(node)가 남아
@@ -426,10 +448,7 @@ def kill_tree(p, wait=5, streaming=False):
         record_swallowed_error("ai_runner.kill_tree", e)
         pass
     try:
-        if streaming:
-            p.wait(timeout=wait)
-        else:
-            p.communicate(timeout=wait)
+        p.communicate(timeout=wait)
     except Exception as e:                                    # noqa: BLE001
         record_swallowed_error("ai_runner.kill_tree", e)
         pass
@@ -826,7 +845,7 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
             repo, len(py_files)))
     if snap.get("log"):
         stdout_parts.append("[최근 커밋]\n" + snap["log"])
-    if mode == "live-cli" and is_stall(rc, err):
+    if mode == "live-cli" and _stop_reason(rc, err):
         summary = err
     elif mode == "live-cli":
         summary = "만들기 · %s(%s) · %s · %.1f초" % (
@@ -1129,15 +1148,16 @@ def _loop_summary_head(review, rounds, max_rounds):
         int(last.get("tests_passed") or 0), int(last.get("tests_total") or 0))
 
 
-def _stalled_result(make, cfg, rounds, started):
+def _stopped_result(make, cfg, rounds, started):
     """멈춘 만들기를 검토 성공으로 덮거나 다음 라운드에서 다시 부르지 않습니다."""
     reason = make["stderr"]
+    code = _stop_reason(make["exitCode"], reason)
     rounds.append({"n": make["round"], "make": make, "review": None, "verdict": "stopped",
-                   "verdictLabel": VERDICT_LABEL["stopped"], "reason": "cli_stall",
+                   "verdictLabel": VERDICT_LABEL["stopped"], "reason": code,
                    "problems": [reason], "durationMs": make["durationMs"]})
     loop = {"enabled": cfg["enabled"], "mode": "round" if cfg["enabled"] else "single",
             "maxRounds": cfg["maxRounds"] if cfg["enabled"] else 1, "roundsRun": len(rounds),
-            "status": "stopped", "statusLabel": reason, "stoppedReason": "cli_stall",
+            "status": "stopped", "statusLabel": reason, "stoppedReason": code,
             "verdict": "stopped", "rounds": rounds, "rules": cfg["rules"], "approval": None,
             "summary": reason, "durationMs": round((time.time() - started) * 1000)}
     return {"ok": False, "mode": "t3-loop" if cfg["enabled"] else "live-cli", "exit_code": 124,
@@ -1167,8 +1187,8 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
             prev_items = ((rounds[-1].get("review") or {}).get("issues") or [])
         make = _make_pass(path, repo, text, n, prev_items, pause_check, allow_live,
                           account=account, cli_timeout=cli_timeout)
-        if is_stall(make.get("exitCode"), make.get("stderr")):
-            return _stalled_result(make, loop_cfg, rounds, started)
+        if _stop_reason(make.get("exitCode"), make.get("stderr")):
+            return _stopped_result(make, loop_cfg, rounds, started)
         if _call_stop(should_stop):
             rounds.append({"n": n, "make": make, "review": None, "verdict": "stopped",
                            "verdictLabel": VERDICT_LABEL["stopped"], "reason": "cancel",
@@ -1287,8 +1307,8 @@ def _single_coding(path, repo, text, loop_cfg, pause_check=None, allow_live=Fals
     started = time.time()
     make = _make_pass(path, repo, text, 1, None, pause_check, allow_live,
                       account=account, cli_timeout=cli_timeout)
-    if is_stall(make.get("exitCode"), make.get("stderr")):
-        return _stalled_result(make, loop_cfg, [], started)
+    if _stop_reason(make.get("exitCode"), make.get("stderr")):
+        return _stopped_result(make, loop_cfg, [], started)
     review = _review_pass(path, repo)
     checks = review["checks"]
     ok = bool(review["ok"])

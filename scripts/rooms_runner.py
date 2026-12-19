@@ -90,7 +90,8 @@ def execute(account, prompt, timeout, workdir):
     answer = workdir / ANSWER_FILE
     _remove(answer)                                     # 지난 실행의 답을 이번 답으로 읽지 않게
     rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, answer), workdir, timeout=timeout,
-                                         env={"CI": "1", "NO_COLOR": "1", **agent["env"]}, input_text=prompt)
+                                         env={"CI": "1", "NO_COLOR": "1", **agent["env"]}, input_text=prompt,
+                                         answer_limit=rooms.MAX_TEXT)
     text = "" if agent["cli"] == "claude" else _read(answer).strip()
     _remove(answer)
     text = text or (out or "").strip()

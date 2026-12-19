@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -105,7 +106,12 @@ class CliTimeout(unittest.TestCase):
         self.assertEqual(len(make["stdout"].splitlines()[-1]), ai_runner.STDOUT_KEEP)
 
     def test_stall_is_recorded_without_review_or_retry(self):
-        reason = "멈춤 — 20분 동안 출력 없음"
+        self.check_stop("멈춤 — 20분 동안 출력 없음", "cli_stall")
+
+    def test_total_timeout_precedes_successful_review(self):
+        self.check_stop("600초 제한을 넘겨 중단했습니다", "cli_timeout")
+
+    def check_stop(self, reason, expected):
         with patch.object(ai_runner, "_git_snapshot", return_value={}), \
                 patch.object(ai_runner, "_python_files", return_value=[]), \
                 patch.object(ai_runner, "resolve_agent", return_value={"cli": "claude", "ready": True,
@@ -117,9 +123,42 @@ class CliTimeout(unittest.TestCase):
                 result = fn(ROOT, "Jin", "test", cfg, allow_live=True, account="claude")
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["summary"], reason)
-                self.assertEqual(result["loop"]["stoppedReason"], "cli_stall")
+                self.assertEqual(result["loop"]["stoppedReason"], expected)
+                self.assertEqual(result["exit_code"], 124)
+                self.assertEqual(result["loop"]["rounds"][-1]["reason"], expected)
             self.assertEqual(run.call_count, 2)
             review.assert_not_called()
+
+    def test_parent_exits_before_inherited_pipes_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "child.pid"
+            code = PARENT.replace(".wait()", "").replace("sleep(40)", "sleep(4)")
+            before = set(threading.enumerate())
+            rc, _, err, _ = ai_runner.run_cmd([sys.executable, "-c", code, str(pid_file)],
+                                               tmp, timeout=1, input_text="hi")
+            self.assertEqual((rc, err), (124, "1초 제한을 넘겨 중단했습니다"))
+            self.assertFalse([t for t in threading.enumerate() if t not in before
+                              and t.name.endswith(("(read)", "(write)"))])
+            pid = int(pid_file.read_text())
+            if os.name == "nt":
+                self.assertFalse(alive(pid))
+            elif Path("/proc/%d/stat" % pid).exists():
+                self.assertEqual(Path("/proc/%d/stat" % pid).read_text().split()[2], "Z")
+
+    def test_room_keeps_first_characters_and_drains_both_pipes(self):
+        import rooms_runner
+        code = ("import sys; sys.stderr.buffer.write(b'e'*3000000); "
+                "sys.stdout.buffer.write(b'BEGIN'+bytes.fromhex('eab080')*200000+b'x'*1200000"
+                "+sys.stdin.buffer.read())")
+        args = [sys.executable, "-c", code]
+        agent = dict(cli="claude", label="fake", ready=True, env={})
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ai_runner, "resolve_agent", return_value=agent), \
+                patch.object(rooms_runner, "cli_args", return_value=args):
+            result = rooms_runner.execute("claude", "z"*300000, 15, tmp)
+            self.assertEqual(result["text"], "BEGIN" + "가"*199995)
+            rc, out, _, _ = ai_runner.run_cmd(args, tmp, timeout=15, input_text="z"*300000)
+            self.assertEqual(rc, 0)
+            self.assertTrue(out.endswith("z"*300000))
 
     def test_normal_run_unchanged(self):
         rc, out, err, _ms = ai_runner.run_cmd([sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"],
