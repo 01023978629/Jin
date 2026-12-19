@@ -10,6 +10,7 @@ data/keeper.log
 data/keeper.lock
 data/hub-*.lock
 data/command-queue.json
+data/worker.lock
 data/server-logs.json
 data/.live-state.next.json
 data/*.tmp

@@ -16,7 +16,8 @@
   카톡 알림(#29) · 승인 · 다음 단계는 예전 그대로입니다. 넘긴 원본은 `<폴더>\\_처리함\\` 으로 옮기고 지우지 않습니다.
 - 단계가 끝나거나 중단되면 요청 폴더의 그 요청도 `_처리함` 으로 옮깁니다.
 - 답은 이름이 `rN-k.answer.md` 꼴이고, 지금 피클1 몫으로 기다리는 단계 것만, 20KB(20480바이트)까지 읽고 초과하면 안내를 붙입니다.
-  다시 연 단계는 요청과 답 이름에 -r2, -r3 등을 붙입니다.
+  방의 두 번째 피클 요청부터 수정 · 다시 열기를 포함해 요청과 답 이름에 -r2, -r3 등을 붙입니다.
+  지난 회차 답은 반영하지 않고 _처리함으로 옮깁니다.
   나머지는 그대로 두고 실행 로그에 한 줄만 남깁니다(같은 파일로 다시 시끄럽지 않게 한 번만).
 - 드라이브 폴더가 없거나 못 쓰면 로그 한 줄 + 화면 상태만 바뀌고, 서버는 그대로 돕니다.
 - 클로드 · 코덱스 · 다츠 · 피클2~4 방은 드라이브로 보내지 않습니다.
@@ -59,8 +60,8 @@ REQUEST_DIR = "요청"
 ANSWER_DIR = "답"
 DONE_DIR = "_처리함"
 
-# 다시 열기 번호는 드라이브에서만 붙입니다. 기본 이름은 수신함 이름 규칙(rooms.py 의 ANSWER_RE 와 같습니다) — 방 id 는 영소문자로 시작, 단계는 1~9
-ANSWER_NAME_RE = re.compile(r"^(?P<base>[a-z][a-z0-9]{0,15}-[1-9](?:-r[1-9][0-9]*)?)\.answer\.md$")
+# 요청 회차는 드라이브에서만 붙입니다. 수신함은 기존 방 id · 단계 이름을 유지합니다.
+ANSWER_NAME_RE = re.compile(r"^(?P<base>(?P<step>[a-z][a-z0-9]{0,15}-[1-9])(?:-r(?P<round>[1-9][0-9]*))?)\.answer\.md$")
 REQUEST_NAME_RE = re.compile(r"^(?P<base>[a-z][a-z0-9]{0,15}-[1-9](?:-r[1-9][0-9]*)?)\.request\.md$")
 
 # 계좌번호 · (하이픈 없는) 전화번호 꼴 — 가린 뒤에는 '***-***-****'
@@ -321,7 +322,7 @@ class PickleDrive:
         self._fail(why)
         if folder and self._missing_since is None:
             self._missing_since = time.monotonic()
-        self._retry_sec = min(RETRY_MAX, max(poll, self._retry_sec * 2))
+        self._retry_sec = min(max(RETRY_MAX, poll), max(poll, self._retry_sec * 2))
         return float(self._retry_sec)
 
     def tick(self):
@@ -400,9 +401,21 @@ class PickleDrive:
         self.rooms.mark_drive_sent(sent)
         return copied
 
+    def _archive_answer(self, path, done_dir, result):
+        try:
+            self._move(path, done_dir)
+        except OSError:
+            # 다음 확인 때 전달 기록을 보고 원본 보관만 다시 시도합니다.
+            result["archivePending"] += 1
+            self._note_once(path.name, "답 보관 대기 · 다음 확인 때 다시 옮깁니다")
+            return False
+        return True
+
     def _take_answers(self, waiting, ans_dir, done_dir, result):
         taken = 0
         names = []
+        history = None
+        result["archivePending"] = 0
         for path in sorted(ans_dir.iterdir(), key=lambda p: p.name):
             if not path.is_file():
                 continue
@@ -416,6 +429,19 @@ class PickleDrive:
                 self._note_once(name, "답 폴더에 이름 규칙(rN-k.answer.md)과 다른 파일이 있어 무시했습니다")
                 continue
             base = m.group("base")
+            if history is None:
+                history = self.rooms.drive_answer_history()
+            current, delivered, closed, legacy = history.get(m.group("step"), (0, None, False, 0))
+            number = int(m.group("round") or 1)
+            stale = number < current or (closed and number == current and number != delivered)
+            if number == delivered or stale:
+                if self._archive_answer(path, done_dir, result) and stale:
+                    result["ignored"] += 1
+                    if number <= legacy:
+                        self._note("고치기 전 요청의 답일 수 있어 반영 안 함 — 새 요청에 다시 답해 주세요", name)
+                    else:
+                        self._note("지난 요청의 답이라 반영 안 함", name)
+                continue
             if base not in waiting:
                 result["ignored"] += 1
                 self._note_once(name, "답 폴더에 지금 피클1 몫으로 기다리는 단계가 아닌 답이 있어 무시했습니다")
@@ -433,7 +459,7 @@ class PickleDrive:
             if not raw.strip() or not self.rooms.queue_drive_answer(waiting[base], raw):
                 continue
             taken += 1
-            self._move(path, done_dir)              # 원본은 지우지 않고 _처리함 으로
+            self._archive_answer(path, done_dir, result)
         self._forget(names)
         return taken
 
@@ -451,7 +477,12 @@ class PickleDrive:
                 continue
             if m.group("base") in waiting:
                 continue
-            self._move(path, done_dir)              # 단계가 끝났거나 중단됐습니다
+            try:
+                self._move(path, done_dir)
+            except OSError:
+                self._note_once("req:" + name, "요청 보관 대기 · 다음 확인 때 다시 옮깁니다")
+                continue
+            self._seen.pop("req:" + name, None)
             moved += 1
         return moved
 

@@ -51,4 +51,10 @@ if __name__ == "__main__":
     server.Handler = MainHandler
     # 워커 시험 중 브리핑이 외부 수집 프로세스를 띄워 임시 사본을 붙잡지 않게 합니다.
     server.briefing_sync = lambda timeout: {"ok": False, "reason": "offline"}
+    if "--hold-command" in sys.argv:
+        sys.argv.remove("--hold-command")
+        server.run_command_action = lambda item: server.STOP.wait(60)
+    if "--idle-worker" in sys.argv:
+        sys.argv.remove("--idle-worker")
+        server.WORKER.start = lambda: None
     sys.exit(server.main())
