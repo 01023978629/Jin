@@ -159,14 +159,23 @@ sys.path.insert(0, str(SCRIPTS))
 
 import http_rooms
 import keepawake
+import heavy_queue
 import keeper
 import routines
-from account_usage import LiveCodexUsage, account_usage
+from account_usage import LiveCodexUsage, account_usage, read_live_limits, LiveError
 from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
 from server_helpers import MAX_BODY, ResponseMixin
 
 # 코덱스 계정 실시간 한도(codex app-server) — 5분마다 한 번, 화면 [새로 확인] 은 바로. JIN_USAGE_LIVE=0 이면 끔
-USAGE_LIVE = None if os.environ.get("JIN_USAGE_LIVE") == "0" else LiveCodexUsage()
+def guarded_limits(home, now):
+    try:
+        with HEAVY.slot():
+            return read_live_limits(home, now)
+    except (heavy_queue.WaitExpired, heavy_queue.Canceled):
+        raise LiveError("대기 시간 초과 또는 취소") from None
+
+
+USAGE_LIVE = None if os.environ.get("JIN_USAGE_LIVE") == "0" else LiveCodexUsage(reader=guarded_limits)
 try:
     import ai_runner                                        # noqa: E402
     AI_ENGINE = True
@@ -528,7 +537,7 @@ def runtime_default():
         "savedAt": "",
         "orders": [],
         "decisions": [],
-        "settings": {"allowLiveCli": False, "cliTimeoutSec": 600, "agentAccounts": {}, "phoneView": False},
+        "settings": {**heavy_queue.DEFAULTS, "allowLiveCli": False, "cliTimeoutSec": 600, "cliStallMin": 20, "agentAccounts": {}, "phoneView": False},
         "ui": {},
         "scheduler": scheduler_default(),
         "teams": {},
@@ -577,8 +586,10 @@ def load_runtime():
         # 예전 화면(현장 체크리스트 · 금지 문구 · 연락처 · 새 사진 자동 초안) 설정은 더 쓰지 않습니다
         for old in ("phrases", "contact", "newPhotoAuto", "rules"):
             settings.pop(old, None)
+        settings.update(heavy_queue.normalize(settings))
         settings["phoneView"] = settings.get("phoneView") is True
         if ai_runner is not None:
+            settings["cliStallMin"] = ai_runner.normalize_cli_stall(settings.get("cliStallMin"))
             settings["cliTimeoutSec"] = ai_runner.normalize_cli_timeout(settings["cliTimeoutSec"])
             settings["agentAccounts"] = ai_runner.normalize_agent_accounts(settings["agentAccounts"])
         if not isinstance(base["ui"], dict):
@@ -588,6 +599,9 @@ def load_runtime():
         base["scheduler"] = normalize_scheduler(base.get("scheduler"))
         base["loop_rules"] = normalize_loop_rules(base.get("loop_rules"))
         return base
+
+
+HEAVY = heavy_queue.HeavyQueue(lambda: heavy_queue.normalize(load_runtime()["settings"]), STOP.is_set)
 
 
 def queue_doc():
@@ -657,7 +671,7 @@ def child_env():
 def run_cmd(args, timeout=240):
     t0 = time.time()
     try:
-        p = subprocess.run(args, cwd=str(ROOT), capture_output=True, text=True,
+        p = subprocess.run(args, cwd=str(ROOT), stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            timeout=timeout, encoding="utf-8", errors="replace",
                            env=child_env(), **NO_WINDOW)
     except FileNotFoundError as e:
@@ -698,7 +712,7 @@ def team_roster():
 def agent_settings_view(settings):
     """팀별 실제 배정과 계정 준비 상태를 경로 없이 내보냅니다."""
     if ai_runner is None:
-        return {"cliTimeoutSec": 600, "agentAccounts": {t["id"]: "none" for t in team_roster()},
+        return {**heavy_queue.normalize(settings), "cliTimeoutSec": 600, "cliStallMin": 20, "agentAccounts": {t["id"]: "none" for t in team_roster()},
                 "accounts": []}
     assignments = {t["id"]: ai_runner.account_for(t["id"], t["who"], settings["agentAccounts"])
                    for t in team_roster()}
@@ -708,7 +722,8 @@ def agent_settings_view(settings):
         agent = ai_runner.resolve_agent(account)
         accounts.append({"id": account, "label": agent["label"], "cli": agent["cli"],
                          "ready": agent["ready"], "reason": agent["reason"]})
-    return {"cliTimeoutSec": settings["cliTimeoutSec"], "agentAccounts": assignments, "accounts": accounts}
+    return {**heavy_queue.normalize(settings), "cliTimeoutSec": settings["cliTimeoutSec"], "cliStallMin": settings.get("cliStallMin", 20),
+            "agentAccounts": assignments, "accounts": accounts}
 
 
 def team_usage(rt=None):
@@ -998,13 +1013,16 @@ def briefing_times():
     return out
 
 
-def run_doctor(port=None, cache_sec=3.0):
+def run_doctor(port=None, cache_sec=3.0, skip_cli=False):
     """scripts/doctor.py --json 을 돌려 결과를 받습니다 (짧게 캐시)."""
     now = time.time()
     if cache_sec and DOCTOR_CACHE["doc"] and (now - DOCTOR_CACHE["at"]) < cache_sec:
         return DOCTOR_CACHE["doc"]
     port = int(port or BOUND_PORT)
-    ok, out, err, ms = run_cmd([sys.executable, str(DOCTOR_SCRIPT), "--json", "--port", str(port)], timeout=90)
+    args = [sys.executable, str(DOCTOR_SCRIPT), "--json", "--port", str(port)]
+    if skip_cli:
+        args.append("--skip-cli")
+    ok, out, err, ms = run_cmd(args, timeout=90)
     doc = None
     try:
         doc = json.loads(out) if out else None
@@ -1018,7 +1036,8 @@ def run_doctor(port=None, cache_sec=3.0):
                             "detail": "실행하지 못했습니다", "hint": tail(err or out, 160)}],
                "message": "scripts/doctor.py 를 실행하지 못했습니다", "elapsedMs": ms}
     doc["elapsedMs"] = ms
-    DOCTOR_CACHE["at"], DOCTOR_CACHE["doc"] = now, doc
+    if not skip_cli:
+        DOCTOR_CACHE["at"], DOCTOR_CACHE["doc"] = now, doc
     return doc
 
 
@@ -1068,7 +1087,7 @@ def recover_interrupted_commands():
 
 
 def queue_stats(items):
-    st = {"queued": 0, "running": 0, "done": 0, "failed": 0, "canceled": 0, "total": len(items)}
+    st = {"queued": 0, "running": 0, "done": 0, "failed": 0, "wait_timeout": 0, "canceled": 0, "total": len(items)}
     paused = 0
     for i in items:
         s = i.get("status") if isinstance(i, dict) else None
@@ -1209,7 +1228,8 @@ def claim_next():
         cands = [i for i in doc["items"] if isinstance(i, dict) and i.get("status") == "queued"]
         if not cands:
             return None
-        cands.sort(key=lambda i: (str(i.get("at") or ""), str(i.get("id") or "")))
+        cands.reverse()  # 새 항목이 앞에 저장되므로 같은 초에는 삽입 순서로 실행
+        cands.sort(key=lambda i: str(i.get("at") or ""))
         head = dict(cands[0])
         requested = str(head.get("team") or "auto")
         if requested == "auto":
@@ -1266,7 +1286,64 @@ def app_agent_handoff(item, account):
     return True, "app-inbox", summary, detail
 
 
+def queue_wait(iid, message):
+    with STATE_LOCK:
+        doc = queue_doc()
+        for row in doc["items"]:
+            if row.get("id") == iid and row.get("status") == "running":
+                if message:
+                    row["heavyWait"] = message
+                else:
+                    row.pop("heavyWait", None)
+                doc["updatedAt"] = now_iso()
+                write_json(QUEUE_FILE, doc)
+                break
+
+
+def recover_waiters():
+    """재시작 전 실제 실행을 시작하지 않은 항목만 복구한다."""
+    with STATE_LOCK:
+        doc = queue_doc()
+        changed = False
+        for row in doc["items"]:
+            if row.get("status") == "running" and row.pop("heavyWait", None):
+                changed = True
+                row.pop("started_at", None)
+                if row.pop("cancel_requested", False):
+                    row.update(status="canceled", finished_at=now_iso(), result_summary="대기 중 취소")
+                else:
+                    row["status"] = "queued"
+        if changed:
+            doc["updatedAt"] = now_iso()
+            write_json(QUEUE_FILE, doc)
+
+
 def run_command_action(item):
+    iid = item.get("id")
+    kind = item.get("run_kind") or "auto"
+    if kind == "auto" and ai_runner:
+        kind = ai_runner.infer_kind(item.get("text"))
+
+    def canceled():
+        if kind == "coding" and load_runtime()["settings"].get("allowLiveCli") is not True:
+            return True
+        return any(row.get("id") == iid and row.get("cancel_requested") for row in queue_doc()["items"])
+
+    def cli_slot():
+        return HEAVY.slot(canceled, lambda msg: queue_wait(iid, msg))
+
+    try:
+        if ai_runner and kind in ("coding", "sync", "cli"):
+            return _command_action(item, cli_slot)
+        with cli_slot():
+            return _command_action(item, cli_slot)
+    except heavy_queue.WaitExpired:
+        return False, "wait_timeout", "대기 시간 초과", {}
+    except heavy_queue.Canceled:
+        return False, "canceled", "대기 중 취소", {}
+
+
+def _command_action(item, cli_slot):
     """지시 하나를 실제로 처리합니다. (ok, mode, summary, detail) 를 돌려줍니다.
 
     v5.5 — 실행은 scripts/ai_runner.py 로 넘기고, 결과 상세는 data/ai-runs/{run_id}.json 에
@@ -1301,9 +1378,10 @@ def run_command_action(item):
                             queue_id=iid,
                             executor=executor,
                             executor_who=executor_who,
-                            adapters={"sync": worker_sync, "doctor": run_doctor},
+                            adapters={"sync": worker_sync, "doctor": run_doctor, "cli_slot": cli_slot},
                             allow_live=settings.get("allowLiveCli") is True,
                             account=account,
+                            cli_stall_min=settings.get("cliStallMin"),
                             cli_timeout=ai_runner.normalize_cli_timeout(settings.get("cliTimeoutSec")),
                             loop=loop_cfg,
                             pause_check=(lambda where: pause_gate(iid, where)),
@@ -1406,14 +1484,16 @@ def finish_item(item):
         traceback.print_exc()
         ok, mode, summary, detail = False, "error", "실행 중 오류: " + str(e)[:140], {}
     ms = round((time.time() - t0) * 1000)
-    bump_team(item.get("executor") or "lead")
+    if mode not in ("wait_timeout", "canceled"):
+        bump_team(item.get("executor") or "lead")
 
-    final = "done" if ok else "failed"
+    final = mode if mode in ("wait_timeout", "canceled") else ("done" if ok else "failed")
     with STATE_LOCK:
         doc = queue_doc()
         for idx, cur in enumerate(doc["items"]):
             if isinstance(cur, dict) and cur.get("id") == item.get("id"):
                 new = dict(cur)
+                new.pop("heavyWait", None)
                 canceled = bool(cur.get("cancel_requested"))
                 new.update({
                     "status": "canceled" if canceled else final,
@@ -1445,8 +1525,10 @@ def finish_item(item):
         PAUSE_EVENTS.pop(item.get("id") or "", None)
 
     label = "취소됨" if (summary or "").startswith("실행 중 취소") else ("완료" if ok else "실패")
+    if mode in ("wait_timeout", "canceled"):
+        label = summary
     add_log("command", "작업 %s · %s" % (label, item.get("executor_who") or ""),
-            summary or "", ok=ok, ms=ms)
+            summary or "", ok=ok or mode in ("wait_timeout", "canceled"), ms=ms)
     return ok
 
 
@@ -1727,7 +1809,8 @@ SCHEDULER = LoopScheduler()
 def _room_run_settings():
     """'실제 AI 실행 허용' 이 꺼져 있으면 자동 실행도 CLI 를 부르지 않습니다."""
     settings = load_runtime()["settings"]
-    return {"allow": settings.get("allowLiveCli") is True, "timeout": settings.get("cliTimeoutSec")}
+    return {"allow": settings.get("allowLiveCli") is True, "timeout": settings.get("cliTimeoutSec"),
+            "stall": settings.get("cliStallMin")}
 
 
 def _room_run_called(account):
@@ -1747,7 +1830,7 @@ def _room_run_log(message, detail="", ok=True, ms=None):
 RUNNER = None
 if rooms_runner is not None and ROOMS is not None:
     RUNNER = rooms_runner.RoomRunner(ROOMS, _room_run_settings, ROOMS_WORK,
-                                     log=_room_run_log, on_call=_room_run_called)
+                                     log=_room_run_log, on_call=_room_run_called, heavy=HEAVY)
 
 
 def rooms_auto_view():
@@ -2418,6 +2501,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                 "decisions": len(rt["decisions"]),
                 "logs": len(logs),
             },
+            "heavy": HEAVY.snapshot(),
             "queue": queue_stats(q.get("items") or []),
             "loop": {"rules": rt.get("loop_rules") or loop_rules_default(),
                      "paused": len([1 for ev in list(PAUSE_EVENTS.values()) if ev.is_set()])},
@@ -2685,7 +2769,13 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         has_accounts = "agentAccounts" in body
         timeout = body.get("cliTimeoutSec")
         assignments = body.get("agentAccounts")
-        if not (has_timeout or has_accounts):
+        stall = body.get("cliStallMin")
+        if "cliStallMin" in body and (type(stall) is not int or stall <= 0):
+            return self._err(400, "bad_setting", "CLI 출력 대기 시간은 양의 정수(분)여야 합니다")
+        limits = {k: body[k] for k in heavy_queue.DEFAULTS if k in body}
+        if any(not heavy_queue.valid(k, v) for k, v in limits.items()):
+            return self._err(400, "bad_setting", "메모리 대기 설정 범위를 확인해 주세요")
+        if not (has_timeout or has_accounts or limits or stall is not None):
             return self._err(400, "bad_setting", "CLI 제한 시간이나 팀별 AI 계정을 보내 주세요")
         if has_timeout and (type(timeout) is not int
                             or not ai_runner.CLI_TIMEOUT_MIN <= timeout <= ai_runner.CLI_TIMEOUT_MAX):
@@ -2700,6 +2790,9 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         with STATE_LOCK:
             rt = load_runtime()
             settings = rt["settings"]
+            if stall is not None:
+                settings["cliStallMin"] = stall
+            settings.update(limits)
             if has_timeout:
                 settings["cliTimeoutSec"] = timeout
             if has_accounts:
@@ -2727,9 +2820,12 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                 merged = [d for d in body["decisions"] if isinstance(d, dict) and d.get("id") not in seen]
                 rt["decisions"] = (merged + rt["decisions"])[:RUNTIME_KEEP]
             if isinstance(body.get("settings"), dict):
+                for key in heavy_queue.DEFAULTS:
+                    if key in body["settings"] and not heavy_queue.valid(key, body["settings"][key]):
+                        return self._err(400, "bad_setting", "메모리 대기 설정 범위를 확인해 주세요")
                 for k, v in body["settings"].items():
                     if k in ("phrases", "contact", "newPhotoAuto", "rules",
-                             "allowLiveCli", "cliTimeoutSec", "agentAccounts", "phoneView"):
+                             "allowLiveCli", "cliTimeoutSec", "cliStallMin", "agentAccounts", "phoneView"):
                         continue                    # AI 설정 · 휴대폰 보기는 전용 API 로만 바꿉니다
                     if k == "limit" and not isinstance(v, dict):
                         continue                    # 한도 설정은 {threshold, autoSwitch, …} 꼴만 받습니다
@@ -2773,8 +2869,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         who = str(body.get("who") or "")[:60]
         wanted_id = str(body.get("id") or "").strip() or None
         run_kind = str(body.get("kind") or "auto").strip().lower()
-        if run_kind not in ("auto", "coding", "sync", "doctor"):
-            return self._err(400, "bad_kind", "kind 는 auto · coding · sync · doctor 중 하나입니다")
+        if run_kind not in ("auto", "coding", "sync", "doctor", "dry-run"):
+            return self._err(400, "bad_kind", "kind 는 auto · coding · sync · doctor · dry-run 중 하나입니다")
         repo = str(body.get("repo") or "Jin").strip()
         if repo not in ("Jin", "manmool", "hyeonjang"):
             return self._err(400, "bad_repo", "repo 는 Jin · manmool · hyeonjang 중 하나입니다")
@@ -2927,7 +3023,12 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         return self._json(out)
 
     def _api_doctor(self):
-        doc = run_doctor()
+        # 진단 화면은 자리가 없어도 대기열을 볼 수 있게 버전 조회만 생략한다.
+        try:
+            with HEAVY.slot(wait=False):
+                doc = run_doctor()
+        except (heavy_queue.WaitExpired, heavy_queue.Canceled):
+            doc = run_doctor(cache_sec=0, skip_cli=True)
         doc["ok"] = bool(doc.get("ok"))
         return self._json(doc, 200)
 
@@ -3108,6 +3209,7 @@ def run_hub(args):
     if args.no_worker:
         worker_note = "--no-worker 옵션으로 워커를 켜지 않음"
     elif acquire_worker_lock():
+        recover_waiters()
         recover_interrupted_commands()
     else:
         args.no_worker = True

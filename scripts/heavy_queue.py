@@ -1,0 +1,101 @@
+"""허브 안의 CLI 작업들이 공유하는 FIFO. 파일 접근과 상태 알림은 잠금 밖에서 한다."""
+import threading
+import time
+from collections import deque
+from contextlib import contextmanager
+
+import keepawake
+
+DEFAULTS = dict(heavyMax=2, heavyMinFreePct=12, heavyMaxCommitPct=90, heavyWaitMin=30)
+
+
+def valid(key, value):
+    if type(value) is not int:
+        return False
+    if key.endswith("Pct"):
+        return 0 <= value <= 100
+    return 1 <= value <= 1440
+
+
+def normalize(settings):
+    return {k: settings[k] if valid(k, settings.get(k)) else v for k, v in DEFAULTS.items()}
+
+
+class WaitExpired(Exception):
+    pass
+
+
+class Canceled(Exception):
+    pass
+
+
+class HeavyQueue:
+    def __init__(self, settings, stopped=lambda: False, memory=None, poll=1.0):
+        self.settings = settings
+        self.stopped = stopped
+        self.memory = memory
+        self.poll = poll
+        self.changed = threading.Condition()
+        self.line = deque()
+        self.running = 0
+
+    def snapshot(self):
+        limit = self.settings()["heavyMax"]
+        with self.changed:
+            return dict(running=self.running, waiting=len(self.line), max=limit)
+
+    def _reason(self, ticket, cfg):
+        if self.line[0] is not ticket:
+            return "앞 작업 대기 중"
+        if self.running >= cfg["heavyMax"]:
+            return "동시 실행 %d개" % self.running
+        free, commit = (self.memory or keepawake.memory_percent)()
+        if free is not None and free < cfg["heavyMinFreePct"]:
+            return "물리 여유 %.1f%%" % free
+        if commit is not None and commit > cfg["heavyMaxCommitPct"]:
+            return "커밋 사용 %.1f%%" % commit
+        return ""
+
+    @contextmanager
+    def slot(self, canceled=lambda: False, report=None, *, wait=True):
+        ticket = object()
+        entered = False
+        last = ""
+        start = time.monotonic()
+        with self.changed:
+            self.line.append(ticket)
+        try:
+            while True:
+                cfg = self.settings()
+                if self.stopped() or canceled():
+                    raise Canceled()
+                with self.changed:
+                    left = cfg["heavyWaitMin"] * 60 - (time.monotonic() - start)
+                    if left <= 0:
+                        raise WaitExpired()
+                    reason = self._reason(ticket, cfg)
+                    if not reason:
+                        self.line.popleft()
+                        self.running += 1
+                        entered = True
+                        self.changed.notify_all()
+                        break
+                    if not wait:
+                        raise WaitExpired()
+                    if not report or last == reason:
+                        self.changed.wait(min(left, self.poll))
+                        continue
+                last = reason
+                report("메모리 대기 · " + reason)
+                with self.changed:
+                    self.changed.wait(min(left, self.poll))
+            if last:
+                report("")
+            yield
+        finally:
+            with self.changed:
+                if entered:
+                    self.running -= 1
+                else:
+                    self.line.remove(ticket)
+                self.changed.notify_all()

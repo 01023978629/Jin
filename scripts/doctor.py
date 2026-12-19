@@ -94,7 +94,7 @@ def _row(cid, label, status, detail="", hint=""):
 def _run(args, timeout=12):
     """짧은 명령을 안전하게 실행하고 (코드, 표준출력, 표준에러)를 돌려줍니다."""
     try:
-        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+        p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace", **NO_WINDOW)
         return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
     except FileNotFoundError:
@@ -185,7 +185,9 @@ def check_gh():
     return _row("gh", "GitHub CLI", OK, _first_line(out) + " · 로그인 확인됨", "")
 
 
-def check_cli(name, label, hint):
+def check_cli(name, label, hint, skip=False):
+    if skip:
+        return _row(name, label, SKIP, "메모리 대기 · 버전 확인 생략")
     exe = shutil.which(name)
     if not exe:
         return _row(name, label, WARN, "명령 없음", hint)
@@ -525,16 +527,25 @@ def check_disk():
     return _row("disk", "저장소 디스크", WARN if free < 5 else OK, "여유 %.2f GB" % free)
 
 
-def run_checks(port=8765):
+def check_heavy(health):
+    stats = (health or {}).get("heavy")
+    if not stats:
+        return _row("heavy", "무거운 작업", SKIP, "허브 대기열 정보 없음")
+    return _row("heavy", "무거운 작업", WARN if stats["waiting"] >= stats["max"] else OK,
+                "실행 %(running)d / %(max)d · 대기 %(waiting)d" % stats)
+
+
+def run_checks(port=8765, skip_cli=False):
     health = _health_doc(port)               # 서버가 켜져 있으면 그 상태를 그대로 씁니다
     checks = [
         check_python(),
         check_memory(),
+        check_heavy(health),
         check_disk(),
         check_git(),
         check_gh(),
-        check_cli("claude", "Claude CLI", "없어도 내장 로컬 점검(dry-run)으로 계속 돕니다"),
-        check_cli("codex", "Codex CLI", "없어도 내장 로컬 점검(dry-run)으로 계속 돕니다"),
+        check_cli("claude", "Claude CLI", "없어도 내장 로컬 점검(dry-run)으로 계속 돕니다", skip_cli),
+        check_cli("codex", "Codex CLI", "없어도 내장 로컬 점검(dry-run)으로 계속 돕니다", skip_cli),
         check_live(),
         check_sources(),
         check_kakaobot(),
@@ -574,10 +585,11 @@ def main():
     ap = argparse.ArgumentParser(description="Jin PC 환경 자가 진단")
     ap.add_argument("--port", type=int, default=8765, help="확인할 로컬 서버 포트 (기본 8765)")
     ap.add_argument("--json", action="store_true", help="JSON 만 출력")
+    ap.add_argument("--skip-cli", action="store_true")
     args = ap.parse_args()
     safe_console()
 
-    doc = run_checks(port=args.port)
+    doc = run_checks(port=args.port, skip_cli=args.skip_cli)
     if args.json:
         print(json.dumps(doc, ensure_ascii=False))
         return 0 if doc["ok"] else 2

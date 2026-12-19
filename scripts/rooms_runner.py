@@ -19,11 +19,14 @@
     이미 시작한 CLI 는 끝까지(제한 시간까지) 돕니다.
 """
 
+from contextlib import nullcontext
+
 import os
 import threading
 import time
 from pathlib import Path
 
+import heavy_queue
 import ai_runner
 import rooms
 
@@ -90,13 +93,16 @@ def execute(account, prompt, timeout, workdir):
     answer = workdir / ANSWER_FILE
     _remove(answer)                                     # 지난 실행의 답을 이번 답으로 읽지 않게
     rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, answer), workdir, timeout=timeout,
-                                         env={"CI": "1", "NO_COLOR": "1", **agent["env"]}, input_text=prompt)
+                                         env={"CI": "1", "NO_COLOR": "1", **agent["env"]}, input_text=prompt,
+                                         answer_limit=rooms.MAX_TEXT)
     text = "" if agent["cli"] == "claude" else _read(answer).strip()
     _remove(answer)
     text = text or (out or "").strip()
     if rc != 0:
         tail = ai_runner.mask_text(" ".join((err or out or "").split()))[-ERR_KEEP:]
-        if rc == 124:
+        if ai_runner.is_stall(rc, err):
+            reason = err
+        elif rc == 124:
             reason = "%s %d초 안에 답하지 못했습니다 (설정의 CLI 제한 시간)" % (rooms.josa(label, "이", "가"), timeout)
         elif rc == 127:
             reason = "%s CLI 를 실행하지 못했습니다" % agent["cli"]
@@ -113,7 +119,8 @@ class RoomRunner:
 
     settings() 는 {"allow": '실제 AI 실행 허용' 여부, "timeout": CLI 제한 시간(초)} 을 돌려주는 함수입니다."""
 
-    def __init__(self, store, settings, workdir, log=None, run=None, on_call=None):
+    def __init__(self, store, settings, workdir, log=None, run=None, on_call=None, heavy=None):
+        self.heavy = heavy
         self.store = store
         self.settings = settings
         self.workdir = Path(workdir)
@@ -161,24 +168,43 @@ class RoomRunner:
         if not jobs:
             return False
         job = jobs[0]
+        self.busy = {"room": job["room"], "step": job["step"], "agent": job["agent"], "since": rooms.now_iso()}
+
+        def canceled():
+            return self.settings().get("allow") is not True or job not in self.store.auto_jobs()
+
+        def report(message):
+            self.busy["heavyWait"] = message
+
+        try:
+            with self.heavy.slot(canceled, report) if self.heavy else nullcontext():
+                return self._execute_job(job, self.settings())
+        except heavy_queue.Canceled:
+            return False
+        except heavy_queue.WaitExpired:
+            if not canceled():
+                self.store.auto_fail(job["room"], job["step"], job["rev"], "대기 시간 초과", timeout=True)
+                self._say("작업방 자동 실행 · 대기 시간 초과", job["room"])
+            return True
+        finally:
+            self.busy = None
+
+    def _execute_job(self, job, cfg):
         request = self.store.auto_claim(job["room"], job["step"], job["rev"])
         if request is None:
             return False                                # 그 사이 바뀜 — 다음 차례에 다시 봅니다
         where = "%s %d단계 %s · %s" % (job["room"], job["step"], job["stepName"], job["agentName"])
-        self.busy = {"room": job["room"], "step": job["step"], "agent": job["agent"], "since": rooms.now_iso()}
-        try:
-            if self.on_call:
-                try:
-                    self.on_call(ACCOUNT[job["agent"]])
-                except Exception:                        # noqa: BLE001
-                    pass
+        if self.on_call:
             try:
+                self.on_call(ACCOUNT[job["agent"]])
+            except Exception:                        # noqa: BLE001
+                pass
+        try:
+            with ai_runner.cli_stall_limit(cfg.get("stall")):
                 result = self.run(ACCOUNT[job["agent"]], build_prompt(request),
                                   ai_runner.normalize_cli_timeout(cfg.get("timeout")), self.workdir)
-            except Exception as e:                       # noqa: BLE001
-                result = {"ok": False, "text": "", "reason": "실행 중 오류: %s" % type(e).__name__, "ms": 0}
-        finally:
-            self.busy = None
+        except Exception as e:                       # noqa: BLE001
+            result = {"ok": False, "text": "", "reason": "실행 중 오류: %s" % type(e).__name__, "ms": 0}
         text = str(result.get("text") or "").strip()
         if result.get("ok") and text:
             outcome = self.store.auto_finish(job["room"], job["step"], job["rev"], text)

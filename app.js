@@ -2014,7 +2014,18 @@
     if (times.indexOf(timeout) < 0) {
       timeOptions += '<option value="' + esc(timeout) + '" selected>' + esc(timeout) + '초</option>';
     }
-    return rows + '<label class="rule-row"><span class="set-body"><strong>CLI 제한 시간</strong></span>' +
+    var limits = [
+      ['heavyMax', '동시 실행 수', 2, 1, 1440],
+      ['heavyMinFreePct', '최소 물리 여유 (%)', 12, 0, 100],
+      ['heavyMaxCommitPct', '최대 커밋 사용 (%)', 90, 0, 100],
+      ['heavyWaitMin', '최대 대기 시간 (분)', 30, 1, 1440]
+    ].map(function (row) {
+      var value = ai[row[0]] == null ? row[2] : ai[row[0]];
+      return '<label class="rule-row"><span class="set-body"><strong>' + row[1] + '</strong></span>' +
+        '<input class="sb-select" type="number" required data-act="heavy-setting" data-key="' + row[0] +
+        '" min="' + row[3] + '" max="' + row[4] + '" value="' + esc(value) + '"' + disabled + '></label>';
+    }).join('');
+    return rows + limits + '<label class="rule-row"><span class="set-body"><strong>CLI 제한 시간</strong></span>' +
       '<select class="sb-select" data-act="cli-timeout" aria-label="CLI 제한 시간"' + disabled + '>' + timeOptions + '</select></label>';
   }
 
@@ -3696,11 +3707,14 @@
       return;
     }
 
-    if (act === 'agent-account' || act === 'cli-timeout') {
+    if (act === 'agent-account' || act === 'cli-timeout' || act === 'heavy-setting') {
       var patch = {};
       if (act === 'agent-account') {
         patch.agentAccounts = Object.create(null);
         patch.agentAccounts[t.getAttribute('data-team')] = t.value;
+      } else if (act === 'heavy-setting') {
+        if (!t.reportValidity()) return;
+        patch[t.getAttribute('data-key')] = Number(t.value);
       } else {
         patch.cliTimeoutSec = Number(t.value);
       }
@@ -3855,13 +3869,16 @@
   function bkAgentSettingsPost(patch) {
     if (BK.state !== 'server' || BK.agentSettingsBusy) return;
     BK.agentSettingsBusy = true;
-    document.querySelectorAll('[data-act="agent-account"], [data-act="cli-timeout"]').forEach(function (select) {
+    document.querySelectorAll('[data-act="agent-account"], [data-act="cli-timeout"], [data-act="heavy-setting"]').forEach(function (select) {
       select.disabled = true;
     });
     bkJson('/api/agent-settings', { method: 'POST', body: JSON.stringify(patch) }).then(function (doc) {
       if (!doc.ok) throw new Error('save');
       BK.health = BK.health || {};
       var ai = BK.health.ai = BK.health.ai || {};
+      ['heavyMax', 'heavyMinFreePct', 'heavyMaxCommitPct', 'heavyWaitMin'].forEach(function (key) {
+        ai[key] = doc[key];
+      });
       ai.cliTimeoutSec = doc.cliTimeoutSec;
       ai.agentAccounts = doc.agentAccounts;
       ai.accounts = doc.accounts;
@@ -4153,6 +4170,7 @@
 
   /* ── 24시 엔진 : 작업 큐 · 자동 루프 · PC 진단 ─────────────────── */
   var Q_STATUS = {
+    wait_timeout: { label: '대기 시간 초과', tone: 'idle' },
     queued: { label: '대기 중', tone: 'idle' },
     running: { label: '실행 중', tone: 'live' },
     done: { label: '완료', tone: 'done' },
@@ -4170,12 +4188,13 @@
   function bkStatusOf(id) {
     var it = bkQueueById(id);
     if (!it) return '';
-    return ({ queued: '대기', running: '진행 중', done: '완료', failed: '오류', canceled: '취소' })[it.status] || '';
+    return ({ wait_timeout: '대기 시간 초과', queued: '대기', running: '진행 중', done: '완료', failed: '오류', canceled: '취소' })[it.status] || '';
   }
 
   function bkQueueRow(it) {
     var s = Q_STATUS[it.status] || { label: it.status || '—', tone: 'idle' };
     var sub = [];
+    if (it.heavyWait) sub.push(it.heavyWait);
     if (it.executor_who) sub.push(it.executor_who);
     if (it.handoff && it.handoff.from && it.handoff.from !== it.handoff.to) {
       sub.push((it.handoff.paused ? '일시정지 교대 ' : '한도 교대 ') + it.handoff.fromWho + '→' + it.handoff.toWho);
@@ -5640,10 +5659,13 @@
     if (!ag.cli) return '<p class="rm-auto">' + esc(ag.name) + ' 단계는 자동 실행이 없어요. 답을 받아 등록해 주세요.</p>';
     var a = RM.auto || {};
     var st = cur.auto || {};
+    if (a.busy && a.busy.room === r.id && a.busy.step === cur.no && a.busy.heavyWait) {
+      return '<p class="rm-auto">' + esc(a.busy.heavyWait) + '</p>';
+    }
     if (st.state === 'running') {
       return '<p class="rm-auto rm-auto-live">' + icon('play') + 'Jin 이 ' + esc(josa(ag.name, '을', '를')) + ' 직접 실행하고 있어요. 답이 오면 바로 반영해요.</p>';
     }
-    if (st.state === 'failed') {
+    if (st.state === 'failed' || st.state === 'wait_timeout') {
       return '<p class="rm-warn"><b>자동 실행을 못 했어요.</b> ' + esc(st.note || '이유를 받지 못했어요') + '</p>' +
         '<button class="btn btn-sm btn-primary rm-wide" data-ract="auto-run">' + icon('play') + '다시 실행</button>';
     }
