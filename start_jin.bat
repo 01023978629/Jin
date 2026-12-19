@@ -14,7 +14,7 @@ if not defined PY (
   exit /b 1
 )
 
-"%PY%" %PY_ARGS% -B "%~dp0server.py" --port 8765 --open
+"%PY%" %PY_ARGS% -B "%~dp0server.py" --port 8765 --open <nul
 if errorlevel 1 (
   echo Jin could not start. See the message above.
   pause
@@ -23,7 +23,7 @@ if errorlevel 1 (
 exit /b 0
 
 :find_python
-"%~1" %2 -c "import sys; assert sys.version_info >= (3, 8)" >nul 2>nul
+"%~1" %2 -c "import sys; assert sys.version_info >= (3, 8)" <nul >nul 2>nul
 if errorlevel 1 exit /b
 set "PY=%~1"
 set "PY_ARGS=%2"

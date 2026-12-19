@@ -48,7 +48,7 @@ function Find-PythonExe {
     $exe = $candidate.Exe
     $flags = $candidate.Args
     try {
-      $resolved = & $exe @flags -c $probe 2>$null
+      $resolved = @() | & $exe @flags -c $probe 2>$null
       if ($LASTEXITCODE -eq 0 -and $resolved -is [string] -and (Test-Path -LiteralPath $resolved -PathType Leaf)) {
         return (Resolve-Path -LiteralPath $resolved).Path
       }

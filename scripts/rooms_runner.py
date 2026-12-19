@@ -90,13 +90,16 @@ def execute(account, prompt, timeout, workdir):
     answer = workdir / ANSWER_FILE
     _remove(answer)                                     # 지난 실행의 답을 이번 답으로 읽지 않게
     rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, answer), workdir, timeout=timeout,
-                                         env={"CI": "1", "NO_COLOR": "1", **agent["env"]}, input_text=prompt)
+                                         env={"CI": "1", "NO_COLOR": "1", **agent["env"]}, input_text=prompt,
+                                         answer_limit=rooms.MAX_TEXT)
     text = "" if agent["cli"] == "claude" else _read(answer).strip()
     _remove(answer)
     text = text or (out or "").strip()
     if rc != 0:
         tail = ai_runner.mask_text(" ".join((err or out or "").split()))[-ERR_KEEP:]
-        if rc == 124:
+        if ai_runner.is_stall(rc, err):
+            reason = err
+        elif rc == 124:
             reason = "%s %d초 안에 답하지 못했습니다 (설정의 CLI 제한 시간)" % (rooms.josa(label, "이", "가"), timeout)
         elif rc == 127:
             reason = "%s CLI 를 실행하지 못했습니다" % agent["cli"]
@@ -173,8 +176,9 @@ class RoomRunner:
                 except Exception:                        # noqa: BLE001
                     pass
             try:
-                result = self.run(ACCOUNT[job["agent"]], build_prompt(request),
-                                  ai_runner.normalize_cli_timeout(cfg.get("timeout")), self.workdir)
+                with ai_runner.cli_stall_limit(cfg.get("stall")):
+                    result = self.run(ACCOUNT[job["agent"]], build_prompt(request),
+                                      ai_runner.normalize_cli_timeout(cfg.get("timeout")), self.workdir)
             except Exception as e:                       # noqa: BLE001
                 result = {"ok": False, "text": "", "reason": "실행 중 오류: %s" % type(e).__name__, "ms": 0}
         finally:

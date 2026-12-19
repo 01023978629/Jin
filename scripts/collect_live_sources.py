@@ -57,7 +57,7 @@ def run(cmd, timeout=120):
         kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         # 윈도우 기본 인코딩(cp949)으로 읽으면 한글 PR 제목에서 깨지므로 UTF-8 로 읽습니다.
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace", **kw)
     except Exception as e:                                  # noqa: BLE001
         return False, str(e)

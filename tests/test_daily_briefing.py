@@ -151,7 +151,8 @@ class BeforeSyncTest(Base):
             run.assert_called_once()
             self.assertEqual(Path(run.call_args.args[0][1]).name, "collect_live_sources.py")
             self.assertGreater(run.call_args.kwargs["timeout"], 0)
-            self.assertLessEqual(run.call_args.kwargs["timeout"], 120)
+            # 같은 시각에도 (now + 120) - now는 반올림으로 120을 조금 넘을 수 있다.
+            self.assertLessEqual(run.call_args.kwargs["timeout"], 120 + 1e-6)
         self.assertIn("Jin #34", self.notice_texts()[0])
 
     def test_collection_timeout_uses_remaining_time_and_cap(self):

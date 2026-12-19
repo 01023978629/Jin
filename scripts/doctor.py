@@ -94,7 +94,7 @@ def _row(cid, label, status, detail="", hint=""):
 def _run(args, timeout=12):
     """짧은 명령을 안전하게 실행하고 (코드, 표준출력, 표준에러)를 돌려줍니다."""
     try:
-        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+        p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace", **NO_WINDOW)
         return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
     except FileNotFoundError:

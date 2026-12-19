@@ -31,6 +31,12 @@
 """
 
 import argparse
+import codecs
+import io
+from collections import deque
+from contextlib import contextmanager
+from contextvars import ContextVar
+import threading
 import json
 import os
 import re
@@ -83,6 +89,9 @@ AGENT_ACCOUNTS = {
 APP_ACCOUNT_REASON = "앱에서 답을 받아 옵니다 · 자동 실행 아님"
 WHO_ACCOUNT = {"클로드": "claude", "코덱스1": "codex", "코덱스2": "codex2", "코덱스3": "codex3"}
 CLI_TIMEOUT_DEFAULT = 600
+CLI_STALL_DEFAULT = 20
+SECONDS_PER_MINUTE = 60
+_STALL_MIN = ContextVar("cli_stall_min", default=CLI_STALL_DEFAULT)
 CLI_TIMEOUT_MIN = 60
 CLI_TIMEOUT_MAX = 3600
 CLI_TIMEOUT = CLI_TIMEOUT_DEFAULT   # 기존 이름과 호환
@@ -130,7 +139,8 @@ TOKEN_RE = re.compile(
 )
 JUMIN_RE = re.compile(r"\b\d{6}\s*-\s*\d{7}\b")
 DONGHO_RE = re.compile(r"\b\d{1,4}\s*동\s*\d{1,4}\s*호")
-EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+# 긴 CLI 출력 한 줄에서 같은 이메일 후보를 매 글자마다 다시 검사하지 않습니다.
+EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+\.[\w.]+")
 PHONE_RE = re.compile(r"\b01\d[- ]?\d{3,4}[- ]?\d{4}\b")
 ABS_RE = re.compile(r"(?:/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:\\Users\\[^\\\s]+)")
 WS_RE = re.compile(r"/workspace/[^\s\"'<>]+")
@@ -291,13 +301,115 @@ def mask_repo_paths(text, path):
 NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
 
-def run_cmd(args, cwd, timeout=30, env=None, input_text=None):
+def normalize_cli_stall(value):
+    return value if type(value) is int and value > 0 else CLI_STALL_DEFAULT
+
+
+@contextmanager
+def cli_stall_limit(minutes):
+    """동시에 도는 작업방과 코딩 작업의 설정을 분리합니다."""
+    token = _STALL_MIN.set(normalize_cli_stall(minutes))
+    try:
+        yield
+    finally:
+        _STALL_MIN.reset(token)
+
+
+def is_stall(rc, err):
+    return rc == 124 and bool(re.fullmatch(r"멈춤 — [0-9]+분 동안 출력 없음", err))
+
+
+def _stop_reason(rc, err):
+    if is_stall(rc, err):
+        return "cli_stall"
+    if rc == 124 and re.fullmatch(r"[0-9]+초 제한을 넘겨 중단했습니다", err):
+        return "cli_timeout"
+    return None
+
+
+def _communicate_cli(p, prompt, timeout, stop, answer_limit):
+    # 줄바꿈 없는 진행 표시도 활동입니다. 입력 쓰기가 막혀도 감시는 계속합니다.
+    started = last = time.monotonic()
+    minutes = _STALL_MIN.get()
+    idle = min(minutes * SECONDS_PER_MINUTE, timeout)  # 전체 제한보다 늦게 감지할 필요가 없습니다
+    streams = [deque(), deque()]
+    errors = []
+
+    answer = []
+
+    def read(pipe, lines):
+        nonlocal last
+        size = 0
+        left = answer_limit if pipe is p.stdout else 0
+        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), True)
+        try:
+            with pipe:
+                while True:
+                    chunk = pipe.read1(16384)
+                    if left:
+                        part = decoder.decode(chunk, final=not chunk)[:left]
+                        answer.append(part)
+                        left -= len(part)
+                    if not chunk:
+                        break
+                    last = time.monotonic()
+                    lines.append(chunk)
+                    size += len(chunk)
+                    # 실행 로그 끝부분과 마스킹 경계 앞뒤를 보존합니다.
+                    while size > 1_000_000:
+                        size -= len(lines.popleft())
+        except OSError as exc:
+            errors.append(exc)
+
+    def write():
+        try:
+            with p.stdin:
+                p.stdin.write(prompt.encode("utf-8"))
+        except BrokenPipeError:
+            pass
+        except OSError as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=read, args=(pipe, lines), daemon=True)
+               for pipe, lines in zip((p.stdout, p.stderr), streams)]
+    threads.append(threading.Thread(target=write, daemon=True))
+    for thread in threads:
+        thread.start()
+    # 파이프가 열려 있는 동안에는 부모를 회수하지 않아 그룹 번호 재사용을 막습니다.
+    while any(t.is_alive() for t in threads) or p.poll() is None:
+        now = time.monotonic()
+        deadline = last + idle
+        remaining = min(started + timeout, deadline) - now
+        if remaining <= 0:
+            stop()
+            p.wait()
+            for thread in threads:
+                thread.join()
+            if deadline < started + timeout:
+                return 124, "", "멈춤 — %d분 동안 출력 없음" % minutes
+            return 124, "", "%d초 제한을 넘겨 중단했습니다" % timeout
+        time.sleep(min(0.05, remaining))
+    if errors:
+        raise errors[0]
+    out, err = (b"".join(lines).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+                for lines in streams)
+    if answer_limit and p.returncode == 0:
+        out = "".join(answer)
+    return p.returncode, out.strip(), err.strip()
+
+
+def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0):
     t0 = time.time()
     e = dict(os.environ)
     e.update(env or {})
     p = None
     try:
-        p = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.PIPE if input_text is not None else None,
+        if input_text is not None:
+            from cli_process import cli_process
+            with cli_process(args, cwd, e) as (cli, stop):
+                rc, out, err = _communicate_cli(cli, input_text, timeout, stop, answer_limit)
+            return rc, out, err, round((time.time() - t0) * 1000)
+        p = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              encoding="utf-8", errors="replace", env=e, **NO_WINDOW)
         out, err = p.communicate(input_text, timeout=timeout)
@@ -323,7 +435,7 @@ def kill_tree(p, wait=5):
         return
     if os.name == "nt":
         try:
-            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdin=subprocess.DEVNULL, capture_output=True,
                            timeout=10, **NO_WINDOW)
         except Exception as e:                                # noqa: BLE001 — 아래 kill 로 넘어갑니다
             record_swallowed_error("ai_runner.kill_tree", e)
@@ -719,6 +831,7 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
                                  re.IGNORECASE if os.name == "nt" else 0)
             out = pattern.sub("<home>", out)
             err = pattern.sub("<home>", err)
+        out, err = tail(mask_text(mask_repo_paths(out, path))), tail(mask_text(mask_repo_paths(err, path)))
         stdout_parts.append("[%s 비대화형 실행 · 라운드 %d] %s\n%s" % (
             cli_name, round_no, "성공" if rc == 0 else "종료코드 %d" % rc, out))
         if err:
@@ -732,7 +845,9 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
             repo, len(py_files)))
     if snap.get("log"):
         stdout_parts.append("[최근 커밋]\n" + snap["log"])
-    if mode == "live-cli":
+    if mode == "live-cli" and _stop_reason(rc, err):
+        summary = err
+    elif mode == "live-cli":
         summary = "만들기 · %s(%s) · %s · %.1f초" % (
             label, cli_name, "성공" if rc == 0 else "종료코드 %d" % rc, ms / 1000)
     else:
@@ -1033,6 +1148,23 @@ def _loop_summary_head(review, rounds, max_rounds):
         int(last.get("tests_passed") or 0), int(last.get("tests_total") or 0))
 
 
+def _stopped_result(make, cfg, rounds, started):
+    """멈춘 만들기를 검토 성공으로 덮거나 다음 라운드에서 다시 부르지 않습니다."""
+    reason = make["stderr"]
+    code = _stop_reason(make["exitCode"], reason)
+    rounds.append({"n": make["round"], "make": make, "review": None, "verdict": "stopped",
+                   "verdictLabel": VERDICT_LABEL["stopped"], "reason": code,
+                   "problems": [reason], "durationMs": make["durationMs"]})
+    loop = {"enabled": cfg["enabled"], "mode": "round" if cfg["enabled"] else "single",
+            "maxRounds": cfg["maxRounds"] if cfg["enabled"] else 1, "roundsRun": len(rounds),
+            "status": "stopped", "statusLabel": reason, "stoppedReason": code,
+            "verdict": "stopped", "rounds": rounds, "rules": cfg["rules"], "approval": None,
+            "summary": reason, "durationMs": round((time.time() - started) * 1000)}
+    return {"ok": False, "mode": "t3-loop" if cfg["enabled"] else "live-cli", "exit_code": 124,
+            "summary": reason, "stderr": reason, "loop": loop, "detail": {"cli": make["cli"]},
+            "git_status": make["gitStatus"], "diff_stat": make["diffStat"]}
+
+
 def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None, hooks=None, allow_live=False,
                  account="none", cli_timeout=CLI_TIMEOUT_DEFAULT):
     """T3 라운드 검증 루프 — 만들기 → 검토하기 → 판정을 통과할 때까지 되풀이합니다."""
@@ -1055,6 +1187,8 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
             prev_items = ((rounds[-1].get("review") or {}).get("issues") or [])
         make = _make_pass(path, repo, text, n, prev_items, pause_check, allow_live,
                           account=account, cli_timeout=cli_timeout)
+        if _stop_reason(make.get("exitCode"), make.get("stderr")):
+            return _stopped_result(make, loop_cfg, rounds, started)
         if _call_stop(should_stop):
             rounds.append({"n": n, "make": make, "review": None, "verdict": "stopped",
                            "verdictLabel": VERDICT_LABEL["stopped"], "reason": "cancel",
@@ -1170,8 +1304,11 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
 def _single_coding(path, repo, text, loop_cfg, pause_check=None, allow_live=False,
                    account="none", cli_timeout=CLI_TIMEOUT_DEFAULT):
     """loop_enabled=false — 예전처럼 한 번 만들고 한 번 검토합니다."""
+    started = time.time()
     make = _make_pass(path, repo, text, 1, None, pause_check, allow_live,
                       account=account, cli_timeout=cli_timeout)
+    if _stop_reason(make.get("exitCode"), make.get("stderr")):
+        return _stopped_result(make, loop_cfg, [], started)
     review = _review_pass(path, repo)
     checks = review["checks"]
     ok = bool(review["ok"])
@@ -1362,7 +1499,7 @@ def _dry_run(text):
 # ── 실행 ────────────────────────────────────────────────────────────────────
 def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who="",
         adapters=None, loop=None, pause_check=None, should_stop=None, hooks=None, allow_live=False,
-        account=None, cli_timeout=None):
+        account=None, cli_timeout=None, cli_stall_min=None):
     """지시 하나를 실제로 실행하고 실행 기록을 남깁니다.
 
     loop = {"enabled": bool, "maxRounds": 1~5, "rules": {...}} — 생략하면 기본 켜짐(3라운드)이고
@@ -1396,6 +1533,7 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
         "account": account,
         "accountLabel": AGENT_ACCOUNTS[account]["label"],
         "cliTimeoutSec": cli_timeout,
+        "cliStallMin": normalize_cli_stall(cli_stall_min),
         "prompt": mask_text(text),
         "startedAt": started,
         "finishedAt": "",
@@ -1420,8 +1558,9 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
                    "summary": "%s에게 넘김(앱에서 답 받기)" % AGENT_ACCOUNTS[account]["label"],
                    "detail": {"account": account, "appAgent": app_agent_id(account)}, "checks": []}
         elif resolved == "coding":
-            res = _coding(repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live,
-                          account=account, cli_timeout=cli_timeout, run_id=run_id)
+            with cli_stall_limit(cli_stall_min):
+                res = _coding(repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live,
+                              account=account, cli_timeout=cli_timeout, run_id=run_id)
         elif resolved == "sync":
             res = _sync(adapters)
         elif resolved == "doctor":

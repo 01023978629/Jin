@@ -36,9 +36,9 @@ def run(*args, cwd, encoding=None, launch=None):
         if args[3] != "discover":
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (
                 str(Path(cwd) / "tests"), env.get("PYTHONPATH"))))
-        return subprocess.run(args, cwd=cwd, env=env, capture_output=True,
+        return subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                               encoding=encoding, errors="replace")
-    proc = subprocess.run(args, cwd=cwd, env=env, capture_output=True)
+    proc = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True)
     out = proc.stdout.decode("utf-8", "replace").strip()
     if proc.returncode and not (args[0] == "powershell" and out):
         raise RuntimeError("명령 실패 " + " ".join(args[:3]) + " " + (encoding or ""))
