@@ -60,7 +60,7 @@ REPO_ORDER = list(REPO_SHORT.values())
 PRIVATE_REPOS = {"mm-kakaobot"}
 
 # 일일 목표(건) — 화면의 '오늘 처리 N / M건' 막대 기준. 설정값이며 실제 실적이 아닙니다.
-TEAM_TARGET = {"lead": 12, "promo": 6, "field": 6, "review": 6, "publish": 6}
+TEAM_TARGET = {"lead": 12, "promo": 6, "field": 6, "review": 6, "meta": 0, "publish": 6}
 
 RECENT_MERGED_DAYS = 7      # 결과물 탭에 보여줄 머지된 PR 기간
 RECENT_MERGED_MAX = 8
@@ -249,6 +249,8 @@ TEAMS = [
      "코딩 · 동기화 · PC 진단 지시를 맡고, 깃허브 PR 과 자동 검사 상태를 챙깁니다."),
     ("review", "검토·시험팀", "검토팀", "코덱스3", "교차 검토 · 사본 시험 · 설치 후보 점검",
      "작업 사본에서 변경 사항을 교차 검토하고 시험해 설치 후보를 점검합니다."),
+    ("meta", "메타 AI팀", "메타팀", "뮤즈", "코딩 보조 · 교차 의견 · 글 다듬기",
+     "메타의 뮤즈 코드(Muse Code)예요. Jin 이 코덱스처럼 직접 부르고, 코딩 보조와 다른 회사 AI 의 교차 의견, 홍보 글 다듬기를 맡아요. 바깥으로 게시하지는 않습니다."),
     ("publish", "기록·마감팀", "마감팀", "피클 · 레몬", "실행 기록 · 마감 점검 · 내일 예약",
      "피클이 일을 나누고 레몬 AI 도 함께 맡아요(협업). 하루 실행 기록을 모아 마감 점검을 하고 다음 날 예약을 챙깁니다. 바깥으로 게시하거나 보내는 일은 하지 않습니다."),
 ]
@@ -301,6 +303,7 @@ def build(sources, anchor, now, public=True, data_dir=None):
             "promo": 0,
             "field": merged_on(day, "hyeonjang", "mm-kakaobot"),
             "review": 0,
+            "meta": 0,
             "publish": 0,
         }
 
@@ -326,8 +329,9 @@ def build(sources, anchor, now, public=True, data_dir=None):
             "state": "working" if c else "idle", "count": c, "target": target, "unit": "건",
             "usage": round(c / target * 100) if target else 0,
             "history": [h[id_] for h in hist], "since": "",
-            "shift": "일일 목표 %d건 · 모델 한도 교대 기준은 설정의 70%% 규칙" % target,
-            "note": team_note(id_),
+            "shift": "작업방에서 선택할 때만 실행 · 자동 교대 제외" if id_ == "meta" else
+                     "일일 목표 %d건 · 모델 한도 교대 기준은 설정의 70%% 규칙" % target,
+            "note": "유료 계정 · 작업방 요청 대기" if id_ == "meta" else team_note(id_),
         })
 
     # ── 날짜별 루프 ────────────────────────────────────────────────────────
@@ -459,6 +463,7 @@ def build(sources, anchor, now, public=True, data_dir=None):
                 {"start": "18:00", "end": "21:00", "label": "PR · 검사", "tone": "live"}]},
             {"team": "review", "blocks": [
                 {"start": "09:00", "end": "18:00", "label": "교차 검토 · 사본 시험", "tone": "live"}]},
+            {"team": "meta", "blocks": []},
             {"team": "publish", "blocks": [
                 {"start": "21:00", "end": "24:00", "label": "기록 정리 · 내일 예약", "tone": "live"}]},
         ],

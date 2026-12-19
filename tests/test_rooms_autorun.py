@@ -117,7 +117,7 @@ class StoreAutoTest(StoreCase):
         job = self.job()
         self.assertEqual((job["room"], job["step"], job["agent"], job["rev"]), (r["id"], 1, "claude", 1))
         self.assertEqual([a["id"] for a in rooms.AGENTS if a.get("cli")], list(rooms.CLI_AGENTS))
-        self.assertEqual(rooms.CLI_AGENTS, ("claude", "codex", "codex2", "codex3"))
+        self.assertEqual(rooms.CLI_AGENTS, ("claude", "codex", "codex2", "codex3", "muse"))
 
     def test_claim_marks_running_once_and_gives_the_request(self):
         r = self.room("요청 글 확인")
@@ -329,7 +329,9 @@ class FakeCli:
         self.results = []
         self.hook = None
 
-    def __call__(self, account, prompt, timeout, workdir):
+    def __call__(self, account, prompt, timeout, workdir, on_call=None):
+        if on_call:
+            on_call(account)
         self.calls.append({"account": account, "prompt": prompt, "timeout": timeout, "workdir": workdir})
         if self.hook:
             self.hook()
@@ -350,6 +352,27 @@ class RunnerTest(StoreCase):
         self.counted = []
         self.runner = RoomRunner(self.store, lambda: dict(self.cfg), self.tmp / "rooms-work",
                                  log=lambda *a: self.logs.append(a), run=self.cli, on_call=self.counted.append)
+
+    def test_muse_counts_only_started_process_and_names_assignee(self):
+        r = self.room(steps=[{"agent": "muse", "name": "검토"}])
+        rid = r["id"]
+        self.assertIn("뮤즈 단계 자동 실행", self.store.detail(rid)["activity"][0]["text"])
+        self.store.set_auto(rid, False)
+        self.store.set_auto(rid, True)
+        self.assertIn("켬 — 뮤즈 단계 자동 실행", self.store.detail(rid)["activity"][-1]["text"])
+        self.runner.run = rooms_runner.execute
+        agent = dict(cli="muse", label="뮤즈", ready=False, reason=ai_runner.MUSE_LOGIN, env={})
+        with patch.object(ai_runner, "resolve_agent", return_value=agent):
+            self.assertTrue(self.runner.tick())
+            self.assertEqual(self.counted, [])
+            self.store.auto_retry(rid)
+            agent.update(ready=True, exe="missing-fake-muse-xyz")
+            self.assertTrue(self.runner.tick())
+            self.assertEqual(self.counted, [])
+            self.store.auto_retry(rid)
+            with patch.object(rooms_runner, "cli_args", return_value=[sys.executable, "-c", "print('ok')"]):
+                self.assertTrue(self.runner.tick())
+            self.assertEqual(self.counted, ["muse"])
 
     def test_memory_timeout_can_retry_without_calling_cli(self):
         import heavy_queue
@@ -481,9 +504,10 @@ class RunnerTest(StoreCase):
         self.assertIn("claude 의 답 1", self.cli.calls[1]["prompt"])           # 앞 단계 결과가 다음 요청에 들어갑니다
 
     def test_agents_view_has_no_paths(self):
-        with patch.object(ai_runner.shutil, "which", return_value=None):
+        with patch.object(ai_runner.shutil, "which", return_value=None), \
+                patch.object(ai_runner, "muse_executable", return_value=""):
             view = self.runner.view()
-        self.assertEqual(sorted(view["agents"]), ["claude", "codex", "codex2", "codex3"])
+        self.assertEqual(sorted(view["agents"]), ["claude", "codex", "codex2", "codex3", "muse"])
         self.assertEqual(view["agents"]["claude"], {"ready": False, "reason": "claude CLI 를 찾지 못했습니다"})
         with patch.object(ai_runner.shutil, "which", side_effect=AssertionError("15초 안에는 다시 찾지 않습니다")):
             self.assertEqual(self.runner.view()["agents"], view["agents"])
@@ -822,7 +846,7 @@ class NoWorkerServerTest(unittest.TestCase):
         s, doc = self.srv.json("/api/rooms")
         self.assertEqual(s, 200, doc)
         self.assertEqual(doc["auto"], {"available": False, "allowed": False, "busy": None, "agents": {}})
-        self.assertTrue(all(a.get("cli") for a in doc["agents"] if a["id"] in ("claude", "codex", "codex2", "codex3")))
+        self.assertTrue(all(a.get("cli") for a in doc["agents"] if a["id"] in ("claude", "codex", "codex2", "codex3", "muse")))
         self.assertFalse(any(a.get("cli") for a in doc["agents"] if a["id"].startswith("pickle")))
 
 

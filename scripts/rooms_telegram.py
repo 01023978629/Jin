@@ -906,7 +906,10 @@ class TelegramRelay:
             ready, why = self._auto_ready()
             if ready:
                 rows.append([("자동 실행으로 만들기", "new:%s:auto" % nonce)])
-                lines.append("자동 실행: [자동 실행으로 만들기]를 누르면 클로드 · 코덱스 단계를 Jin 이 직접 실행해요(구독 사용량을 써요).")
+                if any(s["agent"] == "muse" for s in draft["steps"]):
+                    lines.append("자동 실행: Jin 이 뮤즈를 직접 실행하면 요금이 발생할 수 있어요. 클로드 · 코덱스는 구독 사용량을 써요.")
+                else:
+                    lines.append("자동 실행: [자동 실행으로 만들기]를 누르면 클로드 · 코덱스 단계를 Jin 이 직접 실행해요(구독 사용량을 써요).")
             else:
                 lines.append("자동 실행: 지금은 쓸 수 없어요 — %s." % why)
         rows.append([("취소", "new:%s:no" % nonce)])

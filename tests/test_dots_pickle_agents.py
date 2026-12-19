@@ -55,7 +55,7 @@ class AgentChoicesTest(unittest.TestCase):
         for agent_id in APP_AGENTS:
             self.assertIn(agent_id, rooms.AGENT_IDS)
             self.assertNotIn(agent_id, rooms.CLI_AGENTS)
-        self.assertEqual(rooms.CLI_AGENTS, ("claude", "codex", "codex2", "codex3"))
+        self.assertEqual(rooms.CLI_AGENTS, ("claude", "codex", "codex2", "codex3", "muse"))
 
     def test_room_can_be_created_with_dots_or_pickle_step(self):
         tmp = tempfile.mkdtemp(prefix="jin-dots-room-")

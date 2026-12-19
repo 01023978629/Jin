@@ -418,6 +418,7 @@ class PickleDrive:
             except Exception:                       # noqa: BLE001 — 사이에 답이 와서 단계가 넘어갔을 수 있습니다
                 continue
             text = rewrite_answer_hint(mask_copy(text), base)
+            text = "피클 AI 와 레몬 AI 가 협업 중이니, 이 일은 피클과 레몬 둘 다 함께 하세요(피클이 나누고 레몬도 실제로 맡아 하기).\n" + text
             if not text.endswith("\n"):
                 text += "\n"
             dest = req_dir / (base + ".request.md")

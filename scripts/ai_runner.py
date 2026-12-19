@@ -79,6 +79,7 @@ AGENT_ACCOUNTS = {
     "codex":  {"label": "코덱스1", "cli": "codex", "home": ".codex"},
     "codex2": {"label": "코덱스2", "cli": "codex", "home": ".codex-2"},
     "codex3": {"label": "코덱스3", "cli": "codex", "home": ".codex-3"},
+    "muse":   {"label": "뮤즈", "cli": "muse", "home": ""},
     # 앱에서 답을 받는 계정 — CLI 가 없어 부르지 않고, 지시를 그 에이전트 수신함(작업방)으로 넘깁니다.
     "dots1":   {"label": "다츠1", "cli": "", "home": "", "app": "dots1"},
     "dots2":   {"label": "다츠2", "cli": "", "home": "", "app": "dots2"},
@@ -387,9 +388,15 @@ def _communicate_cli(p, prompt, timeout, stop, answer_limit):
         remaining = min(started + timeout, deadline) - now
         if remaining <= 0:
             stop()
-            p.wait()
+            end = time.monotonic() + 0.5
+            try:
+                p.wait(timeout=0.5)
+            except subprocess.TimeoutExpired as exc:
+                record_swallowed_error("ai_runner.stop_delay", exc)
             for thread in threads:
-                thread.join()
+                thread.join(timeout=max(0, end - time.monotonic()))
+            if any(t.is_alive() for t in threads):
+                record_swallowed_error("ai_runner.pipe_delay", TimeoutError("CLI 출력 통로 정리 지연"))
             if deadline < started + timeout:
                 return 124, "", "멈춤 — %d분 동안 출력 없음" % minutes
             return 124, "", "%d초 제한을 넘겨 중단했습니다" % timeout
@@ -403,7 +410,7 @@ def _communicate_cli(p, prompt, timeout, stop, answer_limit):
     return p.returncode, out.strip(), err.strip()
 
 
-def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0):
+def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0, on_started=None):
     t0 = time.time()
     e = dict(os.environ)
     e.update(env or {})
@@ -412,6 +419,11 @@ def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0)
         if input_text is not None:
             from cli_process import cli_process
             with cli_process(args, cwd, e) as (cli, stop):
+                if on_started:
+                    try:
+                        on_started()
+                    except Exception as exc:
+                        record_swallowed_error("ai_runner.on_started", exc)
                 rc, out, err = _communicate_cli(cli, input_text, timeout, stop, answer_limit)
             return rc, out, err, round((time.time() - t0) * 1000)
         p = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.DEVNULL,
@@ -541,13 +553,15 @@ def normalize_agent_accounts(value) -> dict:
         return {}
     return {team: account for team, account in value.items()
             if isinstance(team, str) and 1 <= len(team) <= 32
-            and isinstance(account, str) and account in AGENT_ACCOUNTS}
+            and isinstance(account, str) and account in AGENT_ACCOUNTS and (account != "muse" or team == "meta")}
 
 
 def account_for(executor="", executor_who="", accounts=None) -> str:
     accounts = normalize_agent_accounts(accounts)
     if isinstance(executor, str) and executor in accounts:
         return accounts[executor]
+    if executor == "meta":
+        return "muse"
     return WHO_ACCOUNT.get((executor_who or "").strip(), "none")
 
 
@@ -566,7 +580,79 @@ def app_agent_id(account) -> str:
     return AGENT_ACCOUNTS.get(_account_id(account), {}).get("app") or ""
 
 
-def resolve_agent(account) -> dict:
+def batch_args(args):
+    exe = args[0]
+    if os.name == "nt" and str(exe).lower().endswith((".cmd", ".bat")):
+        # /s /c가 바깥 한 쌍만 벗기도록 완성한 명령줄을 Popen에 그대로 넘깁니다.
+        if any(any(c in str(arg) for c in '"\r\n%') for arg in args):
+            raise ValueError("배치 파일 인자에 지원하지 않는 문자가 있습니다")
+        command = " ".join(f'"{arg}"' for arg in args)
+        return f'cmd /d /s /c "{command}"'
+    return args
+
+
+_muse_lock = threading.Condition()
+_muse_busy = False
+_muse_cache = ("", 0, "")
+MUSE_LOGIN = "뮤즈 로그인 필요 — 대표님이 터미널에서 muse login"
+
+
+def muse_executable():
+    exe = shutil.which("muse")
+    if exe:
+        return exe
+    local = os.getenv("LOCALAPPDATA")
+    if local:
+        path = Path(local) / "Programs" / "muse" / "muse.cmd"
+        if path.is_file():
+            return str(path)
+    return ""
+
+
+def _probe_muse(exe):
+    """usage 원문은 저장하거나 화면에 보내지 않습니다."""
+    global _muse_cache, _muse_busy
+    reason = "뮤즈 로그인 상태 확인 불가"
+    try:
+        args = batch_args([exe, "usage"])
+        rc, out, err, _ = run_cmd(args, ROOT, timeout=5, env={"NO_COLOR": "1"}, input_text="")
+        if "not logged in" in (out + err).lower():
+            reason = MUSE_LOGIN
+        elif rc == 0 and out.strip():
+            reason = ""
+    except ValueError:
+        reason = "뮤즈 실행 경로 확인 필요"
+    except OSError as exc:
+        record_swallowed_error("ai_runner.muse_usage", exc)
+    finally:
+        with _muse_lock:
+            _muse_cache = (exe, time.monotonic() + 30, reason)
+            _muse_busy = False
+            _muse_lock.notify_all()
+
+
+def muse_reason(exe, wait=True):
+    global _muse_busy
+    if not exe:
+        return "뮤즈 코드가 설치돼 있지 않아요"
+    with _muse_lock:
+        while True:
+            previous, until, reason = _muse_cache
+            if previous == exe and time.monotonic() < until:
+                return reason
+            if not _muse_busy:
+                _muse_busy = True
+                try:
+                    threading.Thread(target=_probe_muse, args=(exe,), daemon=True).start()
+                except RuntimeError:
+                    _muse_busy = False
+                    return "뮤즈 로그인 상태 확인 불가"
+            if not wait:
+                return "뮤즈 로그인 상태 확인 중"
+            _muse_lock.wait()
+
+
+def resolve_agent(account, *, wait=True) -> dict:
     account = _account_id(account)
     config = AGENT_ACCOUNTS[account]
     label, cli = config["label"], config["cli"]
@@ -579,6 +665,11 @@ def resolve_agent(account) -> dict:
         return agent
     if not cli:
         agent["reason"] = "이 팀에는 부를 AI 계정이 정해져 있지 않습니다"
+        return agent
+    if cli == "muse":
+        agent["exe"] = muse_executable()
+        agent["reason"] = muse_reason(agent["exe"], wait)
+        agent["ready"] = not agent["reason"]
         return agent
     agent["exe"] = shutil.which(cli) or ""
     if not agent["exe"]:
@@ -821,7 +912,7 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
     cli_name = ""
     mode = "local-check"
     rc = 0
-    agent = resolve_agent(account) if allow_live else None
+    agent = resolve_agent(account) if allow_live and account != "muse" else None
     if agent and agent["ready"] and agent.get("cli"):
         mode = "live-cli"
         cli_name = agent["cli"]
@@ -1469,7 +1560,7 @@ def _doctor(adapters):
 
 
 def _cli_check(allow_live=True):
-    """AI 계정 준비 상태 — 실행 파일과 로그인 파일이 있는지만 봅니다. CLI 에 일을 시키지 않습니다."""
+    """AI 계정 준비 상태만 확인합니다. 뮤즈는 usage 결과를 잠시 재사용합니다."""
     off = "" if allow_live else " · 실제 AI 실행은 꺼져 있음"
     found = []
     checks = []

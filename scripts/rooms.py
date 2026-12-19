@@ -71,6 +71,7 @@ AGENTS = [
     {"id": "codex", "name": "코덱스1", "short": "코1", "where": "코덱스 앱 · 첫째 GPT 계정", "cli": True},
     {"id": "codex2", "name": "코덱스2", "short": "코2", "where": "코덱스 앱 · 둘째 GPT 계정", "cli": True},
     {"id": "codex3", "name": "코덱스3", "short": "코3", "where": "코덱스 앱 · 셋째 GPT 계정", "cli": True},
+    {"id": "muse", "name": "뮤즈", "short": "뮤", "where": "메타 뮤즈 코드 · 이 PC", "cli": True},
     {"id": "dots1", "name": "다츠1", "short": "다1", "where": "코덱스1 앱 '다츠'"},
     {"id": "dots2", "name": "다츠2", "short": "다2", "where": "코덱스2 앱 '다츠'"},
     {"id": "dots3", "name": "다츠3", "short": "다3", "where": "코덱스3 앱 '다츠'"},
@@ -82,6 +83,13 @@ AGENTS = [
 AGENT_IDS = [a["id"] for a in AGENTS]
 AGENT_NAME = {a["id"]: a["name"] for a in AGENTS}
 CLI_AGENTS = tuple(a["id"] for a in AGENTS if a.get("cli"))
+
+
+def auto_run_note(steps):
+    names = dict.fromkeys(AGENT_NAME[s["agent"]] for s in steps if s.get("agent") in CLI_AGENTS)
+    return " · ".join(names) + " 단계 자동 실행" if names else "자동 실행 대상 단계 없음"
+
+
 AUTO_NOTE_MAX = 300         # 자동 실행 실패 이유를 남기는 길이
 
 # 기존 팀 사슬(클로드 → 코덱스1 → 코덱스2 → 피클)과 같은 순서
@@ -483,7 +491,7 @@ class RoomStore:
             self._message(room, "관리자", step_list[0]["agent"], room["request"], "request")
             self._activity(room, "작업방을 만들었어요 (%s%s%s)%s" % (
                 "단계마다 승인" if approval == "each" else "자동 진행",
-                " · 클로드 · 코덱스 단계 자동 실행" if room["autoRun"] else "",
+                " · " + auto_run_note(step_list) if room["autoRun"] else "",
                 " · 이 PC 에서만 — 텔레그램으로 보내지 않음" if room.get("pcOnly") else "",
                 " — %s 에서" % origin if origin else ""))
             if new_card and card is None:
@@ -869,7 +877,7 @@ class RoomStore:
                 step = self.current(room)
                 if step is not None and (step.get("auto") or {}).get("state") != "held":
                     step.pop("auto", None)
-                self._activity(room, "자동 실행 " + ("켬 — 클로드 · 코덱스 단계는 Jin 이 직접 실행해요" if on else "끔"))
+                self._activity(room, "자동 실행 " + ("켬 — " + auto_run_note(room["steps"]) if on else "끔"))
                 self._save(doc)
             return self.room_view(room)
 

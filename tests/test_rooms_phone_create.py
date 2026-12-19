@@ -373,7 +373,10 @@ class PhoneCreateTest(unittest.TestCase):
         self.say("/새방 피클만\n단계: 피클2 > 피클1\n본문")                 # 클로드 · 코덱스가 없으면 버튼도 없음
         self.assertEqual([t for t, _ in self.buttons()], ["만들기", "취소"])
         self.assertNotIn("자동 실행", self.texts()[-1])
+        self.say("/새방 뮤즈 방\n단계: 뮤즈\n본문")
+        self.assertIn("요금이 발생", self.texts()[-1])
         self.say("/새방 자동 방\n본문")
+        self.assertNotIn("뮤즈", self.texts()[-1])
         self.assertEqual([t for t, _ in self.buttons()], ["만들기", "자동 실행으로 만들기", "취소"])
         self.assertIn("구독 사용량", self.texts()[-1])
         self.assertEqual(self.tap(self.button("자동 실행으로 만들기")), "만들었어요")
