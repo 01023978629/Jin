@@ -389,6 +389,7 @@ class AgentSettingsServerTest(unittest.TestCase):
         error.assert_called_once()
         self.assertEqual(error.call_args.args[:2], (403, "local_only"))
 
+    @patch.object(server.HEAVY, "memory", lambda: (50, 50))  # 시험 PC의 메모리 대기 제외
     def test_run_command_action_passes_saved_account_and_timeout(self):
         item = {"id": "fake-command", "text": "점검", "executor": "promo", "executor_who": "코덱스1"}
         for settings, account, seconds in (({}, "codex", 600),

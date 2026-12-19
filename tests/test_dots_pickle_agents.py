@@ -126,6 +126,7 @@ class NoCliTest(unittest.TestCase):
                 self.assertTrue(doc["summary"].endswith("%s에게 넘김(앱에서 답 받기)" % label))
 
 
+@patch.object(server.HEAVY, "memory", lambda: (50, 50))  # 시험 PC의 메모리 대기 제외
 class InboxHandoffTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.mkdtemp(prefix="jin-dots-handoff-")
