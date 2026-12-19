@@ -161,6 +161,7 @@ import http_rooms
 import doc_convert
 import keepawake
 import heavy_queue
+import muse_review
 from build_live_state import TEAMS
 import keeper
 import routines
@@ -275,7 +276,7 @@ SOURCE_MARKERS = [
 
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
-DENY_DIRS = {("data", "atlas"), ("data", "convert-cache"), ("data", "room-attachments"),
+DENY_DIRS = {("data", "muse-reviews"), ("data", "atlas"), ("data", "convert-cache"), ("data", "room-attachments"),
              ("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
              ("data", "rooms-work"), ("data", "backups"), ("data", "install-logs"), ("data", "routine-prompts")}
 DENY_NAMES = {"attach.local.json", "attach.local.json.tmp", "worker.lock", ".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
@@ -1765,6 +1766,10 @@ class CommandWorker(threading.Thread):
         while not STOP.is_set():
             did = False
             try:
+                MUSE_REVIEWS.poll()
+            except Exception as exc:
+                record_swallowed_error("muse_review", exc)
+            try:
                 item = claim_next()
                 if item:
                     self.current = item.get("id") or ""
@@ -1830,6 +1835,9 @@ def _room_run_settings():
     settings = load_runtime()["settings"]
     return {"allow": settings.get("allowLiveCli") is True, "timeout": settings.get("cliTimeoutSec"),
             "stall": settings.get("cliStallMin"), "museModel": settings.get("museModel", "")}
+
+
+MUSE_REVIEWS = muse_review.Reviews(DATA, HEAVY, _room_run_settings, write_json)
 
 
 def _room_run_called(account):
@@ -2392,6 +2400,11 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                     "Content-Security-Policy": "sandbox allow-scripts; frame-ancestors 'none'; connect-src 'none'",
                     "Referrer-Policy": "no-referrer"})
             return self._err(405, "method", "허용되지 않은 요청입니다")
+        if path == "/api/muse-review" and method == "GET":
+            return self._json(MUSE_REVIEWS.view(self._this_pc))
+        if path == "/api/muse-review/settings" and method == "POST":
+            MUSE_REVIEWS.update(self._body())
+            return self._json(MUSE_REVIEWS.view(True))
         if path == "/api/phone-view":
             return self._api_phone_view(method)
         if path == "/api/account-usage" and method == "GET":

@@ -595,6 +595,7 @@ def batch_args(args):
 _muse_lock = threading.Condition()
 _muse_busy = False
 _muse_cache = ("", 0, "")
+MUSE_NO_PLAN = "뮤즈 요금제 없음 — 대표님이 요금제를 고르면 켜져요"
 MUSE_LOGIN = "뮤즈 로그인 필요 — 대표님이 터미널에서 muse login"
 
 
@@ -615,12 +616,29 @@ def _probe_muse(exe):
     global _muse_cache, _muse_busy
     reason = "뮤즈 로그인 상태 확인 불가"
     try:
-        args = batch_args([exe, "usage"])
-        rc, out, err, _ = run_cmd(args, ROOT, timeout=5, env={"NO_COLOR": "1"}, input_text="")
-        if "not logged in" in (out + err).lower():
-            reason = MUSE_LOGIN
-        elif rc == 0 and out.strip():
-            reason = ""
+        for flags in (["--json"], []):
+            args = batch_args([exe, "usage", *flags])
+            rc, out, err, _ = run_cmd(args, ROOT, timeout=15, env={"NO_COLOR": "1"}, input_text="")
+            message = (out + err).lower()
+            if "not logged in" in message:
+                reason = MUSE_LOGIN
+                break
+            if "no_allowance" in message or "no subscription allowance" in message:
+                reason = MUSE_NO_PLAN
+                break
+            if rc == 124:
+                break
+            if rc or not out.strip():
+                continue
+            try:
+                usage = json.loads(out)
+            except ValueError:
+                if not flags and not out.lstrip().startswith(("{", "[")):
+                    reason = ""
+                continue
+            if isinstance(usage, dict):
+                reason = MUSE_NO_PLAN if usage.get("allowance") is None else ""
+                break
     except ValueError:
         reason = "뮤즈 실행 경로 확인 필요"
     except OSError as exc:

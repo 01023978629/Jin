@@ -69,6 +69,26 @@ class MuseTest(unittest.TestCase):
             self.assertTrue(ai_runner.resolve_agent("muse")["ready"])
             self.assertEqual(run.call_args.args[0], ["fake-muse", "usage"])
 
+    def test_usage_without_plan_blocks_room(self):
+        for output in ('{"allowance":null,"reason":"no_allowance"}', '{"allowance":null}', '{}',
+                       "No subscription allowance (no_allowance)"):
+            with patch.object(ai_runner, "muse_executable", return_value="fake-muse"), \
+                    patch.object(ai_runner, "_muse_cache", ("", 0, "")), \
+                    patch.object(ai_runner, "run_cmd", return_value=(0, output, "", 1)) as run:
+                result = rooms_runner.execute("muse", "시험", 60, ".")
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["reason"], "뮤즈 요금제 없음 — 대표님이 요금제를 고르면 켜져요")
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0], ["fake-muse", "usage", "--json"])
+                self.assertEqual(run.call_args.kwargs["timeout"], 15)
+
+    def test_usage_text_fallback_no_plan(self):
+        with patch.object(ai_runner, "_muse_cache", ("", 0, "")), \
+                patch.object(ai_runner, "run_cmd", side_effect=[
+                    (2, "", "unknown flag", 1), (0, "No subscription allowance", "", 1)]) as run:
+            self.assertEqual(ai_runner.muse_reason("fake-muse"), ai_runner.MUSE_NO_PLAN)
+            self.assertEqual(run.call_args.args[0], ["fake-muse", "usage"])
+
     def test_prompt_file_stdout_cleanup_and_exit_codes(self):
         agent = dict(cli="muse", exe="fake-muse", ready=True, label="뮤즈", env={})
         paths = []

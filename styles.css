@@ -3348,3 +3348,5 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
   .mm-heading {font-size:12px}
   .tabbar .tab-item {min-width:0;padding-inline:0;font-size:11px;white-space:nowrap}
 }
+#muse-review summary { cursor: pointer; padding: 10px 0; font-size: 13px; font-weight: 600; }
+#muse-review pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; font: inherit; line-height: 1.65; }
