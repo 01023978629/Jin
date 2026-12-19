@@ -244,7 +244,8 @@ def check_kakaobot():
     if s.get("state") == "off":
         hint = "바탕화면 '카톡봇 켜기·끄기' 아이콘이나 '카톡봇 관리' 창에서 켤 수 있습니다"
     elif not s.get("paused") and (s.get("roomsErr") or s.get("reason")):
-        status = FAIL if s.get("roomsErr") and s["roomsErr"] == s.get("rooms") else WARN
+        # PC 카카오톡 상태는 모든 방에 영향을 줘도 허브 자체의 장애가 아닙니다.
+        status = WARN
         hint = {
             "카톡 숨김·잠김": "PC에서 카카오톡 본 창을 열어 주세요(잠겨 있으면 비밀번호로 풀기) — 방을 하나씩 열 필요 없음",
             "검색에 다른 방": "검색에서 다른 방이 먼저 열려요. PC 카톡에서 읽기 오류 난 방 창을 열어 두면 다시 읽습니다",
