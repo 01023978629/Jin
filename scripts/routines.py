@@ -1,5 +1,6 @@
 """KST 반복 예약. 서버의 런타임 설정과 실행 경로는 호출자가 연결합니다."""
 
+import hashlib
 import json
 import os
 import queue
@@ -24,7 +25,7 @@ MAX_TIMEOUT_MIN = float.fromhex("0x1.fffffffffffffp+1023") / 60
 TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 CONFIG_SCHEMA = "jin-routines/1"
 STATE_SCHEMA = "jin-routine-state/1"
-LABELS = dict(pending="대기", sent="넘김", running="실행 중", done="완료",
+LABELS = dict(display="표시만", pending="대기", sent="넘김", running="실행 중", done="완료",
               failed="실패", timeout="시간 초과", missed="놓침", skipped="건너뜀")
 ACTIVE = {"pending", "sent", "running"}
 ITEM_FIELDS = ("id", "title", "time", "rule", "team", "enabled", "model", "timeoutMin", "promptFile")
@@ -140,6 +141,8 @@ def display_days(items, runs, anchor, today):
                 continue
             record = records.get(item["id"])
             status = ("pending" if day >= today else "") if record is None else record["status"]
+            if item["team"] == "jin":
+                record, status = None, "display"
             label = LABELS.get(status, "")
             rows.append(dict(
                 {k: item[k] for k in ("id", "title", "time", "team", "enabled")},
@@ -174,7 +177,30 @@ def read_snapshot(data_dir, anchor, now):
               if r.get("at") or r.get("updatedAt")]
     recent = sorted(reversed(recent), key=lambda r: r.get("at") or r["updatedAt"], reverse=True)
     return dict(items=display_items(items), days=display_days(items, runs, anchor, now.date()),
-                recent=recent[:20])
+                recent=recent[:20], lastById=last_results(state, valid, recent))
+
+
+def last_results(state, valid, recent):
+    # 정리 전 상세 기록이 남아 있는 구버전 파일도 즉시 표시합니다.
+    last = {}
+    for record in recent:
+        rid = record["id"]
+        if rid in valid and valid[rid][1]["team"] != "jin":
+            last.setdefault(rid, {k: record[k] for k in RECORD_FIELDS if k in record})
+    for rid, record in state.get("archivedLast", {}).items():
+        if rid in last or rid not in valid or valid[rid][1]["team"] == "jin" or not isinstance(record, dict):
+            continue
+        day = record.get("date")
+        if isinstance(day, str):
+            clean = _snapshot_records({day: {rid: record}}, valid)
+            if day in clean:
+                last[rid] = clean[day][rid]
+    return last
+
+
+def job_digest(item, prompt):
+    payload = json.dumps([item, prompt], sort_keys=True).encode()
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _snapshot_records(dates, valid):
@@ -192,7 +218,7 @@ def _snapshot_records(dates, valid):
             continue
         for key, record in records.items():
             rid = key.split(":", 1)[0]
-            if rid not in valid or not isinstance(record, dict):
+            if rid not in valid or valid[rid][1]["team"] == "jin" or not isinstance(record, dict):
                 continue
             status = record.get("status")
             if not isinstance(status, str) or status not in LABELS:
@@ -281,6 +307,10 @@ def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows, stall_sec=1200
             return status, None if status == "timeout" or stop.is_set() else proc.returncode, output.read()
 
 
+class DisplayOnly(Exception):
+    pass
+
+
 class AlreadyRunning(Exception):
     pass
 
@@ -310,6 +340,8 @@ class Routines:
         self.which = which
         self.lock = threading.RLock()
         self.jobs = queue.Queue()
+        self.recover = []
+        self.read_only = False
         self.worker = None
         self.busy = threading.Event()
         self.wake_pc = wake_pc
@@ -348,11 +380,26 @@ class Routines:
     @staticmethod
     def _pruned_state(state, now):
         cutoff = (now.date() - 30 * DAY).isoformat()
-        return dict(state, **{
-            group: {day: records for day, records in state[group].items()
-                    if day >= cutoff or any(r["status"] in ACTIVE for r in records.values())}
-            for group in ("runs", "manual")
-        })
+        result = dict(state)
+        for group in ("runs", "manual"):
+            dates = result[group] = dict(state[group])
+            for day, records in state[group].items():
+                if day >= cutoff or any(r["status"] in ACTIVE for r in records.values()):
+                    continue
+                del dates[day]
+                if group == "runs":
+                    # 날짜별 상세와 달리 자동 전달 방지 키에는 만료일이 없습니다.
+                    processed = result.get("processed", {})
+                    ids = sorted(set(processed.get(day, ())).union(records))
+                    result["processed"] = {**processed, day: ids}
+                for record in records.values():
+                    if record["team"] == "jin":
+                        continue
+                    rid = record["id"]
+                    if record["at"] >= result.get("archivedLast", {}).get(rid, {}).get("at", ""):
+                        saved = {k: record[k] for k in RECORD_FIELDS if k in record}
+                        result["archivedLast"] = {**result.get("archivedLast", {}), rid: saved}
+        return result
 
     def _save_state(self, state, now):
         state = self._pruned_state(state, now)
@@ -361,8 +408,9 @@ class Routines:
         self.state = state
 
     def _load_state(self, now, *, read_only=False):
-        if self.state is not None:
+        if self.state is not None and not self.read_only:
             return
+        self.read_only = read_only
         try:
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -375,9 +423,14 @@ class Routines:
             self.state = state
             return
         changed = False
+        pending = []
         for group in ("runs", "manual"):
             for records in state[group].values():
                 for record in records.values():
+                    if (group == "runs" and record["team"] == "claude" and record["status"] == "pending"
+                            and not record.get("startedAt") and record.get("runId")):
+                        pending.append(record)
+                        continue
                     orphan_claude = record["team"] == "claude" and record["status"] in ("pending", "running")
                     orphan_room = record["team"] == "pickle1" and record["status"] == "sent" and not record.get("roomId")
                     if orphan_claude or orphan_room:
@@ -388,6 +441,26 @@ class Routines:
             self._save_state(state, now)
         else:
             self.state = state
+
+        self.recover = pending
+
+    def _recover_pending(self, valid, now):
+        # 조회로는 실행하지 않습니다. 소유자의 첫 tick에서만 대기열을 복원합니다.
+        for record in self.recover.copy():
+            day = record["date"]
+            due = datetime.fromisoformat(day + "T" + record["time"]).replace(tzinfo=KST)
+            if now < due:
+                continue
+            current = valid.get(record["id"])
+            item = current[1] if current else None
+            if now - due > LATE:
+                self._put(self._set_status(dict(record), "missed", now), now)
+            elif (not item or not item["enabled"] or item["team"] != "claude"
+                  or item["time"] != record["time"] or not matches(item["rule"], due.date())):
+                self._put(self._set_status(dict(record), "skipped", now, "예약 변경"), now)
+            else:
+                self._dispatch(item, day, now, resume=record)
+            self.recover.remove(record)
 
     @staticmethod
     def _set_status(record, status, now, reason="", **extra):
@@ -451,14 +524,14 @@ class Routines:
             raise ValueError("프롬프트 경로 오류")
         return target.read_text(encoding="utf-8")
 
-    def _dispatch(self, item, day, now, *, manual=False, status="pending", reason=""):
+    def _dispatch(self, item, day, now, *, manual=False, status="pending", reason="", resume=None):
         stamp = now.isoformat(timespec="seconds")
         record = {key: item[key] for key in ("id", "title", "time", "team", "model")}
         record.update(date=day, manual=manual, at=stamp)
         if status != "pending":
             return self._put(self._set_status(record, status, now, reason), now)
-        if item["team"] == "jin":
-            return self._put(self._set_status(record, "done", now, "표시만", finishedAt=stamp), now)
+        if resume:
+            record = dict(resume)
         try:
             if item["team"] == "claude":
                 _, reason = self._claude_target(item)
@@ -470,7 +543,11 @@ class Routines:
                 return self._put(self._set_status(record, "skipped", now, "프롬프트 파일 없음"), now)
             if item["team"] == "claude":
                 run_id = "routine-%s-%s-%s" % (now.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:12], item["id"][:27])
-                claimed = self._put(self._set_status(dict(record), "pending", now, claimedAt=stamp, runId=run_id), now)
+                digest = job_digest(item, prompt)
+                if resume and resume.get("jobDigest", digest) != digest:
+                    return self._put(self._set_status(record, "skipped", now, "예약 변경"), now)
+                claimed = resume or self._put(self._set_status(dict(record), "pending", now,
+                                                               claimedAt=stamp, runId=run_id, jobDigest=digest), now)
                 if self.worker is None:
                     worker = threading.Thread(target=self._work, name="jin-routine-claude", daemon=True)
                     worker.start()
@@ -538,15 +615,18 @@ class Routines:
                 self._put(self._set_status(record, "skipped", now, reason), now)
             return
 
-        started = now.isoformat(timespec="seconds")
+        args = claude_command(executable, item["model"], os.name == "nt")
+        stall = self.settings().get("cliStallMin", 20)
+        if type(stall) is not int or stall <= 0:
+            stall = 20
         with self.lock:
+            if self.stop.is_set():
+                return
+            now = self._now()
+            started = now.isoformat(timespec="seconds")
             self._put(self._set_status(dict(record), "running", now, startedAt=started), now)
         t0 = time.monotonic()
         try:
-            args = claude_command(executable, item["model"], os.name == "nt")
-            stall = self.settings().get("cliStallMin", 20)
-            if type(stall) is not int or stall <= 0:
-                stall = 20
             status, code, output = self.runner(args, cwd=item["cwd"], prompt=prompt,
                                                 timeout=item["timeoutMin"] * 60,
                                                 stop=self.stop, kill_windows=self.kill_windows, stall_sec=stall * 60)
@@ -590,6 +670,7 @@ class Routines:
             if pruned != self.state:
                 self._save_state(pruned, now)
             _, valid = self._config()
+            self._recover_pending(valid, now)
             today = now.date()
             enabled = sorted(item["id"] for _, item in valid.values() if item["enabled"])
             # 마지막 확인 이후 절전·종료 중 지난 날짜만 복구합니다.
@@ -601,9 +682,10 @@ class Routines:
                 day = today - offset * DAY
                 key = day.isoformat()
                 for _, item in ordered:
-                    if not item["enabled"] or not matches(item["rule"], day):
+                    if item["team"] == "jin" or not item["enabled"] or not matches(item["rule"], day):
                         continue
-                    if item["id"] in self.state["runs"].get(key, {}):
+                    if (item["id"] in self.state["runs"].get(key, {})
+                            or item["id"] in self.state.get("processed", {}).get(key, ())):
                         continue
                     due = datetime.fromisoformat(key + "T" + item["time"]).replace(tzinfo=KST)
                     age = now - due
@@ -650,6 +732,8 @@ class Routines:
             if rid not in valid:
                 raise UnknownRoutine
             _, item = valid[rid]
+            if item["team"] == "jin":
+                raise DisplayOnly
             self._load_state(now)
             self._poll_rooms(now)
             if self._active(rid):
@@ -677,16 +761,21 @@ class Routines:
             for item in items:
                 if matches(item["rule"], now.date()):
                     record = dict(item, status="pending", statusLabel=LABELS["pending"], reason="", manual=False)
-                    record.update(scheduled.get(item["id"], {}))
+                    if item["team"] == "jin":
+                        record.update(status="display", statusLabel=LABELS["display"])
+                    else:
+                        record.update(scheduled.get(item["id"], {}))
                     today_items.append({key: record[key] for key in TODAY_FIELDS})
             for offset in range(1, 8):
                 day = now.date() + offset * DAY
                 upcoming.append(dict(date=day.isoformat(), weekday=WEEKDAYS[day.weekday()],
                                      items=[{k: i[k] for k in ("id", "title", "time", "team")} for i in items
                                             if i["enabled"] and matches(i["rule"], day)]))
-            recent = sorted(reversed(self._records()), key=lambda r: r["at"], reverse=True) if self.state else []
+            records = self._records() if self.state else []
+            recent = sorted((r for r in reversed(records) if r["team"] != "jin"),
+                            key=lambda r: r["at"], reverse=True)
             return dict(ok=True, readOnly=read_only, now=now.isoformat(timespec="seconds"), pollSec=POLL_SEC,
-                        items=display_items(items),
+                        items=display_items(items), lastById=last_results(self.state or {}, valid, recent),
                         today=dict(date=today, weekday=WEEKDAYS[now.weekday()], items=today_items),
                         upcoming=upcoming,
                         days=display_days(items, self.state["runs"] if self.state else {},

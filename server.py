@@ -2322,6 +2322,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._json(dict(ok=True, id=rid, manual=True, record=ROUTINES.run_now(rid)))
         except routines.UnknownRoutine:
             return self._err(404, "not_found", "없는 반복 예약입니다")
+        except routines.DisplayOnly:
+            return self._err(409, "display_only", "표시 전용 항목은 실행할 수 없습니다")
         except routines.AlreadyRunning:
             return self._err(409, "running", "앞 실행이 아직 돌고 있습니다")
         except Exception as e:

@@ -79,6 +79,48 @@ class RoutineTest(unittest.TestCase):
     def claude(self, rid="demo", **fields):
         return item(rid, **dict(dict(team="claude", cwd=str(self.data), text="텍스트 예시"), **fields))
 
+    def test_display_only_has_no_execution(self):
+        self.write(item(time="21:00"))
+        self.now = self.now.replace(hour=21)
+        scheduler = self.scheduler()
+        scheduler.tick()
+        view = scheduler.view()
+        self.assertEqual(view["today"]["items"][0]["statusLabel"], "표시만")
+        snapshot = routines.read_snapshot(self.data, self.now.date(), self.now)
+        self.assertEqual(snapshot["days"][self.now.weekday()]["items"][0]["status"], "display")
+        with self.assertRaises(routines.DisplayOnly):
+            scheduler.run_now("demo")
+        self.assertEqual(scheduler.view()["recent"], [])
+
+    def test_last_result_survives_recent_limit_and_pruning(self):
+        self.now = self.now.replace(year=2027, month=1, day=1)
+        self.write(item("month", team="pickle1", rule={"monthlyNth": {"weekday": "fri", "nth": 1}}),
+                   item("daily", team="pickle1"))
+        scheduler = self.scheduler()
+        scheduler.tick()
+        self.rooms["r1"] = "done"
+        scheduler.tick()
+        self.rooms["r2"] = "done"
+        for n in range(31):
+            self.now += routines.DAY
+            scheduler.tick()
+        self.assertNotIn("2027-01-01", scheduler.state["runs"])
+        for view in (self.scheduler().view(), routines.read_snapshot(self.data, self.now.date(), self.now)):
+            self.assertEqual(len(view["recent"]), 20)
+            self.assertFalse(any(r["id"] == "month" for r in view["recent"]))
+            self.assertEqual(view["lastById"]["month"]["status"], "done")
+
+    def test_rollback_after_pruning(self):
+        self.write(item(team="pickle1"))
+        self.scheduler().tick()
+        self.rooms["r1"] = "done"
+        self.now += 31 * routines.DAY
+        self.scheduler().tick()
+        self.rooms["r2"] = "done"
+        self.now -= 31 * routines.DAY
+        self.scheduler().tick()
+        self.assertEqual(len(self.calls), 2)
+
     def test_sleep_restart_and_clock_rollback(self):
         self.write(item(team="pickle1", time="23:40", text="예시"))
         self.scheduler().tick()
@@ -95,9 +137,10 @@ class RoutineTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
     def test_read_only_and_manual_history(self):
-        self.write(item())
+        self.write(item(team="pickle1"))
         owner = self.scheduler()
         owner.run_now("demo")
+        self.rooms["r1"] = "done"
         owner.run_now("demo")
         data = self.state.read_bytes()
         self.assertEqual(len(self.scheduler().view(read_only=True)["recent"]), 2)
@@ -198,15 +241,16 @@ class RoutineTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
 
     def test_lateness_and_midnight(self):
-        self.write(item("within", time="08:10"), item("edge", time="08:00"), item("late", time="07:59"),
-                   item("yesterday", time="23:30"))
-        scheduler = self.scheduler()
+        self.write(self.claude("within", time="08:10"), self.claude("edge", time="08:00"), self.claude("late", time="07:59"),
+                   self.claude("yesterday", time="23:30"))
+        scheduler = self.scheduler(runner=lambda *a, **kw: ("done", 0, b""))
         scheduler.tick()
+        scheduler.jobs.join()
         self.assertEqual([self.record(key)["status"] for key in ("within", "edge", "late")],
                          ["done", "done", "missed"])
-        self.assertEqual(self.record("within")["reason"], "표시만")
         self.now += timedelta(hours=14, minutes=40)
         scheduler.tick()
+        scheduler.jobs.join()
         self.assertEqual(self.record("yesterday", day="2026-12-04")["status"], "done")
         self.assertFalse(self.calls)
         self.write()
@@ -277,6 +321,41 @@ class RoutineTest(unittest.TestCase):
         self.assertEqual(scheduler.run_now("demo")["reason"], "일시정지")
         runner.assert_not_called()
 
+    def test_restart_pending_only_once(self):
+        self.write(self.claude("a"), self.claude("b"), self.claude("changed"))
+        first = self.scheduler()
+        first.stop.set()
+        first.tick()
+        state = json.loads(self.state.read_bytes())
+        state["runs"]["2026-12-04"]["a"]["status"] = "running"
+        routines.atomic_json(self.state, state)
+        self.write(self.claude("a"), self.claude("b"), self.claude("changed", text="수정"))
+        runner = unittest.mock.Mock(return_value=("done", 0, b""))
+        owner = self.scheduler(runner=runner)
+        owner.view(read_only=True)
+        owner.view()
+        runner.assert_not_called()
+        self.now += routines.LATE
+        owner.tick()
+        owner.tick()
+        owner.jobs.join()
+        runner.assert_called_once()
+        self.assertEqual(self.record("a")["reason"], "서버 재시작")
+        self.assertEqual(self.record("b")["status"], "done")
+        self.assertEqual(self.record("b")["runId"], state["runs"]["2026-12-04"]["b"]["runId"])
+        self.assertEqual(self.record("changed")["reason"], "예약 변경")
+
+    def test_restart_expired_pending(self):
+        self.write(self.claude())
+        first = self.scheduler()
+        first.stop.set()
+        first.tick()
+        self.now += routines.LATE + timedelta(seconds=1)
+        runner = unittest.mock.Mock()
+        self.scheduler(runner=runner).tick()
+        self.assertEqual(self.record()["status"], "missed")
+        runner.assert_not_called()
+
     def test_orphaned_claims_are_failed_without_retry(self):
         self.write(self.claude("x"), self.claude("y"))
         now = self.now.isoformat()
@@ -313,10 +392,10 @@ class RoutineTest(unittest.TestCase):
         self.write(item(time="24:00"), item("rule", rule={"weekdays": []}), item("team", team="invalid"),
                    item("win", promptFile="C:escape.md"), item("dot", promptFile="a..b.md"),
                    item("slash", promptFile="a/b.md"), item("backslash", promptFile="a\\b.md"),
-                   self.claude("no-prompt", text=""), item("ok"), item("ok"), {"title": "예시"})
+                   self.claude("no-prompt", text=""), item("ok", team="pickle1"), item("ok"), {"title": "예시"})
         scheduler = self.scheduler()
         scheduler.tick()
-        self.assertEqual(self.record("ok")["status"], "done")
+        self.assertEqual(self.record("ok")["status"], "sent")
         self.assertEqual(len(self.errors), 10)
         self.assertTrue(all(k.startswith("routines.item.") and isinstance(e, ValueError) for k, e in self.errors))
 
@@ -363,8 +442,8 @@ class RoutineHttpTest(unittest.TestCase):
             now = datetime.now(routines.KST)
             today = now.date().isoformat()
             stamp = now.isoformat()
-            scheduled = dict(id="demo", title="예시", time="10:00", team="jin", date=today,
-                             manual=False, status="done", statusLabel="완료", reason="표시만",
+            scheduled = dict(id="demo", title="예시", time="10:00", team="pickle1", date=today,
+                             manual=False, status="done", statusLabel="완료", reason="",
                              at=stamp, updatedAt=stamp)
             yesterday = (now.date() - routines.DAY).isoformat()
             past = dict(scheduled, date=yesterday, status="failed", statusLabel="실패", reason="예시 결과",
@@ -388,7 +467,7 @@ class RoutineHttpTest(unittest.TestCase):
                         self.assertEqual(other.json("/api/routines/demo/" + action, "POST", {})[0], 409)
                 finally:
                     other.stop()
-                routines.atomic_json(config, [item(text="SECRET-TEXT", cwd="C:/work/SECRET-CWD", promptFile="x.md"),
+                routines.atomic_json(config, [item(team="pickle1", text="SECRET-TEXT", cwd="C:/work/SECRET-CWD", promptFile="x.md"),
                                               item("bad", time="invalid")])
                 status, doc = srv.json("/api/routines")
                 self.assertEqual(status, 200)
@@ -433,6 +512,11 @@ class RoutineHttpTest(unittest.TestCase):
                 self.assertEqual(srv.json(url + "toggle", "POST", {"enabled": None})[0], 400)
                 self.assertEqual(srv.json(url + "run-now", "POST", [])[0], 400)
                 self.assertEqual(srv.json(url + "run-now", "POST", {}, {"Content-Type": "text/plain"})[0], 403)
+                routines.atomic_json(config, [item("display")])
+                before = state.read_bytes()
+                code, doc = srv.json("/api/routines/display/run-now", "POST", {})
+                self.assertEqual((code, doc["error"]), (409, "display_only"))
+                self.assertEqual(state.read_bytes(), before)
                 code, doc = srv.json("/api/routines/missing/toggle", "POST", {})
                 self.assertEqual((code, doc["error"]), (404, "not_found"))
                 for verb in ("toggle", "run-now"):

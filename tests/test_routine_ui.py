@@ -172,6 +172,9 @@ class RoutineBrowserTest(unittest.TestCase):
         expect(evening).to_contain_text("매일 · 18:30 · 피클1 · x.md")
         expect(card).to_contain_text("매주 월·수·금")
         expect(card).to_contain_text("매달 첫째 금요일")
+        display = card.locator(".routine-row").filter(has_text="매달 첫째 금요일")
+        expect(display.locator(".routine-result")).to_have_text("표시만")
+        expect(display.get_by_role("button", name="지금 실행")).to_be_disabled()
         expect(toggle).to_have_attribute("aria-checked", "true")
         route = self.api.url("/api/routines/evening/")
         with page.expect_response(route + "toggle") as event:

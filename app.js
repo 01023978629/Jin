@@ -907,6 +907,7 @@
 
   function routineStatus(item, dateKey, now) {
     var today = now.slice(0, 10);
+    if (item.team === 'jin') return item.enabled ? ['display', '표시만'] : ['disabled', '꺼짐'];
     if (dateKey <= today && item.hasRecord) {
       return [item.status, item.statusLabel + (item.reason ? ' · ' + item.reason : '')];
     }
@@ -2035,9 +2036,10 @@
     var offline = BK.state !== 'server';
     var disabled = phone || offline || data.readOnly || BK.routinesBusy ? ' disabled aria-disabled="true"' : '';
     var rows = (data.items || []).map(function (item) {
-      var last = (data.recent || []).find(function (record) { return record.id === item.id; });
+      var displayOnly = item.team === 'jin';
+      var last = (data.lastById || {})[item.id] || (data.recent || []).find(function (record) { return record.id === item.id; });
       var stamp = last && (last.at || last.updatedAt);
-      var result = last ? (stamp ? mdLabel(stamp.slice(0, 10)) + ' ' + stamp.slice(11, 16) + ' · ' : '') +
+      var result = displayOnly ? '표시만' : last ? (stamp ? mdLabel(stamp.slice(0, 10)) + ' ' + stamp.slice(11, 16) + ' · ' : '') +
         last.statusLabel + (last.reason ? ' · ' + last.reason : '') : '아직 실행 기록 없음';
       var id = esc(item.id);
       return '<li class="routine-row"><div class="routine-info"><strong>' + esc(item.title) + '</strong>' +
@@ -2047,7 +2049,7 @@
         '<div class="routine-controls"><button type="button" class="switch" role="switch" aria-checked="' + item.enabled +
         '" aria-label="' + esc(item.title + ' 반복 예약') + '" data-act="routine-toggle" data-id="' + id + '"' + disabled + '></button>' +
         '<button type="button" class="btn btn-sm btn-ghost" data-act="routine-run" data-id="' + id + '"' +
-        disabled + '>지금 실행</button></div></li>';
+        (displayOnly ? ' disabled aria-disabled="true"' : disabled) + '>지금 실행</button></div></li>';
     }).join('');
     var hint = phone ? '휴대폰 보기에서는 바꿀 수 없어요 — PC의 Jin 화면에서 해 주세요' :
       data.readOnly ? '큐를 맡은 허브에서만 변경하거나 실행할 수 있어요' :
