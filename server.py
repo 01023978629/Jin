@@ -1530,6 +1530,48 @@ def scheduler_state():
     }
 
 
+def automatic_backup(only_if_due=False):
+    """CYCLE_LOCK 안에서 호출합니다. 별도 프로세스인 doctor와 실패 표시를 공유합니다."""
+    data = RUNTIME_FILE.parent
+    marker = data / "backups" / ".failed"
+    try:
+        if only_if_due and not jin_backup.backup_due(data):
+            return None
+        doc = jin_backup.run_backup(data)
+        if not doc.get("ok"):
+            raise RuntimeError("backup failed")
+        marker.unlink(missing_ok=True)
+        return doc
+    except Exception as exc:
+        record_swallowed_error("backup", exc)
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+        except OSError:
+            pass
+        try:
+            add_log("backup", "상태 자동 백업 실패", type(exc).__name__, ok=False)
+        except OSError:
+            say("[backup] 상태 자동 백업 실패")
+        return {"ok": False}
+
+
+def daily_backup_worker():
+    """시작 즉시 확인하고 실행 중 루프 설정 변경도 반영합니다."""
+    while not STOP.is_set():
+        delay = 60
+        with STATE_LOCK:
+            enabled = normalize_scheduler(load_runtime().get("scheduler"))["enabled"]
+        if not enabled and CYCLE_LOCK.acquire(blocking=False):
+            try:
+                result = automatic_backup(only_if_due=True)
+                if result and not result["ok"]:
+                    delay = 3600
+            finally:
+                CYCLE_LOCK.release()
+        STOP.wait(delay)
+
+
 def run_cycle(reason="auto"):
     """24시 루프 한 사이클 — 동기화 1회 + 지금 단계 점검."""
     if not CYCLE_LOCK.acquire(blocking=False):
@@ -1591,14 +1633,7 @@ def run_cycle(reason="auto"):
         # 30분마다 도는 이 사이클에서 런타임 상태를 자동 백업합니다 (계획 12차).
         # 백업은 실패해도 사이클을 멈추지 않고 /api/health errors 에 남깁니다.
         if jin_backup is not None:
-            try:
-                backup_doc = jin_backup.run_backup(RUNTIME_FILE.parent)
-                result["backup"] = {k: backup_doc.get(k) for k in
-                                    ("ok", "name", "files", "skipped", "removed")}
-            except Exception as e:                       # noqa: BLE001
-                traceback.print_exc()
-                record_swallowed_error("backup", e)
-                add_log("loop", "상태 자동 백업 실패", str(e)[:140], ok=False)
+            result["backup"] = automatic_backup()
         add_log("loop", "24시 루프 사이클 종료", "다음 %s" % (sch["nextAt"][11:16] or "—"),
                 ok=cycle["ok"], ms=cycle["ms"])
         return {"ok": cycle["ok"], "cycle": cycle, "stage": result.get("stage"),
@@ -3041,6 +3076,8 @@ def run_hub(args):
     if not args.no_worker:
         WORKER.start()
         SCHEDULER.start()
+        if jin_backup is not None:
+            threading.Thread(target=daily_backup_worker, name="jin-daily-backup", daemon=True).start()
         add_log("server", "24시 엔진 시작",
                 "큐 워커 + 스케줄러 · %s · %d분 주기" % ("ON" if sch["enabled"] else "OFF",
                                                      sch["sync_interval_min"]))

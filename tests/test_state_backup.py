@@ -52,6 +52,49 @@ class StateBackupTest(unittest.TestCase):
         return d
 
     # ── 백업 ────────────────────────────────────────────────────────────────
+    def worker(self, now, enabled=False):
+        import server
+        self.put_json("runtime-state.json", {"scheduler": {"enabled": enabled}})
+        with patch.object(server, "RUNTIME_FILE", self.data / "runtime-state.json"), \
+                patch.object(server, "STOP") as stop, patch.object(state_backup, "_now_kst", return_value=now):
+            stop.is_set.side_effect = [False, True]
+            server.daily_backup_worker()
+            stop.wait.assert_called_once()
+
+    def test_start_and_daily_boundary(self):
+        start = NOW + timedelta(seconds=45)
+        self.worker(start)
+        self.assertEqual(len(state_backup.list_backups(self.backups)), 1)
+        self.worker(start + timedelta(days=1, seconds=-1))
+        self.assertEqual(len(state_backup.list_backups(self.backups)), 1)
+        self.worker(start + timedelta(days=1))
+        self.assertEqual(len(state_backup.list_backups(self.backups)), 2)
+
+    def test_enabled_loop_owns_backup(self):
+        self.worker(NOW, enabled=True)
+        self.assertFalse(self.backups.exists())
+
+    def test_worker_keeps_seven_day_boundary(self):
+        for days in (8, 7, 2):
+            self.make_backup_dir((NOW - timedelta(days=days)).strftime("%Y%m%d-%H%M"))
+        self.worker(NOW)
+        self.assertEqual([p.name for p in state_backup.list_backups(self.backups)],
+                         ["20261218-2200", "20261216-2200", "20261211-2200"])
+
+    def test_failure_logged_once_and_doctor_recovers(self):
+        import doctor
+        import server
+        with patch.object(doctor, "DATA", self.data), patch.object(server, "add_log") as log, \
+                patch.object(server, "record_swallowed_error"):
+            self.worker(NOW)
+            with patch.object(state_backup, "run_backup", side_effect=OSError):
+                self.worker(NOW + timedelta(days=1))
+            log.assert_called_once()
+            self.assertEqual(doctor.check_backup()["status"], doctor.WARN)
+            self.assertIn("실패", doctor.check_backup()["detail"])
+            self.worker(NOW + timedelta(days=1, hours=1))
+            self.assertFalse((self.backups / ".failed").exists())
+
     def test_backup_skips_missing_and_invalid_json(self):
         self.put_json("rooms.json", {"rooms": []})
         self.put_json("runtime-state.json", {"savedAt": "now"})

@@ -386,9 +386,12 @@ def check_briefing(health=None):
 def check_backup():
     """상태 백업 — 마지막 백업 시각 및 보존 건수 (읽기만 합니다)."""
     bdir = DATA / "backups"
+    if (bdir / ".failed").exists():
+        return _row("backup", "상태 백업", WARN, "최근 자동 백업 실패",
+                    "저장 공간과 쓰기 권한을 확인해 주세요")
     if not bdir.is_dir():
         return _row("backup", "상태 백업", WARN, "백업 폴더 없음",
-                    "python3 scripts/state_backup.py 로 백업을 만들거나 24시 루프를 켜 두세요")
+                    "허브 자동 백업을 확인하거나 python3 scripts/state_backup.py 로 백업을 만들어 주세요")
     valid = []
     for p in bdir.iterdir():
         if not p.is_dir() or not _BACKUP_NAME_RE.match(p.name):
