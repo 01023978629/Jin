@@ -30,6 +30,7 @@ SECRETS = {
     "data/routine-prompts/x.md": MARK + "ROUTINE-PROMPT",
     "data/telegram.json": '{"token": "' + MARK + 'TELEGRAM"}',
     "data/t3.json": '{"note": "' + MARK + 'T3"}',
+    "data/rooms.json.tmp": MARK + "ROOMS-TEMP",
     "data/rooms.json": '{"note": "' + MARK + 'ROOMS", "rooms": []}',
     "data/repo-paths.json": '{"note": "' + MARK + 'PATHS"}',
     "data/ai-runs/run-fake.json": '{"note": "' + MARK + 'AIRUN"}',

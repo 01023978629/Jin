@@ -1,6 +1,7 @@
 """반복 예약 시험. 파일과 작업 폴더는 임시 사본만 사용합니다."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -77,6 +78,85 @@ class RoutineTest(unittest.TestCase):
 
     def claude(self, rid="demo", **fields):
         return item(rid, **dict(dict(team="claude", cwd=str(self.data), text="텍스트 예시"), **fields))
+
+    def test_sleep_restart_and_clock_rollback(self):
+        self.write(item(team="pickle1", time="23:40", text="예시"))
+        self.scheduler().tick()
+        self.now += timedelta(hours=17)
+        scheduler = self.scheduler()
+        scheduler.tick()
+        self.assertEqual(self.record(day="2026-12-04")["status"], "missed")
+        self.now = self.now.replace(hour=23, minute=40)
+        scheduler.tick()
+        self.now -= timedelta(minutes=5)
+        scheduler.tick()
+        self.now += timedelta(minutes=5)
+        self.scheduler().tick()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_read_only_and_manual_history(self):
+        self.write(item())
+        owner = self.scheduler()
+        owner.run_now("demo")
+        owner.run_now("demo")
+        data = self.state.read_bytes()
+        self.assertEqual(len(self.scheduler().view(read_only=True)["recent"]), 2)
+        self.assertEqual(self.state.read_bytes(), data)
+        snapshot = routines.read_snapshot(self.data, self.now.date(), self.now)
+        self.assertEqual(len(snapshot["recent"]), 2)
+
+    def test_room_private_delivery_and_failure(self):
+        import rooms
+        store = rooms.RoomStore(self.data)
+        self.write(item(team="pickle1", text="SECRET-BODY"))
+        scheduler = self.scheduler(create_room=store.create_room)
+        scheduler.tick()
+        rid = self.record()["roomId"]
+        self.assertIn("SECRET-BODY", store.request_text(rid, 1))
+        self.assertNotIn("SECRET-BODY", json.dumps(store.detail(rid)))
+        self.write(item("bad", team="pickle1", text="예시"))
+        scheduler.create_room = unittest.mock.Mock(side_effect=OSError("SECRET-BODY"))
+        scheduler.tick()
+        self.assertEqual(self.record("bad")["status"], "failed")
+        self.assertNotIn("SECRET-BODY", str(self.errors))
+
+    def test_waiting_job_rechecks_age_and_toggle(self):
+        self.write(self.claude(), self.claude("other"))
+        runner = unittest.mock.Mock()
+        scheduler = self.scheduler(runner=runner)
+        scheduler.stop.set()
+        scheduler.tick()
+        scheduler.toggle("other", False)
+        self.now += timedelta(hours=3)
+        for _ in range(2):
+            scheduler._run_job(*scheduler.jobs.get_nowait())
+        self.assertEqual(self.record()["status"], "missed")
+        self.assertEqual(self.record("other")["reason"], "예약 변경")
+        runner.assert_not_called()
+
+    def test_stall_setting_and_busy(self):
+        self.write(self.claude())
+        self.settings["cliStallMin"] = 3
+        logs, busy = [], []
+        def runner(args, **kwargs):
+            self.assertEqual(kwargs["stall_sec"], 180)
+            return "stalled", None, b""
+        scheduler = self.scheduler(runner=runner, log=logs.append,
+                                   wake_pc=lambda: busy.append(scheduler.busy.is_set()))
+        scheduler.tick()
+        scheduler.jobs.join()
+        scheduler.stop.set()
+        scheduler.wait_for_worker()
+        self.assertEqual(busy, [True, False])
+        self.assertEqual(logs, ["멈춤 — 3분 동안 출력 없음"])
+        self.assertEqual(self.record()["status"], "failed")
+        self.assertEqual(self.record()["reason"], logs[0])
+
+    def test_stall(self):
+        result = routines.run_claude([sys.executable, "-c", "import time; time.sleep(8)"],
+            cwd=self.data, prompt="예시", timeout=6, stop=threading.Event(),
+            kill_windows=ai_runner.kill_tree, stall_sec=0.3)
+        self.assertEqual(result[0], "stalled")
 
     def test_rules(self):
         for day in (date(2026, 12, 4), date(2027, 1, 1), date(2027, 2, 5)):
@@ -207,6 +287,9 @@ class RoutineTest(unittest.TestCase):
         routines.atomic_json(self.state, dict(schema=routines.STATE_SCHEMA, runs={day: records}, manual={}))
         runner = unittest.mock.Mock()
         scheduler = self.scheduler(runner=runner)
+        before = self.state.read_bytes()
+        self.assertTrue(self.scheduler().view(read_only=True)["readOnly"])
+        self.assertEqual(self.state.read_bytes(), before)
         scheduler.tick()
         for rid in records:
             rec = self.record(rid)
@@ -289,9 +372,22 @@ class RoutineHttpTest(unittest.TestCase):
             routines.atomic_json(state, dict(schema=routines.STATE_SCHEMA,
                                              runs={today: {"demo": scheduled}, yesterday: {"demo": past}},
                                              manual={}, note="SECRET-STATE"))
-            srv = test_api.ServerProcess(base, worker=False, extra=("--host", "0.0.0.0"))
+            with patch.dict(os.environ, JIN_ROUTINES_OFF="1"):
+                srv = test_api.ServerProcess(base, worker=True, extra=("--host", "0.0.0.0"))
             try:
                 self.assertEqual(srv.json("/api/routines")[1]["items"], [])
+                routines.atomic_json(data / "ai-runs" / "routine-demo.json",
+                                     dict(id="routine-demo", kind="routine", outputTail="SECRET-PART"))
+                code, run = srv.json("/api/runs/routine-demo")
+                self.assertEqual(code, 200)
+                self.assertNotIn("SECRET-", json.dumps(run))
+                other = test_api.ServerProcess(base, worker=True)
+                try:
+                    self.assertTrue(other.json("/api/routines")[1]["readOnly"])
+                    for action in ("run-now", "toggle"):
+                        self.assertEqual(other.json("/api/routines/demo/" + action, "POST", {})[0], 409)
+                finally:
+                    other.stop()
                 routines.atomic_json(config, [item(text="SECRET-TEXT", cwd="C:/work/SECRET-CWD", promptFile="x.md"),
                                               item("bad", time="invalid")])
                 status, doc = srv.json("/api/routines")
@@ -347,5 +443,9 @@ class RoutineHttpTest(unittest.TestCase):
             srv = test_api.ServerProcess(base, worker=False)
             try:
                 self.assertEqual(srv.json(url + "toggle", "POST", {}, {"Content-Type": "text/plain"})[0], 415)
+                before = state.read_bytes()
+                for action in ("toggle", "run-now"):
+                    self.assertEqual(srv.json(url + action, "POST", {})[0], 409)
+                self.assertEqual(state.read_bytes(), before)
             finally:
                 srv.stop()

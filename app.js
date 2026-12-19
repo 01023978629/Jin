@@ -911,7 +911,7 @@
       return [item.status, item.statusLabel + (item.reason ? ' · ' + item.reason : '')];
     }
     if (dateKey < today) return ['', '기록 없음'];
-    if (dateKey > today && !item.enabled) return ['disabled', '꺼짐'];
+    if (!item.enabled) return ['disabled', '꺼짐'];
     if (dateKey > today || item.time > now.slice(11, 16)) return ['scheduled', '예약'];
     return ['pending', '대기'];
   }
@@ -2033,7 +2033,7 @@
     var data = routineData();
     var phone = viewOnly();
     var offline = BK.state !== 'server';
-    var disabled = phone || offline || BK.routinesBusy ? ' disabled aria-disabled="true"' : '';
+    var disabled = phone || offline || data.readOnly || BK.routinesBusy ? ' disabled aria-disabled="true"' : '';
     var rows = (data.items || []).map(function (item) {
       var last = (data.recent || []).find(function (record) { return record.id === item.id; });
       var stamp = last && (last.at || last.updatedAt);
@@ -2050,6 +2050,7 @@
         disabled + '>지금 실행</button></div></li>';
     }).join('');
     var hint = phone ? '휴대폰 보기에서는 바꿀 수 없어요 — PC의 Jin 화면에서 해 주세요' :
+      data.readOnly ? '큐를 맡은 허브에서만 변경하거나 실행할 수 있어요' :
       offline && rows ? 'PC 서버에 연결되면 켜기/끄기 · 지금 실행을 할 수 있어요' : '';
     return '<section class="card routine-card"><div class="card-head"><h2>' + icon('clock') + '반복 예약</h2>' +
       '<span class="sub">매일 · 요일 · 매달 N번째 요일 정한 시각에 담당에게 넘김</span></div>' +
@@ -4296,7 +4297,7 @@
     return bkJson('/api/routines').then(function (doc) {
       if (!doc.ok || version !== BK.routinesVersion) return;
       var old = BK.routines;
-      var changed = !old || JSON.stringify([old.items, old.days, old.recent]) !==
+      var changed = !old || old.readOnly !== doc.readOnly || JSON.stringify([old.items, old.days, old.recent]) !==
         JSON.stringify([doc.items, doc.days, doc.recent]);
       if (!changed && ui.tab === 'loop') changed = old.now.slice(0, 16) !== doc.now.slice(0, 16);
       BK.routines = doc;
@@ -4329,7 +4330,7 @@
       toast(failure, 'alert');
     }).then(function () {
       BK.routinesBusy = false;
-      if (!viewOnly() && BK.state === 'server') {
+      if (!viewOnly() && BK.state === 'server' && !routineData().readOnly) {
         document.querySelectorAll('.routine-controls button').forEach(function (button) {
           button.disabled = false;
           button.removeAttribute('aria-disabled');

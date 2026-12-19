@@ -1,6 +1,7 @@
 """반복 예약의 LIVE 빌드와 실제 백엔드 화면."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -129,7 +130,8 @@ class RoutineBrowserTest(unittest.TestCase):
             "from datetime import datetime\nimport jin_server as server\n"
             f"server.ROUTINES.now = lambda: datetime.fromisoformat({NOW.isoformat()!r})\n"
             "raise SystemExit(server.main())\n", encoding="utf-8")
-        self.api = ServerProcess(self.base, worker=False)
+        with patch.dict(os.environ, JIN_ROUTINES_OFF="1"):
+            self.api = ServerProcess(self.base, worker=True)
         self.addCleanup(self.api.stop)
 
     def open(self, url, **options):

@@ -461,7 +461,8 @@ class RoomStore:
                 room["origin"] = origin        # 어디서 만들었나(화면·텔레그램·카톡 나와의 채팅) — 카톡 알림이 이 값을 봅니다
             if pc_only is True:
                 room["pcOnly"] = True
-            note_pr_refs(room, room["request"])         # 요청 글에 PR 주소 · PR #번호가 있으면 같이 남깁니다
+            if origin != "반복 예약":
+                note_pr_refs(room, room["request"])         # 요청 글에 PR 주소 · PR #번호가 있으면 같이 남깁니다
             self._message(room, "관리자", step_list[0]["agent"], room["request"], "request")
             self._activity(room, "작업방을 만들었어요 (%s%s%s)%s" % (
                 "단계마다 승인" if approval == "each" else "자동 진행",
@@ -1050,7 +1051,11 @@ class RoomStore:
             view["outputs"] = room.get("outputs", [])
             view["activity"] = room.get("activity", [])
             view["currentRequest"] = ""
-            if view["waiting"]:
+            if view["origin"] == "반복 예약":
+                # 전달용 request 파일은 그대로 두고 화면에 보내는 사본만 가립니다.
+                view["request"] = ""
+                view["messages"] = [m for m in view["messages"] if m.get("kind") != "request"]
+            elif view["waiting"]:
                 p = self.request_path(room, st)
                 try:
                     view["currentRequest"] = p.read_text(encoding="utf-8")

@@ -267,7 +267,7 @@ DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox")
 DENY_NAMES = {"worker.lock", ".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
               "keeper-hold.local.json", "keeper-state.local.json", "keeper.log", "keeper.lock",
-              "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
+              "repo-paths.json", "rooms.json", "rooms.json.tmp", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
               "watchdog.json", "watchdog-state.json",                     # 감시 설정 · 마지막 점검 기록
@@ -1761,7 +1761,7 @@ def routine_mask(text, cwd):
 
 ROUTINES = routines.Routines(
     DATA / "routines.local.json", DATA / "routine-state.local.json",
-    settings=lambda: load_runtime()["settings"],
+    settings=lambda: load_runtime()["settings"], wake_pc=lambda: PC.wake(),
     create_room=lambda *args, **kwargs: ROOMS.create_room(*args, **kwargs),
     room_status=routine_room_status, wake_rooms=lambda: rooms_wake(),
     save_run=lambda doc: ai_runner.save_run(doc), mask=routine_mask,
@@ -1777,7 +1777,7 @@ if TELEGRAM is not None:
 
 def pc_working():
     # 명령 AI는 finish_item 안에서, 작업방 AI는 busy가 설정된 동안 실행됩니다.
-    return bool(WORKER.current or (RUNNER and RUNNER.busy) or SYNC_STATE["running"])
+    return bool(WORKER.current or ROUTINES.busy.is_set() or (RUNNER and RUNNER.busy) or SYNC_STATE["running"])
 
 
 PC = keepawake.Monitor(DATA / "keepawake.local.json", pc_working, add_log)
@@ -2256,7 +2256,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         if path == "/api/sync":
             return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
         if path == "/api/routines" and method == "GET":
-            return self._json(ROUTINES.view())
+            return self._json(ROUTINES.view(read_only=_WORKER_LOCK is None))
         if method == "POST":
             routine_action = re.fullmatch(r"/api/routines/([^/]+)/(toggle|run-now)", path)
             if routine_action:
@@ -2312,6 +2312,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             body = self._body()
         except ValueError:
             return self._err(400, "invalid_body", "JSON 객체를 보내 주세요")
+        if _WORKER_LOCK is None:
+            return self._err(409, "no_worker", "큐를 맡은 허브에서만 예약을 변경하거나 실행할 수 있습니다")
         try:
             if action == "toggle":
                 if "enabled" in body and type(body["enabled"]) is not bool:
@@ -2393,7 +2395,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             "watchdog": (WATCHDOG.status() if WATCHDOG is not None else None),
             "briefing": (BRIEFING.status() if BRIEFING is not None else None),
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
-                       "current": WORKER.current, "pollSec": WORKER_POLL},
+                       "current": WORKER.current or ("routine" if ROUTINES.busy.is_set() else ""), "pollSec": WORKER_POLL},
             "scheduler": {"enabled": bool((rt.get("scheduler") or {}).get("enabled")),
                           "nextAt": (rt.get("scheduler") or {}).get("nextAt", ""),
                           "running": SCHED_STATE["running"],
@@ -2836,6 +2838,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         doc = ai_runner.load_run(rid)
         if not isinstance(doc, dict):
             return self._err(404, "not_found", "그 실행 기록을 찾지 못했습니다")
+        if doc.get("kind") == "routine":
+            doc.pop("outputTail", None)  # CLI가 지시문 일부를 그대로 출력할 수 있습니다.
         self._json({"ok": True, "run": doc})
 
     def _api_scheduler(self, method):

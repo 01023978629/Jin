@@ -190,7 +190,8 @@ def _snapshot_records(dates, valid):
             continue
         if not isinstance(records, dict):
             continue
-        for rid, record in records.items():
+        for key, record in records.items():
+            rid = key.split(":", 1)[0]
             if rid not in valid or not isinstance(record, dict):
                 continue
             status = record.get("status")
@@ -204,7 +205,7 @@ def _snapshot_records(dates, valid):
             except UnicodeError:
                 continue
             fields.setdefault("statusLabel", LABELS[status])
-            clean.setdefault(day, {})[rid] = dict(fields, id=rid, date=day, status=status,
+            clean.setdefault(day, {})[key] = dict(fields, id=rid, date=day, status=status,
                                                   manual=record.get("manual") is True)
     return clean
 
@@ -235,7 +236,7 @@ def claude_command(executable, model, windows):
     return args
 
 
-def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows):
+def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows, stall_sec=1200):
     env = dict(os.environ, CI="1", NO_COLOR="1", PYTHONDONTWRITEBYTECODE="1",
                PYTHONIOENCODING="utf-8")
     options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
@@ -244,6 +245,7 @@ def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows):
         stdin.write(prompt.encode("utf-8"))
         stdin.seek(0)
         deadline = time.monotonic() + timeout
+        last_output, size = time.monotonic(), 0
         with subprocess.Popen(args, cwd=cwd, stdin=stdin, stdout=output,
                               stderr=subprocess.STDOUT, env=env, **options) as proc:
             status = "failed"
@@ -252,6 +254,12 @@ def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         status = "timeout"
+                        break
+                    current = os.fstat(output.fileno()).st_size
+                    if current != size:
+                        last_output, size = time.monotonic(), current
+                    elif time.monotonic() - last_output >= stall_sec:
+                        status = "stalled"
                         break
                     try:
                         code = proc.wait(timeout=min(remaining, 0.25))
@@ -284,7 +292,7 @@ class UnknownRoutine(Exception):
 class Routines:
     def __init__(self, config_path, state_path, *, settings, create_room, room_status, wake_rooms,
                  save_run, mask, kill_windows, error, log, stop=None, now=None,
-                 runner=run_claude, which=shutil.which):
+                 runner=run_claude, which=shutil.which, wake_pc=lambda: None):
         self.config_path = Path(config_path)
         self.state_path = Path(state_path)
         self.settings = settings
@@ -303,6 +311,8 @@ class Routines:
         self.lock = threading.RLock()
         self.jobs = queue.Queue()
         self.worker = None
+        self.busy = threading.Event()
+        self.wake_pc = wake_pc
         self.state = None
         self.config_source = None
         self.config_cache = ([], {})
@@ -350,7 +360,7 @@ class Routines:
         atomic_json(self.state_path, state)
         self.state = state
 
-    def _load_state(self, now):
+    def _load_state(self, now, *, read_only=False):
         if self.state is not None:
             return
         try:
@@ -361,6 +371,9 @@ class Routines:
         # 읽을 수 없는 기록을 덮어쓰면 이미 넘긴 예약도 다시 넘기게 됩니다.
         if not isinstance(state, dict) or state.get("schema") != STATE_SCHEMA:
             raise ValueError("반복 예약 상태 형식 오류")
+        if read_only:
+            self.state = state
+            return
         changed = False
         for group in ("runs", "manual"):
             for records in state[group].values():
@@ -388,7 +401,12 @@ class Routines:
         state = dict(self.state)
         dates = state[group] = dict(state[group])
         records = dates[day] = dict(dates.get(day, {}))
-        records[record["id"]] = record
+        rid = record["id"]
+        if record["manual"] and rid in records and records[rid]["status"] not in ACTIVE:
+            # 같은 날 수동 실행을 다시 해도 앞 결과를 보존합니다.
+            previous = records.pop(rid)
+            records[rid + ":" + uuid.uuid4().hex] = previous
+        records[rid] = record
         self._save_state(state, now)
         return record
 
@@ -484,6 +502,8 @@ class Routines:
             except queue.Empty:
                 continue
             try:
+                self.busy.set()
+                self.wake_pc()
                 self._run_job(item, prompt, claimed)
             except Exception as exc:
                 self._report("worker", exc)
@@ -495,11 +515,23 @@ class Routines:
                     except Exception as save_exc:
                         self._report("state", save_exc)
             finally:
+                self.busy.clear()
                 self.jobs.task_done()
+                self.wake_pc()
 
     def _run_job(self, item, prompt, claimed):
         record = dict(claimed)
         now = self._now()
+        if not record["manual"]:
+            due = datetime.fromisoformat(record["date"] + "T" + record["time"]).replace(tzinfo=KST)
+            with self.lock:
+                current = self._config()[1].get(item["id"])
+                if not current or current[1] != item:
+                    self._put(self._set_status(record, "skipped", now, "예약 변경"), now)
+                    return
+                if now - due > LATE:
+                    self._put(self._set_status(record, "missed", now), now)
+                    return
         executable, reason = self._claude_target(item)
         if reason:
             with self.lock:
@@ -512,10 +544,16 @@ class Routines:
         t0 = time.monotonic()
         try:
             args = claude_command(executable, item["model"], os.name == "nt")
+            stall = self.settings().get("cliStallMin", 20)
+            if type(stall) is not int or stall <= 0:
+                stall = 20
             status, code, output = self.runner(args, cwd=item["cwd"], prompt=prompt,
                                                 timeout=item["timeoutMin"] * 60,
-                                                stop=self.stop, kill_windows=self.kill_windows)
+                                                stop=self.stop, kill_windows=self.kill_windows, stall_sec=stall * 60)
             reason = "종료코드 %d" % code if status == "failed" and code is not None else ""
+            if status == "stalled":
+                status, code, reason = "failed", None, "멈춤 — %d분 동안 출력 없음" % stall
+                self.log(reason)
             if status == "failed" and self.stop.is_set():
                 reason = "서버 종료"
         except subprocess.TimeoutExpired as exc:
@@ -534,7 +572,7 @@ class Routines:
             tail = self.mask(tail, item["cwd"])
             self.save_run(dict(id=record["runId"], kind="routine", routineId=item["id"],
                                title=item["title"], team=item["team"], model=item["model"],
-                               status=status, ok=status == "done", exitCode=code, durationMs=duration, startedAt=started,
+                               status=status, reason=reason, ok=status == "done", exitCode=code, durationMs=duration, startedAt=started,
                                finishedAt=finished, timeoutMin=item["timeoutMin"], manual=record["manual"],
                                outputTail=tail.encode("utf-8")[-4096:].decode("utf-8", "ignore")))
         except Exception as exc:
@@ -552,16 +590,24 @@ class Routines:
             if pruned != self.state:
                 self._save_state(pruned, now)
             _, valid = self._config()
-            for day in (now.date() - DAY, now.date()):
+            today = now.date()
+            enabled = sorted(item["id"] for _, item in valid.values() if item["enabled"])
+            # 마지막 확인 이후 절전·종료 중 지난 날짜만 복구합니다.
+            last = self.state.get("checkedDate", today.isoformat())
+            first = max(today - 30 * DAY, datetime.fromisoformat(last).date())
+            previous = self.state.get("enabledIds", [])
+            ordered = sorted(valid.values(), key=lambda pair: pair[1]["time"])
+            for offset in range(max(1, (today - first).days), -1, -1):
+                day = today - offset * DAY
                 key = day.isoformat()
-                for _, item in sorted(valid.values(), key=lambda pair: pair[1]["time"]):
+                for _, item in ordered:
                     if not item["enabled"] or not matches(item["rule"], day):
                         continue
                     if item["id"] in self.state["runs"].get(key, {}):
                         continue
                     due = datetime.fromisoformat(key + "T" + item["time"]).replace(tzinfo=KST)
                     age = now - due
-                    if age < timedelta(0) or (day != now.date() and age > LATE):
+                    if age < timedelta(0) or (offset and age > LATE and (day < first or item["id"] not in previous)):
                         continue
                     if age > LATE:
                         self._dispatch(item, key, now, status="missed")
@@ -569,6 +615,8 @@ class Routines:
                         self._dispatch(item, key, now, status="skipped", reason="앞 실행 중")
                     else:
                         self._dispatch(item, key, now)
+            if (enabled or previous) and (last != today.isoformat() or enabled != previous):
+                self._save_state(dict(self.state, checkedDate=today.isoformat(), enabledIds=enabled), now)
 
     def run_forever(self):
         while not self.stop.is_set():
@@ -609,15 +657,17 @@ class Routines:
             record = self._dispatch(item, now.date().isoformat(), now, manual=True)
             return {key: record[key] for key in RECORD_FIELDS if key in record}
 
-    def view(self):
+    def view(self, *, read_only=False):
         with self.lock:
             now = self._now()
             _, valid = self._config()
             try:
-                self._load_state(now)
+                if read_only:
+                    self.state = None  # 다른 허브가 기록을 갱신합니다.
+                self._load_state(now, read_only=read_only)
             except Exception as exc:
                 self._report("state", exc)
-            if self.state is not None:
+            if not read_only and self.state is not None:
                 self._poll_rooms(now)
             items = [item for _, item in sorted(valid.values(), key=lambda pair: pair[1]["time"])]
             today = now.date().isoformat()
@@ -635,7 +685,7 @@ class Routines:
                                      items=[{k: i[k] for k in ("id", "title", "time", "team")} for i in items
                                             if i["enabled"] and matches(i["rule"], day)]))
             recent = sorted(reversed(self._records()), key=lambda r: r["at"], reverse=True) if self.state else []
-            return dict(ok=True, now=now.isoformat(timespec="seconds"), pollSec=POLL_SEC,
+            return dict(ok=True, readOnly=read_only, now=now.isoformat(timespec="seconds"), pollSec=POLL_SEC,
                         items=display_items(items),
                         today=dict(date=today, weekday=WEEKDAYS[now.weekday()], items=today_items),
                         upcoming=upcoming,
