@@ -2095,7 +2095,7 @@
         ? accounts.filter(function (a) { return a.id === assignments[id]; })[0]
         : accounts.filter(function (a) { return a.label === team.who; })[0];
       selected = selected || accounts[accounts.length - 1];
-      var options = accounts.filter(function (a) { return a.id !== 'muse' || id === 'meta'; }).map(function (a) {
+      var options = accounts.map(function (a) {
         return '<option value="' + esc(a.id) + '"' + (a === selected ? ' selected' : '') + '>' + esc(a.label) + '</option>';
       }).join('');
       return '<div class="rule-row"><span class="set-body"><strong>' + esc(name) +
@@ -2123,7 +2123,7 @@
         '<input class="sb-select" type="number" required data-act="heavy-setting" data-key="' + row[0] +
         '" min="' + row[3] + '" max="' + row[4] + '" value="' + esc(value) + '"' + disabled + '></label>';
     }).join('');
-    rows += '<label class="rule-row"><span class="set-body"><strong>뮤즈 모델</strong><small>작업방 · 코드 검토 · 비우면 뮤즈 기본값</small></span>' +
+    rows += '<label class="rule-row"><span class="set-body"><strong>뮤즈 모델</strong><small>작업방 · 코드 검토 · 코딩 루프 · 비우면 뮤즈 기본값</small></span>' +
       '<input class="sb-select" data-act="muse-model" maxlength="128" placeholder="기본값" value="' + esc(ai.museModel || '') + '"' + disabled + '></label>';
     return rows + limits + '<label class="rule-row"><span class="set-body"><strong>CLI 제한 시간</strong></span>' +
       '<select class="sb-select" data-act="cli-timeout" aria-label="CLI 제한 시간"' + disabled + '>' + timeOptions + '</select></label>';
@@ -2372,7 +2372,7 @@
             '<div class="t3-foot"><span class="sc-hint">' + icon('shield') + '바꾸면 바로 <b>/api/runtime</b> 에 저장되고 실행부터 적용됩니다</span>' +
               '<button class="btn btn-sm btn-ghost" data-act="t3-open-order">' + icon('bolt') + 'T3 루프로 지시하기</button></div>' +
             '<div class="rule-row"><span class="rule-ico">' + icon('shield') + '</span>' +
-              '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 팀에 배정된 AI 계정(클로드 · 코덱스1·2·3)의 CLI 를 실제로 부릅니다. 다츠1~3 · 피클1~4 는 CLI 없이 앱에서 답을 받아 옵니다(자동 실행 아님). 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다. ' +
+              '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 팀에 배정된 AI 계정(클로드 · 코덱스1·2·3 · 뮤즈)의 CLI 를 실제로 부릅니다. 다츠1~3 · 피클1~4 는 CLI 없이 앱에서 답을 받아 옵니다(자동 실행 아님). 꺼져 있으면 로컬 점검만 하고 구독 · 뮤즈 요금제 사용량을 쓰지 않습니다. ' +
                 'AI 는 돌고 있는 폴더가 아니라 따로 꺼낸 작업 폴더(jin-ai/… 브랜치)에서 고치고, 바뀐 게 있으면 그 폴더를 남겨 둡니다. ' +
                 '자동 실행을 켠 작업방의 클로드 · 코덱스 · 뮤즈 단계도 이 스위치가 켜져 있을 때만 실행합니다.</small></span>' +
               '<button class="switch" role="switch" aria-label="실제 AI 실행 허용" aria-checked="' + (!!(BK.health && BK.health.ai && BK.health.ai.allowLiveCli)) + '"' +
@@ -4760,7 +4760,7 @@
           (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
       }).join('');
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
-      if (account.provider === 'muse') resets = '<div class="sb-reset">유료 · 작업방 · 코드 검토</div>';
+      if (account.provider === 'muse') resets = '<div class="sb-reset">유료 · 작업방 · 코드 검토 · 코딩 루프</div>';
       var source = accountUsageSource(account);
       return '<div class="sb-team' + (accountUsageAtLimit(account) ? ' hot' : '') + '">' +
         '<div class="sb-account"><em>' + esc(label) + '</em><b>' + esc(accountUsageLabel(account)) + '</b></div>' +
@@ -4970,7 +4970,7 @@
         '<ul>' + (account.windows.length ? account.windows.map(function (window) {
           return accountUsageWindow(window, isClaude);
         }).join('') :
-          account.provider === 'muse' ? '<li>작업방 또는 별도로 켠 코드 검토에서 실행합니다.</li>' : '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
+          account.provider === 'muse' ? '<li>작업방 · 코드 검토 · 팀 AI 계정으로 지정한 코딩 지시에서 실행합니다.</li>' : '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
     }).join('');
     host.innerHTML = '<p class="meter-note">한국시간 ' + esc(accountUsageTime(doc.checkedAt)) + ' 확인' +
       (doc.liveTtlSec ? ' · 코덱스는 ' + Math.round(doc.liveTtlSec / 60) + '분마다 실시간으로 묻고, [새로 확인]은 바로 물어요' : '') +

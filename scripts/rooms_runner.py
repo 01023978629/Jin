@@ -69,12 +69,8 @@ def cli_args(agent, workdir, answer_file):
     """글만 받는 실행 인자. 뮤즈는 임시 파일, 나머지는 표준 입력으로 넘깁니다."""
     exe = agent["exe"]
     if agent["cli"] == "muse":
-        args = [exe, "exec", "--prompt-file", str(answer_file), "--workspace", str(workdir),
-                "--disable-write", "--disable-shell", "--disable-web-tools", "--disable-request-user-input",
-                "--disable-reminders", "--no-foreign-personal-context", "--approval-mode", "never",
-                "--max-model-steps", "2", "--no-session-log"]
-        if agent.get("model"):
-            args.extend(["--model", agent["model"]])
+        return ai_runner.muse_exec_args(agent, workdir, answer_file, read_only=True,
+                                        max_steps=ai_runner.MUSE_READ_MAX_STEPS, model=agent.get("model") or "")
     elif agent["cli"] == "claude":
         model = os.getenv("JIN_ROOMS_CLAUDE_MODEL", "").strip() or DEFAULT_CLAUDE_MODEL
         args = [exe, "-p", "--model", model, "--tools", "", "--disallowedTools", "mcp__*"]

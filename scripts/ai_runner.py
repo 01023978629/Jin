@@ -554,7 +554,7 @@ def normalize_agent_accounts(value) -> dict:
         return {}
     return {team: account for team, account in value.items()
             if isinstance(team, str) and 1 <= len(team) <= 32
-            and isinstance(account, str) and account in AGENT_ACCOUNTS and (account != "muse" or team == "meta")}
+            and isinstance(account, str) and account in AGENT_ACCOUNTS}
 
 
 def account_for(executor="", executor_who="", accounts=None) -> str:
@@ -597,6 +597,8 @@ _muse_busy = False
 _muse_cache = ("", 0, "")
 MUSE_NO_PLAN = "뮤즈 요금제 없음 — 대표님이 요금제를 고르면 켜져요"
 MUSE_LOGIN = "뮤즈 로그인 필요 — 대표님이 터미널에서 muse login"
+MUSE_READ_MAX_STEPS = 2      # 작업방 · 코드 검토: 글 답 하나만 받는 모델 호출 상한
+MUSE_CODE_MAX_STEPS = 30     # 코딩 루프: 파일을 읽고 고치고 확인하는 여러 단계를 허용
 
 
 def muse_executable():
@@ -671,6 +673,25 @@ def muse_reason(exe, wait=True):
             _muse_lock.wait()
 
 
+def muse_exec_args(agent, workdir, prompt_file, *, read_only=True, max_steps=MUSE_READ_MAX_STEPS,
+                   model=""):
+    """뮤즈 CLI 실행 인자 — 작업방 · 코드 검토(읽기 전용)와 코딩 루프가 같은 조립을 씁니다.
+
+    코딩 루프(read_only=False)는 작업 폴더에 파일을 쓰고 명령을 돌릴 수 있게 두되,
+    웹 도구는 어느 쪽에서도 끕니다. 설치 · 로그인 · 요금제 차단은 부르기 전에
+    resolve_agent('muse') 가 먼저 막습니다.
+    """
+    args = [agent["exe"], "exec", "--prompt-file", str(prompt_file), "--workspace", str(workdir)]
+    if read_only:
+        args.extend(["--disable-write", "--disable-shell"])
+    args.append("--disable-web-tools")
+    args.extend(["--disable-request-user-input", "--disable-reminders", "--no-foreign-personal-context",
+                 "--approval-mode", "never", "--max-model-steps", str(max_steps), "--no-session-log"])
+    if model:
+        args.extend(["--model", model])
+    return batch_args(args)
+
+
 def resolve_agent(account, *, wait=True) -> dict:
     account = _account_id(account)
     config = AGENT_ACCOUNTS[account]
@@ -709,10 +730,15 @@ def resolve_agent(account, *, wait=True) -> dict:
     return agent
 
 
-def cli_args(agent, workdir) -> list:
+def cli_args(agent, workdir, prompt_file=None, model=""):
     exe = agent["exe"]
     if agent["cli"] == "claude":
         args = [exe, "-p"]
+    elif agent["cli"] == "muse":
+        if not prompt_file:
+            raise ValueError("뮤즈 CLI 는 프롬프트 파일이 필요합니다")
+        return muse_exec_args(agent, workdir, prompt_file, read_only=False,
+                              max_steps=MUSE_CODE_MAX_STEPS, model=model)
     else:
         args = [exe, "exec", "--cd", str(workdir), "--sandbox", "workspace-write", "--color", "never", "-"]
     # 프롬프트는 cmd /c 를 지나지 않도록 표준 입력으로 넘깁니다.
@@ -917,11 +943,13 @@ def _git_snapshot(path):
 
 # ── 라운드 루프 : 1 · 만들기 ────────────────────────────────────────────────
 def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None, allow_live=False,
-               account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, cli_slot=nullcontext):
+               account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, cli_slot=nullcontext, muse_model=""):
     """1 · 만들기 — 허용되고 배정된 계정이 준비되면 CLI 를 부르고, 아니면 점검 대상을 준비합니다.
 
     allow_live 는 설정 화면의 '실제 AI 실행 허용'(기본 꺼짐)입니다. 꺼져 있으면 CLI 를 부르지 않아
-    구독 사용량을 쓰지 않습니다 (테스트 · 자동 루프에서 모르게 실행되는 일을 막습니다)."""
+    구독 사용량을 쓰지 않습니다 (테스트 · 자동 루프에서 모르게 실행되는 일을 막습니다).
+    뮤즈도 다른 계정과 같은 길로 부릅니다 — 준비(설치 · 로그인 · 요금제)되지 않았으면
+    resolve_agent 가 돌려준 이유를 남기고 local-check 로 내려갑니다."""
     t0 = time.time()
     _call_pause(pause_check, "만들기")
     stdout_parts, stderr_parts = [], []
@@ -931,15 +959,33 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
     cli_name = ""
     mode = "local-check"
     rc = 0
-    agent = resolve_agent(account) if allow_live and account != "muse" else None
+    muse_model = muse_model.strip() if isinstance(muse_model, str) else ""
+    agent = resolve_agent(account) if allow_live else None
     if agent and agent["ready"] and agent.get("cli"):
         mode = "live-cli"
         cli_name = agent["cli"]
         prompt = _loop_prompt(text, repo, round_no, prev_issues)
-        with cli_slot():
-            rc, out, err, ms = run_cmd(cli_args(agent, path), path, timeout=timeout,
-                                       env={"CI": "1", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", **agent["env"]},
-                                       input_text=prompt)
+        prompt_tmp = None
+        try:
+            prompt_file = None
+            input_text = prompt
+            if cli_name == "muse":
+                # 작업방과 같게 프롬프트는 임시 파일로 넘기고 표준 입력은 비웁니다.
+                prompt_tmp = tempfile.mkdtemp()
+                prompt_file = Path(prompt_tmp) / "prompt.txt"
+                prompt_file.write_bytes(prompt.encode("utf-8"))
+                input_text = ""
+            args = cli_args(agent, path, prompt_file, model=muse_model if cli_name == "muse" else "")
+            with cli_slot():
+                rc, out, err, ms = run_cmd(args, path, timeout=timeout,
+                                           env={"CI": "1", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", **agent["env"]},
+                                           input_text=input_text)
+        finally:
+            if prompt_tmp:
+                try:
+                    shutil.rmtree(prompt_tmp)
+                except OSError as exc:
+                    record_swallowed_error("ai_runner.prompt_cleanup", exc)
         # CLI 출력에 로그인 경로가 있어도 실행 기록에는 남기지 않습니다.
         home = agent["env"].get("CODEX_HOME")
         if home:
@@ -1282,7 +1328,7 @@ def _stopped_result(make, cfg, rounds, started):
 
 
 def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None, hooks=None, allow_live=False,
-                 account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, cli_slot=nullcontext):
+                 account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, cli_slot=nullcontext, muse_model=""):
     """T3 라운드 검증 루프 — 만들기 → 검토하기 → 판정을 통과할 때까지 되풀이합니다."""
     rules = loop_cfg["rules"]
     max_rounds = loop_cfg["maxRounds"]
@@ -1302,7 +1348,7 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
         if rounds:
             prev_items = ((rounds[-1].get("review") or {}).get("issues") or [])
         make = _make_pass(path, repo, text, n, prev_items, pause_check, allow_live,
-                          account=account, cli_timeout=cli_timeout, cli_slot=cli_slot)
+                          account=account, cli_timeout=cli_timeout, cli_slot=cli_slot, muse_model=muse_model)
         if _stop_reason(make.get("exitCode"), make.get("stderr")):
             return _stopped_result(make, loop_cfg, rounds, started)
         if _call_stop(should_stop):
@@ -1418,11 +1464,11 @@ def _coding_loop(path, repo, text, loop_cfg, pause_check=None, should_stop=None,
 
 
 def _single_coding(path, repo, text, loop_cfg, pause_check=None, allow_live=False,
-                   account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, cli_slot=nullcontext):
+                   account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, cli_slot=nullcontext, muse_model=""):
     """loop_enabled=false — 예전처럼 한 번 만들고 한 번 검토합니다."""
     started = time.time()
     make = _make_pass(path, repo, text, 1, None, pause_check, allow_live,
-                      account=account, cli_timeout=cli_timeout, cli_slot=cli_slot)
+                      account=account, cli_timeout=cli_timeout, cli_slot=cli_slot, muse_model=muse_model)
     if _stop_reason(make.get("exitCode"), make.get("stderr")):
         return _stopped_result(make, loop_cfg, [], started)
     review = _review_pass(path, repo)
@@ -1484,7 +1530,7 @@ def _single_coding(path, repo, text, loop_cfg, pause_check=None, allow_live=Fals
 
 
 def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks=None, allow_live=False,
-            account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, run_id="", cli_slot=nullcontext):
+            account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, run_id="", cli_slot=nullcontext, muse_model=""):
     path = repo_path(repo)
     loop_cfg = normalize_loop(loop_cfg)
     wt = make_worktree(path, repo, run_id or new_run_id()) if allow_live and path is not None else None
@@ -1514,10 +1560,10 @@ def _coding(repo, text, loop_cfg=None, pause_check=None, should_stop=None, hooks
     try:
         if loop_cfg["enabled"]:
             res = _coding_loop(workdir, repo, text, loop_cfg, pause_check, should_stop, hooks, live,
-                               account=account, cli_timeout=cli_timeout, cli_slot=cli_slot)
+                               account=account, cli_timeout=cli_timeout, cli_slot=cli_slot, muse_model=muse_model)
         else:
             res = _single_coding(workdir, repo, text, loop_cfg, pause_check, live,
-                                 account=account, cli_timeout=cli_timeout, cli_slot=cli_slot)
+                                 account=account, cli_timeout=cli_timeout, cli_slot=cli_slot, muse_model=muse_model)
     except (heavy_queue.WaitExpired, heavy_queue.Canceled):
         raise
     except Exception as ex:                              # noqa: BLE001
@@ -1617,16 +1663,16 @@ def _dry_run(text):
 # ── 실행 ────────────────────────────────────────────────────────────────────
 def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who="",
         adapters=None, loop=None, pause_check=None, should_stop=None, hooks=None, allow_live=False,
-        account=None, cli_timeout=None, cli_stall_min=None):
+        account=None, cli_timeout=None, cli_stall_min=None, muse_model=""):
     """지시 하나를 실제로 실행하고 실행 기록을 남깁니다.
 
     loop = {"enabled": bool, "maxRounds": 1~5, "rules": {...}} — 생략하면 기본 켜짐(3라운드)이고
     중단 조건은 data/runtime-state.json 의 loop_rules 를 따릅니다.
     pause_check(where) · should_stop() 은 서버(일시정지/취소)가 넘기는 게이트입니다.
     hooks 는 테스트 전용 — 운영 경로에서는 넘기지 않습니다.
-    allow_live=True 일 때만 claude/codex CLI 를 실제로 부릅니다 (서버는 설정의 allowLiveCli 를 넘깁니다).
+    allow_live=True 일 때만 claude/codex/muse CLI 를 실제로 부릅니다 (서버는 설정의 allowLiveCli 를 넘깁니다).
     account 를 생략하면 담당자 이름으로 계정을 정하고, cli_timeout 을 생략하면 기본 제한 시간을 씁니다.
-    """
+    muse_model 은 뮤즈를 부를 때 넘기는 모델 ID 입니다 (비우면 뮤즈 기본값)."""
     kind = (kind or "auto").strip().lower()
     if kind not in KINDS and kind != "dry-run":
         kind = "auto"
@@ -1679,7 +1725,7 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
             with cli_stall_limit(cli_stall_min):
                 res = _coding(repo, text, loop_cfg, pause_check, should_stop, hooks, allow_live,
                               account=account, cli_timeout=cli_timeout, run_id=run_id,
-                              cli_slot=(adapters or {}).get("cli_slot", nullcontext))
+                              cli_slot=(adapters or {}).get("cli_slot", nullcontext), muse_model=muse_model)
         elif resolved == "sync":
             res = _sync(adapters)
         elif resolved == "doctor":
