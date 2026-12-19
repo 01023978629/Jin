@@ -1296,7 +1296,7 @@ def run_command_action(item):
                             queue_id=iid,
                             executor=executor,
                             executor_who=executor_who,
-                            adapters={"sync": do_sync, "doctor": run_doctor},
+                            adapters={"sync": worker_sync, "doctor": run_doctor},
                             allow_live=settings.get("allowLiveCli") is True,
                             account=account,
                             cli_timeout=ai_runner.normalize_cli_timeout(settings.get("cliTimeoutSec")),
@@ -1326,7 +1326,7 @@ def run_command_action(item):
     kind = classify_command(text)
 
     if kind == "sync":
-        r = do_sync(days=14, quick=False)
+        r = worker_sync(days=14, quick=False)
         live = r.get("live") or {}
         if r.get("ok") and not r.get("fallback"):
             summary = "동기화 완료 · " + (live.get("generatedLabel") or "")
@@ -1540,9 +1540,8 @@ def run_cycle(reason="auto"):
             "원천 동기화 + 지금 단계 점검")
     result = {"sync": None, "stage": None}
     try:
-        if SYNC_LOCK.acquire(blocking=False):
+        if _begin_sync():
             try:
-                SYNC_STATE["running"] = True
                 result["sync"] = do_sync(days=14, quick=False)
                 SYNC_STATE["last"] = {
                     "at": now_iso(),
@@ -1555,8 +1554,7 @@ def run_cycle(reason="auto"):
                     "by": "scheduler",
                 }
             finally:
-                SYNC_STATE["running"] = False
-                SYNC_LOCK.release()
+                _end_sync()
         else:
             add_log("loop", "동기화가 이미 돌고 있어 단계 점검만 합니다", "", ok=True)
 
@@ -1628,10 +1626,12 @@ class CommandWorker(threading.Thread):
                 item = claim_next()
                 if item:
                     self.current = item.get("id") or ""
+                    PC.wake()
                     try:
                         finish_item(item)
                     finally:
                         self.current = ""
+                        PC.wake()
                         self.processed += 1
                     did = True
             except Exception as e:                       # noqa: BLE001
@@ -1691,6 +1691,7 @@ def _room_run_settings():
 
 def _room_run_called(account):
     """자동 실행으로 CLI 를 부를 때도 그 계정을 맡은 팀의 오늘 호출 수를 올립니다(사용률 추정)."""
+    PC.wake()
     accounts = load_runtime()["settings"].get("agentAccounts")
     for t in team_roster():
         if ai_runner.account_for(t["id"], t["who"], accounts) == account:
@@ -1754,22 +1755,40 @@ PC = keepawake.Monitor(DATA / "keepawake.local.json", pc_working, add_log)
 
 
 # ── 동기화 ──────────────────────────────────────────────────────────────────
+def _begin_sync():
+    if not SYNC_LOCK.acquire(blocking=False):
+        return False
+    SYNC_STATE.update(running=True, startedAt=now_iso())
+    PC.wake()
+    return True
+
+
+def _end_sync():
+    SYNC_STATE["running"] = False
+    SYNC_LOCK.release()
+    PC.wake()
+
+
+def worker_sync(*args, **kwargs):
+    if not _begin_sync():
+        return {"ok": False, "reason": "busy"}
+    try:
+        return do_sync(*args, **kwargs)
+    finally:
+        _end_sync()
+
+
 def briefing_sync(timeout):
     """브리핑만 기다림을 끝내고, 실행 중인 작업의 잠금은 작업자가 끝날 때 풉니다."""
     deadline = time.monotonic() + timeout
     result = {}
 
     def run():
-        if not SYNC_LOCK.acquire(blocking=False):
-            result.update(ok=False, reason="busy")
-            return
         try:
-            result.update(do_sync(quick=False, deadline=deadline))
+            result.update(worker_sync(quick=False, deadline=deadline))
         except Exception as exc:
             record_swallowed_error("briefing.sync", exc)
             result.update(ok=False, reason="failed")
-        finally:
-            SYNC_LOCK.release()
 
     worker = threading.Thread(target=run, name="jin-briefing-sync", daemon=True)
     worker.start()
@@ -1876,6 +1895,9 @@ def do_sync(days=14, quick=False, deadline=None):
     # PR 카드만 셉니다. 예전 파일에 있던 홍보 · 안내문 카드는 이제 만들지 않으므로 비교에서 뺍니다.
     prev = read_json(live_file(), {}) or {}
 
+    github = (new_doc.get("live") or {}).get("github") or {}
+    github_failed = github.get("allFailed") is True
+
     def pr_cards(doc):
         return sum(1 for o in (doc.get("outputs") or []) if isinstance(o, dict) and o.get("type") == "pr")
     try:
@@ -1884,7 +1906,16 @@ def do_sync(days=14, quick=False, deadline=None):
     except Exception as e:                                    # noqa: BLE001
         record_swallowed_error("do_sync.pr_cards", e)
         prev_outputs = new_outputs = 0
-    if prev_outputs >= 4 and new_outputs < max(1, int(prev_outputs * 0.4)):
+    gap = prev_outputs >= 4 and new_outputs < max(1, int(prev_outputs * 0.4))
+    if github_failed and prev.get("live"):
+        # 원천 캐시가 직전 LIVE보다 오래됐을 수 있어 실패 표시만 갱신합니다.
+        old = prev["live"]
+        previous_github = old.get("github") or {}
+        previous_github.setdefault("observedAt", old.get("generatedAt", ""))
+        previous_github.update(allFailed=True, failedRepos=github.get("failedRepos", []))
+        old["github"] = previous_github
+        write_json(LIVE_NEXT, prev)
+    elif gap:
         try:
             LIVE_NEXT.unlink()
         except OSError:
@@ -1906,6 +1937,11 @@ def do_sync(days=14, quick=False, deadline=None):
         LIVE_NEXT.unlink(missing_ok=True)
         return {"ok": False, "reason": "timeout"}
     os.replace(LIVE_NEXT, LIVE_FILE)
+    if github_failed:
+        msg = "GitHub PR 조회 전부 실패 · 지난 자료 유지"
+        add_log("sync", msg, "", ok=False, ms=ms)
+        return {"ok": False, "reason": "github_failed", "message": msg, "steps": steps,
+                "sources": found, "live": live_meta(), "elapsedMs": round((time.time() - started) * 1000)}
     watch = {"events": [], "count": 0}
     if ROOMS and (SOURCES / "github.json").is_file():
         try:
@@ -2316,15 +2352,13 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         })
 
     def _api_sync(self, query):
-        if not SYNC_LOCK.acquire(blocking=False):
+        if not _begin_sync():
             return self._json({
                 "ok": False, "error": "sync_in_progress",
                 "message": "지금 동기화가 돌고 있습니다. 끝나면 다시 눌러 주세요.",
                 "lastSync": SYNC_STATE["last"],
             }, 409)
         try:
-            SYNC_STATE["running"] = True
-            SYNC_STATE["startedAt"] = now_iso()
             days = 14
             try:
                 if query.get("days"):
@@ -2346,8 +2380,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             result["logs"] = (read_json(LOGS_FILE, {"logs": []}).get("logs") or [])[:8]
             return self._json(result, 200 if result.get("ok") else 502)
         finally:
-            SYNC_STATE["running"] = False
-            SYNC_LOCK.release()
+            _end_sync()
 
     def _api_live_agents(self):
         """실제 AI(claude · codex CLI) 실행 허용 스위치 — 이 PC 의 로컬 화면에서만 바꿉니다."""
@@ -3121,6 +3154,7 @@ def run_hub(args):
     finally:
         STOP.set()
         WAKE.set()
+        PC.wake()
         pc_thread.join()
         phone_door_close()
         httpd.server_close()

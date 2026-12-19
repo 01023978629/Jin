@@ -63,7 +63,7 @@ class KeepAwakeTest(unittest.TestCase):
         m.tick()
         self.assertEqual(m.status["reason"], "일 중")
         self.busy.return_value = False
-        with patch.object(keepawake, "schedule", return_value=(True, None)):
+        with patch.object(keepawake, "_schedule", return_value=(True, None, None)):
             m.tick()
             self.assertEqual(m.status["reason"], "시간대")
             self.assertTrue(m.pc["keepawake"])
@@ -74,6 +74,53 @@ class KeepAwakeTest(unittest.TestCase):
         self.assertEqual(self.kernel.SetThreadExecutionState.call_args_list,
                          [call(0x80000001), call(0x80000000)])
         self.assertEqual(self.log.call_count, 2)
+
+    def test_window_limits_wait_on_both_edges(self):
+        self.save("daily", "06:17", "06:18")
+        with patch.object(keepawake, "datetime") as clock:
+            for minute, active in ((16, False), (17, True)):
+                clock.now.return_value = datetime(2026, 1, 5, 6, minute, 59, 500000)
+                self.assertEqual(self.monitor.tick(), 0.5)
+                self.assertEqual(self.monitor.status["on"], active)
+
+    def test_idle_monitor_wakes_for_work(self):
+        idle, active, stop = threading.Event(), threading.Event(), threading.Event()
+        self.kernel.GlobalMemoryStatusEx.side_effect = lambda *_: idle.set()
+        self.kernel.SetThreadExecutionState.side_effect = lambda flags: active.set() or 1
+        thread = threading.Thread(target=self.monitor.run, args=(stop, Mock()), daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(idle.wait(2))
+            self.busy.return_value = True
+            self.monitor.wake()
+            self.assertTrue(active.wait(2))
+        finally:
+            stop.set()
+            self.monitor.wake()
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+
+    def test_work_start_signals_monitor(self):
+        import server
+        stop = threading.Event()
+        worker = server.CommandWorker()
+        with patch.multiple(server, PC=self.monitor, WORKER=worker, STOP=stop), \
+             patch.object(server, "load_runtime", return_value={"settings": {}}), \
+             patch.object(server, "team_roster", return_value=[]), \
+             patch.object(server, "claim_next", return_value={"id": "job"}), \
+             patch.object(server, "finish_item", side_effect=lambda item: stop.set()), \
+             patch.object(server, "do_sync", return_value={"ok": True}), \
+             patch.object(self.monitor, "wake") as wake:
+            server._room_run_called("sample")
+            wake.assert_called_once()
+            wake.reset_mock()
+            states = []
+            wake.side_effect = lambda: states.append(server.pc_working())
+            worker.run()
+            self.assertEqual(states, [True, False])
+            states.clear()
+            self.assertTrue(server.briefing_sync(2)["ok"])
+            self.assertEqual(states, [True, False])
 
     def test_stop_releases_on_same_thread(self):
         stop = threading.Event()
