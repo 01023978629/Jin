@@ -349,6 +349,18 @@ class RunnerTest(StoreCase):
         self.runner = RoomRunner(self.store, lambda: dict(self.cfg), self.tmp / "rooms-work",
                                  log=lambda *a: self.logs.append(a), run=self.cli, on_call=self.counted.append)
 
+    def test_memory_timeout_can_retry_without_calling_cli(self):
+        import heavy_queue
+        room = self.room()
+        self.runner.heavy = heavy_queue.HeavyQueue(
+            lambda: dict(heavy_queue.DEFAULTS, heavyWaitMin=0.001), memory=lambda: (1, 99))
+        self.assertTrue(self.runner.tick())
+        self.assertEqual(self.step(room["id"])["auto"]["state"], "wait_timeout")
+        self.assertFalse(self.runner.tick())
+        self.assertEqual(self.cli.calls, [])
+        self.store.auto_retry(room["id"])
+        self.assertEqual(self.job()["room"], room["id"])
+
     def test_switch_off_calls_nothing(self):
         r = self.room()
         self.cfg["allow"] = False
