@@ -298,6 +298,7 @@ def wd_snapshot(status):
             "count": int(status.get("count") or 0),
             "roomCount": int(status.get("roomCount") or 0),
             "connectionCount": int(status.get("connectionCount") or 0),
+            "kakaoBlocked": status.get("kakaoBlocked") is True,
             "summary": clean_line(status.get("summary") or "", 80)}
 
 
@@ -799,6 +800,19 @@ class Briefing:
         with self.lock:
             return self._send_built(doc, now)
 
+    def _kakao_blocked(self, doc):
+        """감시 설정과 무관하게 현재 상태를 우선하고, 확인할 수 없으면 마지막 판정을 씁니다."""
+        try:
+            import kakaobot_status
+            current = kakaobot_status.summarize()
+            if current.get("kakaoBlocked"):
+                return True
+            if current.get("fresh") and current.get("running") and not current.get("paused"):
+                return False
+        except Exception as e:
+            record_swallowed_error("briefing.kakaobot_status", e)
+        return bool((doc["counts"].get("watchdog") or {}).get("kakaoBlocked"))
+
     def _send_built(self, doc, now):
         slot = doc["slot"]
         key = "briefing:%s:%s" % (doc["date"], slot)
@@ -815,6 +829,8 @@ class Briefing:
         if expires is not None and now.timestamp() >= expires and not (
                 previous.get("sentAt") or previous.get("queuedAt")):
             res = {"ok": False, "skipped": "stale"}
+        elif self._kakao_blocked(doc):
+            res = {"ok": False, "why": "kakao_blocked"}
         elif kakaobot_notify is None:
             res = {"ok": False, "why": "no_module"}
         else:
@@ -838,6 +854,11 @@ class Briefing:
                 entry["delivery"] = "sent"
             else:
                 entry["delivery"] = "queued"             # 카톡봇이 꺼져 있음 — 보냄으로 적지 않습니다
+        elif res.get("why") == "kakao_blocked":
+            entry["delivery"] = "kakao_blocked"
+            entry["pending"] = True
+            if previous.get("sentAt") or previous.get("queuedAt"):
+                entry = previous
         elif res.get("skipped") == "stale":
             entry["until"] = res.get("until") or until
             self._record_stale(entry, now)

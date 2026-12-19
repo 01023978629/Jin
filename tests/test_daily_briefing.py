@@ -80,6 +80,9 @@ class Base(unittest.TestCase):
         self.now = at()
         self.live = live_doc([pr_out()])
         self.store = rooms.RoomStore(self.data)
+        patcher = mock.patch("kakaobot_status.summarize", return_value={"found": False})
+        self.bot_summary = patcher.start()
+        self.addCleanup(patcher.stop)
         self.bot("off")            # 실제 PC 의 카톡봇 상태에 기대지 않게 기본은 '꺼짐'
 
     def bot(self, state="on"):
@@ -604,6 +607,40 @@ class SlotTest(Base):
 
 
 class SendTest(Base):
+    def test_live_block_and_recovery_with_watchdog_disabled(self):
+        br = self.make()
+        br.wd = mock.Mock()
+        br.wd.status.return_value = {"enabled": False, "count": 0, "kakaoBlocked": False}
+        self.bot_summary.return_value = {"fresh": True, "running": True, "kakaoBlocked": True}
+        with mock.patch.object(db.kakaobot_notify, "send_notice") as notify:
+            self.assertTrue(br.tick(at(hour=6, minute=30))["pending"])
+            notify.assert_not_called()
+        br.wd.status.return_value = {"enabled": False, "count": 1, "kakaoBlocked": True}
+        self.bot_summary.return_value["kakaoBlocked"] = False
+        self.assertTrue(br.tick(at(hour=6, minute=32))["queued"])
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_disabled_watchdog_block_when_live_status_unavailable(self):
+        br = self.make()
+        br.wd = mock.Mock()
+        br.wd.status.return_value = {"enabled": False, "count": 1, "kakaoBlocked": True}
+        self.assertTrue(br.tick(at(hour=6, minute=30))["pending"])
+        self.assertEqual(self.notices(), [])
+
+    def test_blocked_keeps_preview_without_notify(self):
+        br = self.make()
+        br.wd = mock.Mock()
+        br.wd.status.return_value = {"enabled": True, "count": 1, "kakaoBlocked": True,
+                                     "summary": "카톡봇이 240분째 방을 못 읽어요(원인: 카톡 숨김·잠김)"}
+        with mock.patch.object(db.kakaobot_notify, "send_notice") as notify:
+            out = br.tick(at(hour=6, minute=30))
+            notify.assert_not_called()
+        self.assertTrue(out["pending"])
+        self.assertIn("카톡 숨김·잠김", br.build("morning")["text"])
+        br.wd.status.return_value = {"enabled": True, "count": 0}
+        self.assertTrue(br.tick(at(hour=6, minute=32))["queued"])
+
+
     def test_one_notice_per_slot_per_day(self):
         self.bot("on")
         br = self.make()

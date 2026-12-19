@@ -243,8 +243,17 @@ def check_kakaobot():
     hint = ""
     if s.get("state") == "off":
         hint = "바탕화면 '카톡봇 켜기·끄기' 아이콘이나 '카톡봇 관리' 창에서 켤 수 있습니다"
-    elif s.get("roomsErr"):
-        hint = "읽기 오류 난 방은 PC 카톡에서 그 방 창을 열어 두면 다시 읽습니다"
+    elif not s.get("paused") and (s.get("roomsErr") or s.get("reason")):
+        status = FAIL if s.get("roomsErr") and s["roomsErr"] == s.get("rooms") else WARN
+        hint = {
+            "카톡 숨김·잠김": "PC에서 카카오톡 본 창을 열어 주세요(잠겨 있으면 비밀번호로 풀기) — 방을 하나씩 열 필요 없음",
+            "검색에 다른 방": "검색에서 다른 방이 먼저 열려요. PC 카톡에서 읽기 오류 난 방 창을 열어 두면 다시 읽습니다",
+            "방 이름": "감시할 방 이름이 PC 카카오톡의 방 이름과 같은지 확인해 주세요",
+            "복사 실패": "PC 카카오톡에서 대화 내용을 복사할 수 있는지 확인해 주세요",
+            "카톡 꺼짐": "PC에서 카카오톡을 켜고 로그인해 주세요",
+        }.get(s.get("reason"), "카톡봇 관리 창에서 읽기 오류를 확인해 주세요")
+    elif s.get("heldNotices") and not s.get("paused"):
+        hint = "PC 카카오톡에서 나와의 채팅 창을 열어 주세요"
     return _row("kakaobot", "카톡봇", status, kakaobot_status.detail_text(s), hint)
 
 

@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import kakaobot_notify     # noqa: E402
+import kakaobot_status     # noqa: E402
 import rooms               # noqa: E402
 import watchdog            # noqa: E402
 import test_api            # noqa: E402
@@ -503,6 +504,21 @@ class QuietTest(Base):
         wd.telegram = Fake({"configured": True, "lastError": "중계 오류"})
         return wd
 
+    def test_digest_rechecks_block_at_send_and_retries(self):
+        wd = self.night()
+        night = self.at(23, 30)
+        wd.tick(night)
+        morning = night + (7 * 60 + 31) * 60
+        ready = {"found": True, "state": "on"}
+        blocked = dict(ready, state="check", heldNotices=14, kakaoBlocked=True)
+        wd.kakaobot = mock.Mock(side_effect=[ready, blocked])
+        self.assertEqual(wd.tick(morning)["notified"], 0)
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(wd.status(morning)["quietHeld"], 2)
+        wd.kakaobot = ready
+        self.assertTrue(wd.tick(morning + 90)["digest"])
+        self.assertEqual(len(self.notices()), 1)
+
     def test_night_alerts_are_held_then_digested_once(self):
         wd = self.night()
         res = wd.tick(self.at(23, 30))
@@ -630,6 +646,46 @@ class DeliveryTest(Base):
 
     def drive_down(self):
         return Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"})
+
+    def test_drive_rechecks_before_sending(self):
+        ready = {"found": True, "state": "on"}
+        blocked = dict(ready, state="check", heldNotices=14, kakaoBlocked=True)
+        wd = self.watch(kakaobot=mock.Mock(side_effect=[ready, blocked]), drive=self.drive_down())
+        self.assertEqual(wd.tick(self.now)["notified"], 0)
+        self.assertEqual(self.notices(), [])
+
+    def test_held_only_blocks_drive_until_zero(self):
+        (self.kakao / "data/status.json").write_text('{"rooms":[{}]}', encoding="utf8")
+        (self.kakao / "logs").mkdir()
+        log = self.kakao / "logs/bot.log"
+        log.write_text("알림 14건 보류", encoding="utf8")
+        wd = self.watch(kakaobot=lambda: kakaobot_status.summarize(self.kakao), drive=self.drive_down())
+        self.assertEqual(wd.tick(self.now)["notified"], 0)
+        self.assertEqual(self.notices(), [])
+        self.assertIn("발송 보류", wd.status()["summary"])
+        self.assertNotIn("못 읽", wd.status()["summary"])
+        log.write_text("알림 14건 보류\n알림 0건 보류", encoding="utf8")
+        self.assertEqual(wd.tick(self.now + 90)["notified"], 1)
+        self.assertFalse(wd.status()["kakaoBlocked"])
+
+    def test_blocked_kakao_one_issue_and_no_notice(self):
+        bot = {"found": True, "state": "check", "roomsErr": 10, "reason": "카톡 숨김·잠김",
+               "unreadMin": 240, "heldNotices": 14, "kakaoBlocked": True}
+        wd = self.watch(kakaobot=bot)
+        wd.tick(self.now)
+        st = wd.status()
+        self.assertEqual(st["count"], 1)
+        self.assertIn("240분째 방을 못 읽어요(원인: 카톡 숨김·잠김)", st["summary"])
+        self.assertIn("알림 14건 보류", st["summary"])
+        self.assertTrue(st["kakaoBlocked"])
+        self.assertEqual(self.notices(), [])
+
+    def test_blocked_other_notices_resume_after_recovery(self):
+        bot = {"found": True, "state": "check", "roomsErr": 1, "kakaoBlocked": True}
+        wd = self.watch(kakaobot=bot, drive=self.drive_down())
+        self.assertEqual(wd.tick(self.now)["notified"], 0)
+        bot.update(state="on", roomsErr=0, kakaoBlocked=False)
+        self.assertEqual(wd.tick(self.now + 90)["notified"], 1)
 
     def test_bot_off_marks_queued(self):
         wd = self.watch(drive=self.drive_down(),
