@@ -213,7 +213,22 @@ def summary(result):
     return "\n".join(rows) + "\n"
 
 
-def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
+def check_helper(call, upstream):
+    path = "scripts/install_prs.py"
+    try:
+        remote_sha = call("gh", "api", f"repos/{{owner}}/{{repo}}/contents/{path}?ref={upstream}",
+                          "--jq", ".sha")
+        # 실행 중인 파일에 저장소의 줄바꿈 규칙을 적용한다. -w 없이 객체는 쓰지 않는다.
+        local_sha = call("git", "hash-object", "--path=" + path, str(Path(__file__).resolve()))
+    except (OSError, RuntimeError) as exc:
+        raise RuntimeError("원격 main과 설치 도우미 일치 여부 미확인") from exc
+    if not re.fullmatch(r"[0-9a-f]{40}", remote_sha):
+        raise RuntimeError("원격 main 설치 도우미 SHA 미확인")
+    if local_sha != remote_sha:
+        raise RuntimeError("원격 main과 설치 도우미가 다릅니다. 새 도우미로 다시 실행하세요")
+
+
+def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api, self_update_check=False):
     def call(*args, **kw):
         kw.setdefault("cwd", root)
         return runner(*args, **kw)
@@ -236,6 +251,9 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
         base = clean_main()
         upstream = remote()
         call("gh", "auth", "status")
+        if self_update_check:
+            check_helper(call, upstream)
+            steps.append("원격 main과 설치 도우미 일치 확인")
         if base != upstream:
             if apply:
                 call("git", "fetch", "--no-tags", "origin", "main")
@@ -256,8 +274,17 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
                 raise RuntimeError(f"PR #{number} 앞선 기반 PR 필요")
             branches.add(info["headRefName"])
             if info["state"] == "MERGED":
+                commit = info["mergeCommit"]["oid"]
                 if apply:
-                    call("git", "merge-base", "--is-ancestor", info["mergeCommit"]["oid"], upstream)
+                    call("git", "merge-base", "--is-ancestor", commit, upstream)
+                else:
+                    try:
+                        status = call("gh", "api", f"repos/{{owner}}/{{repo}}/compare/{commit}...{upstream}",
+                                      "--jq", ".status")
+                    except (OSError, RuntimeError) as exc:
+                        raise RuntimeError(f"PR #{number} main 병합 미확인") from exc
+                    if status not in ("ahead", "identical"):
+                        raise RuntimeError(f"PR #{number} main 병합 미확인 ({status})")
                 steps.append(f"PR #{number} 이미 main 병합 확인")
             else:
                 pending.append((number, sha))
@@ -374,11 +401,13 @@ if __name__ == "__main__":
                         help="PR번호 또는 PR번호:40자리SHA (번호만 주면 첫 조회의 SHA로 고정)")
     parser.add_argument("--backup-root", type=Path, required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--self-update-check", action="store_true",
+                        help="시작 시 원격 main과 설치 도우미가 다르거나 확인할 수 없으면 중단")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     if len({n for n, _ in args.pr}) != len(args.pr):
         parser.error("PR 번호 중복")
-    output = install(args.pr, args.backup_root, args.apply)
+    output = install(args.pr, args.backup_root, args.apply, self_update_check=args.self_update_check)
     sys.stdout.reconfigure(errors="backslashreplace")
     print(json.dumps(output) if args.json else summary(output))
     sys.exit(0 if output["ok"] else 1)

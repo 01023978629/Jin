@@ -28,6 +28,8 @@ class Fake:
         self.doctor_fail = 0
         self.failures = []
         self.merged = set()
+        self.compare = "ahead"
+        self.helper_sha = "c" * 40
         self.outputs = []
         self.tests = []
 
@@ -55,8 +57,12 @@ class Fake:
             return "main"
         if cmd.startswith("git fetch"):
             self.fetched = self.remote if args[-1] == "main" else dict(PRS)[args[-1].split("/")[2]]
-        if cmd.startswith("gh api "):
-            return "ahead"
+        if cmd.startswith("gh api repos/{owner}/{repo}/compare/"):
+            return self.compare
+        if cmd.startswith("gh api repos/{owner}/{repo}/contents/"):
+            return self.helper_sha
+        if cmd.startswith("git hash-object "):
+            return "c" * 40
         if cmd == "git rev-parse FETCH_HEAD":
             return self.fetched
         if cmd == "git rev-parse HEAD^{tree}":
@@ -100,8 +106,8 @@ class InstallTests(unittest.TestCase):
         self.backup = self.root.parent / "backup"
         self.fake = Fake()
 
-    def execute(self, apply=True, prs=PRS):
-        return helper.install(prs, self.backup, apply, self.root, self.fake, self.fake.api)
+    def execute(self, apply=True, prs=PRS, **options):
+        return helper.install(prs, self.backup, apply, self.root, self.fake, self.fake.api, **options)
 
     def test_external_failures_only_warn(self):
         self.fake.failures = [("kakaobot", "읽기 실패"), ("memory", "부족")]
@@ -179,6 +185,62 @@ class InstallTests(unittest.TestCase):
         self.fake.remote = "ahead"
         self.assertTrue(self.execute(False)["ok"])
         self.assertFalse(any(c.startswith(("git fetch", "git pull", "git worktree")) for c in self.fake.calls))
+
+    def test_dry_run_confirms_merged_against_remote_tip(self):
+        self.fake.remote = "new"
+        self.fake.merged.add("46")
+        result = self.execute(False)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("gh api repos/{owner}/{repo}/compare/46...new --jq .status", self.fake.calls)
+        self.assertIn("PR #46 이미 main 병합 확인", result["steps"])
+        self.assertFalse(any(c.startswith(("git fetch", "git pull", "git worktree", "gh pr merge"))
+                             for c in self.fake.calls))
+        self.assertFalse(self.backup.exists())
+
+    def test_dry_run_identical_merge(self):
+        self.fake.local = self.fake.remote = "46"
+        self.fake.compare = "identical"
+        result = self.execute(False, [PRS[0]])
+        self.assertTrue(result["ok"], result)
+        self.assertIn("이미 설치된 main", result["message"])
+
+    def test_dry_run_unconfirmed_merge_never_reports_installed(self):
+        self.fake.merged.add("46")
+        for status in ("behind", "diverged", "", "api-error"):
+            with self.subTest(status=status):
+                self.fake.compare = status
+                self.fake.fail = "gh api" if status == "api-error" else None
+                result = self.execute(False, [PRS[0]])
+                self.assertFalse(result["ok"], result)
+                self.assertIn("PR #46 main 병합 미확인", result["message"])
+                self.assertNotIn("이미 설치", helper.summary(result))
+
+    def test_self_update_check_matches_running_file(self):
+        result = self.execute(False, self_update_check=True)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("gh api repos/{owner}/{repo}/contents/scripts/install_prs.py?ref=old --jq .sha",
+                      self.fake.calls)
+        self.assertIn("git hash-object --path=scripts/install_prs.py " + str(Path(helper.__file__).resolve()),
+                      self.fake.calls)
+
+    def test_self_update_mismatch_stops_before_fetch_or_pr(self):
+        self.fake.remote = "new"
+        self.fake.helper_sha = "d" * 40
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                result = self.execute(apply, self_update_check=True)
+                self.assertFalse(result["ok"], result)
+                self.assertIn("새 도우미로 다시 실행하세요", result["message"])
+                self.assertFalse(any(c.startswith(("git fetch", "gh pr", "git pull", "powershell"))
+                                     for c in self.fake.calls))
+                self.assertFalse(self.backup.exists())
+
+    def test_self_update_unavailable_stops(self):
+        self.fake.fail = "gh api"
+        result = self.execute(self_update_check=True)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("미확인", result["message"])
+        self.assertFalse(self.fake.tests)
 
     def test_dry_run(self):
         self.assertTrue(self.execute(False)["ok"])
