@@ -180,6 +180,38 @@ class SyncProtectionTest(unittest.TestCase):
         self.assertIn("자료가 오래됨", ref["line"])
         self.assertIn("조회 실패 project", ref["line"])
 
+    def test_all_failed_keeps_newer_live_prs_and_briefing_time(self):
+        import daily_briefing
+
+        def snapshot(hour, count, failed):
+            return {
+                "loops": [], "teams": [], "settings": {},
+                "outputs": [{"type": "pr", "number": n} for n in range(1, count + 1)],
+                "live": {"github": {
+                    "observedAt": f"2026-12-18T{hour:02d}:00:00+09:00",
+                    "allFailed": failed, "failedRepos": ["project"] if failed else [],
+                }},
+            }
+
+        previous = snapshot(10, 3, False)
+        server.write_json(self.local_file, previous)
+        server.write_json(server.SOURCES / "github.json", {"repos": {}})
+
+        def command(args, timeout):
+            if "build_live_state.py" in str(args[1]):
+                server.write_json(server.LIVE_NEXT, snapshot(9, 2, True))
+            return True, "", "", 1
+
+        with patch.object(server, "run_cmd", side_effect=command):
+            result = server.do_sync()
+        self.assertEqual(result["reason"], "github_failed")
+        saved = server.read_json(self.local_file, {})
+        self.assertEqual(saved["outputs"], previous["outputs"])
+        self.assertTrue(saved["live"]["github"]["allFailed"])
+        line = daily_briefing.live_reference(saved)["line"]
+        self.assertIn("GitHub 자료 12/18 10:00 기준", line)
+        self.assertIn("조회 실패 project", line)
+
     def test_collection_failure_keeps_both_files(self):
         def command(args, timeout=240):
             if "collect" in str(args[1]):

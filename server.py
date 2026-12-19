@@ -1857,11 +1857,13 @@ def do_sync(days=14, quick=False, deadline=None):
         record_swallowed_error("do_sync.pr_cards", e)
         prev_outputs = new_outputs = 0
     gap = prev_outputs >= 4 and new_outputs < max(1, int(prev_outputs * 0.4))
-    if github_failed and prev.get("live") and (gap or not github.get("observedAt")):
-        # 원천 캐시가 사라져도 직전 LIVE의 PR과 그 기준 시각은 보존합니다.
+    if github_failed and prev.get("live"):
+        # 원천 캐시가 직전 LIVE보다 오래됐을 수 있어 실패 표시만 갱신합니다.
         old = prev["live"]
-        github["observedAt"] = (old.get("github") or {}).get("observedAt", old.get("generatedAt", ""))
-        old["github"] = github
+        previous_github = old.get("github") or {}
+        previous_github.setdefault("observedAt", old.get("generatedAt", ""))
+        previous_github.update(allFailed=True, failedRepos=github.get("failedRepos", []))
+        old["github"] = previous_github
         write_json(LIVE_NEXT, prev)
     elif gap:
         try:
