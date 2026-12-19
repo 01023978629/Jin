@@ -332,7 +332,7 @@ class UnknownRoutine(Exception):
 class Routines:
     def __init__(self, config_path, state_path, *, settings, create_room, room_status, wake_rooms,
                  save_run, kill_windows, error, log, stop=None, now=None, mask=None,
-                 runner=run_claude, which=shutil.which, wake_pc=lambda: None):
+                 runner=run_claude, which=shutil.which, wake_pc=lambda: None, heavy=None):
         self.config_path = Path(config_path)
         self.state_path = Path(state_path)
         self.settings = settings
@@ -353,6 +353,7 @@ class Routines:
         self.read_only = False
         self.worker = None
         self.busy = threading.Event()
+        self.heavy = heavy
         self.wake_pc = wake_pc
         self.state = None
         self.config_source = None
@@ -461,7 +462,7 @@ class Routines:
                 continue
             current = valid.get(record["id"])
             item = current[1] if current else None
-            if now - due > LATE:
+            if self._expired(record, now):
                 self._put(self._set_status(dict(record), "missed", now), now)
             elif (not item or not item["enabled"] or item["team"] != "claude"
                   or item["time"] != record["time"] or not matches(item["rule"], due.date())):
@@ -607,6 +608,13 @@ class Routines:
                 self.jobs.task_done()
                 self.wake_pc()
 
+    @staticmethod
+    def _expired(record, now):
+        if record["manual"]:
+            return False
+        due = datetime.fromisoformat(record["date"] + "T" + record["time"]).replace(tzinfo=KST)
+        return now - due > LATE
+
     def _confirm_start(self, item, record, reason):
         # 호출자는 설정 저장·toggle과 같은 잠금을 Popen 반환까지 잡습니다.
         config = self._config()
@@ -625,11 +633,9 @@ class Routines:
         if reason:
             self._put(self._set_status(record, "skipped", now, reason), now)
             return None
-        if not record["manual"]:
-            due = datetime.fromisoformat(record["date"] + "T" + record["time"]).replace(tzinfo=KST)
-            if now - due > LATE:
-                self._put(self._set_status(record, "missed", now), now)
-                return None
+        if self._expired(record, now):
+            self._put(self._set_status(record, "missed", now), now)
+            return None
         if self.stop.is_set():
             return None
         stall = settings.get("cliStallMin", 20)
@@ -640,12 +646,47 @@ class Routines:
         # 상태 파일 교체가 오래 걸린 경우에도 기한을 넘겨 시작하지 않습니다.
         if not record["manual"]:
             now = self._now()
-            if now - due > LATE:
+            if self._expired(record, now):
                 self._put(self._set_status(record, "missed", now), now)
                 return None
         return started, stall
 
     def _run_job(self, item, prompt, claimed):
+        if self.heavy is None:
+            return self._execute_job(item, prompt, claimed)
+
+        import heavy_queue
+
+        def canceled():
+            # 자리 대기 중에는 잠금을 놓고, 매 점검과 실제 시작 직전에 다시 확인합니다.
+            with self.lock:
+                if self.stop.is_set():
+                    return True
+                now = self._now()
+                if self._expired(claimed, now):
+                    self._put(self._set_status(dict(claimed), "missed", now), now)
+                    return True
+                reason = self._blocked(self.settings())
+                config = self._config()
+                if config and config[1].get(item["id"], (None, None))[1] != item:
+                    reason = "예약 변경"
+                if reason:
+                    self._put(self._set_status(dict(claimed), "skipped", now, reason), now)
+                    return True
+                return False
+
+        try:
+            with self.heavy.slot(canceled):
+                self._execute_job(item, prompt, claimed)
+        except heavy_queue.Canceled:
+            return
+        except heavy_queue.WaitExpired:
+            with self.lock:
+                now = self._now()
+                status = "missed" if self._expired(claimed, now) else "skipped"
+                self._put(self._set_status(dict(claimed), status, now, "실행 자리 대기 시간 초과"), now)
+
+    def _execute_job(self, item, prompt, claimed):
         record = dict(claimed)
         executable, reason = self._claude_target(item)
         args = claude_command(executable, item["model"], os.name == "nt") if executable else []

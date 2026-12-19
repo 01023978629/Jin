@@ -1876,7 +1876,7 @@ def routine_room_status(room_id):
 
 ROUTINES = routines.Routines(
     DATA / "routines.local.json", DATA / "routine-state.local.json",
-    settings=lambda: load_runtime()["settings"], wake_pc=lambda: PC.wake(),
+    settings=lambda: load_runtime()["settings"], wake_pc=lambda: PC.wake(), heavy=HEAVY,
     create_room=lambda *args, **kwargs: ROOMS.create_room(*args, **kwargs),
     room_status=routine_room_status, wake_rooms=lambda: rooms_wake(),
     save_run=lambda doc: ai_runner.save_run(doc),
@@ -2811,7 +2811,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         except ValueError as e:
             return self._err(400, "invalid_body", str(e))
 
-        with STATE_LOCK:
+        with ROUTINES.lock, STATE_LOCK:
             rt = load_runtime()
             if isinstance(body.get("orders"), list):
                 rt["orders"] = body["orders"][:RUNTIME_KEEP]

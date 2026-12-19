@@ -172,6 +172,145 @@ class RoutineTest(unittest.TestCase):
         scheduler.stop.clear()
         return scheduler, scheduler.jobs.get_nowait()
 
+    port = 0
+
+    def test_runtime_pause_during_spawn(self):
+        import server
+        from http.client import HTTPConnection
+
+        self.write(self.claude())
+        owner = self.scheduler(which=lambda _: sys.executable)
+        entered, saved = threading.Event(), threading.Event()
+        observed = []
+        real_popen = subprocess.Popen
+
+        class Handler(server.Handler):
+            def _body(handler):
+                body = super()._body()
+                entered.set()
+                return body
+
+        def pause():
+            conn = HTTPConnection(*httpd.server_address, timeout=5)
+            try:
+                conn.request("POST", "/api/runtime", '{"settings":{"pausedTeams":["lead"]}}',
+                             {"Content-Type": "application/json"})
+                response = conn.getresponse()
+                observed.append((response.status, json.load(response)["runtime"]["settings"]["pausedTeams"]))
+                saved.set()
+            finally:
+                conn.close()
+
+        def spawn(*args, **kwargs):
+            request.start()
+            observed.append((entered.wait(3), saved.wait(0.3)))
+            return real_popen(*args, **kwargs)
+
+        with server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler) as httpd, \
+                patch.multiple(server, ROUTINES=owner, RUNTIME_FILE=self.data / "runtime-state.json",
+                               RUNTIME_SIG={"sig": None}, add_log=lambda *a: None, QUIET=True), \
+                patch.object(routines, "claude_command", return_value=[sys.executable, "-c", "print(1)"]), \
+                patch.object(subprocess, "Popen", spawn):
+            routines.atomic_json(server.RUNTIME_FILE, dict(server.runtime_default(), settings=self.settings))
+            owner.settings = lambda: server.load_runtime()["settings"]
+            request = threading.Thread(target=pause)
+            httpd.timeout = 5
+            listener = threading.Thread(target=httpd.handle_request)
+            listener.start()
+            owner.tick()
+            owner.jobs.join()
+            listener.join(6)
+            request.join(6)
+            self.assertEqual(server.load_runtime()["settings"]["pausedTeams"], ["lead"])
+        self.assertEqual(observed, [(True, False), (200, ["lead"])])
+        self.assertEqual(self.record()["status"], "done")
+
+    def test_restore_pending(self):
+        import state_backup
+        self.write(self.claude())
+        owner, job = self.queued()
+        state_backup.run_backup(self.data, now=self.now)
+        owner._run_job(*job)
+        done = self.record()
+        self.assertEqual(done["status"], "done")
+        for case in ("done", "running", "different", "absent"):
+            with self.subTest(case=case):
+                if case == "running":
+                    running = dict(done, status="running", statusLabel="실행 중")
+                    owner._put(running, self.now)
+                elif case == "different":
+                    owner._put(dict(done, runId="another"), self.now)
+                elif case == "absent":
+                    self.state.unlink()
+                self.assertTrue(state_backup.restore_backup("latest", self.data)["ok"])
+                restarted = self.scheduler(runner=owner.runner)
+                restarted.tick()
+                restarted.jobs.join()
+                self.assertEqual(owner.runner.call_count, 1)
+                if case == "done":
+                    self.assertEqual(self.record(), done)
+                elif case == "running":
+                    self.assertEqual(self.record()["reason"], "서버 재시작")
+                else:
+                    self.assertEqual(self.record()["reason"], "복원 후 보류")
+
+    def test_legacy_preview(self):
+        import state_backup
+        rooms = [{"origin": "반복 예약", "createdAt": "2026-12-04T01:00:00+09:00"}]
+        routines.atomic_json(self.data / "rooms.json", dict(rooms=rooms))
+        state_backup.run_backup(self.data, now=self.now)
+        for action in ("create", "update"):
+            if action == "update":
+                routines.atomic_json(self.state, dict(schema=routines.STATE_SCHEMA, runs={}, manual={},
+                                                       restoredRoomDays=["2026-12-01"]))
+            before = {p: p.read_bytes() for p in self.data.rglob("*") if p.is_file()}
+            preview = state_backup.restore_backup("latest", self.data, dry_run=True)
+            self.assertEqual(before, {p: p.read_bytes() for p in self.data.rglob("*") if p.is_file()})
+            self.assertIn(self.state.name, preview["files"])
+            self.assertEqual(preview["routineStateAction"], action)
+            self.assertEqual(preview["restoredRoomDays"][-2:], ["2026-12-03", "2026-12-04"])
+            actual = state_backup.restore_backup("latest", self.data)
+            self.assertEqual(preview, dict(actual, dryRun=True))
+            self.assertEqual(json.loads(self.state.read_bytes())["restoredRoomDays"], preview["restoredRoomDays"])
+
+    def test_heavy_wait(self):
+        import heavy_queue
+        import time
+        for action, expected in (("release", "done"), ("late", "missed"),
+                                 ("off", "skipped"), ("pause", "skipped")):
+            with self.subTest(action=action):
+                self.state.unlink(missing_ok=True)
+                self.settings.update(pausedTeams=[], cliStallMin=7)
+                self.write(self.claude())
+                owner, job = self.queued()
+                heavy = heavy_queue.HeavyQueue(lambda: dict(heavy_queue.DEFAULTS, heavyMax=1),
+                                               memory=lambda: (80, 20), poll=0.01)
+                owner.heavy = heavy
+                with heavy.slot():
+                    thread = threading.Thread(target=owner._run_job, args=job)
+                    thread.start()
+                    until = time.monotonic() + 3
+                    while thread.is_alive() and not heavy.snapshot()["waiting"] and time.monotonic() < until:
+                        time.sleep(0.01)
+                    self.assertEqual(heavy.snapshot()["waiting"], 1)
+                    owner.runner.assert_not_called()
+                    if action == "late":
+                        self.now += timedelta(hours=3)
+                    elif action == "off":
+                        owner.toggle("demo", False)
+                    elif action == "pause":
+                        self.settings["pausedTeams"] = ["lead"]
+                    if action != "release":
+                        thread.join(3)
+                        self.assertFalse(thread.is_alive())
+                thread.join(3)
+                self.assertEqual(self.record()["status"], expected)
+                if action == "release":
+                    self.assertEqual(owner.runner.call_args.kwargs["stall_sec"], 420)
+                else:
+                    owner.runner.assert_not_called()
+                self.now = self.now.replace(hour=10)
+
     def test_launch_after_preparation(self):
         for change, expected in (("disable", "실제 AI 실행 꺼짐"), ("pause", "일시정지"),
                                  ("toggle", "예약 변경"), ("late", "missed")):
