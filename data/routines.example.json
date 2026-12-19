@@ -1,0 +1,32 @@
+{
+  "schema": "jin-routines/1",
+  "items": [
+    {
+      "id": "daily-check",
+      "title": "예시 상태 확인",
+      "time": "09:00",
+      "rule": "daily",
+      "team": "jin",
+      "enabled": false
+    },
+    {
+      "id": "weekday-note",
+      "title": "예시 변경 사항 정리",
+      "time": "16:30",
+      "rule": {"weekdays": ["mon", "thu"]},
+      "team": "pickle1",
+      "text": "예시 변경 사항을 한 문단으로 정리해 주세요.",
+      "enabled": false
+    },
+    {
+      "id": "monthly-check",
+      "title": "예시 문서 점검",
+      "time": "10:00",
+      "rule": {"monthlyNth": {"weekday": "fri", "nth": 1}},
+      "team": "claude",
+      "promptFile": "example.md",
+      "cwd": "C:/work/example",
+      "enabled": false
+    }
+  ]
+}

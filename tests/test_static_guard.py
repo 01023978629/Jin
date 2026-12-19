@@ -25,6 +25,9 @@ import test_api  # noqa: E402
 MARK = "FAKE-SECRET-"
 SECRETS = {
     "data/keepawake.local.json": '{"note": "' + MARK + 'KEEP"}',
+    "data/routines.local.json": '{"note": "' + MARK + 'ROUTINE"}',
+    "data/routine-state.local.json": '{"note": "' + MARK + 'ROUTINE-STATE"}',
+    "data/routine-prompts/x.md": MARK + "ROUTINE-PROMPT",
     "data/telegram.json": '{"token": "' + MARK + 'TELEGRAM"}',
     "data/t3.json": '{"note": "' + MARK + 'T3"}',
     "data/rooms.json": '{"note": "' + MARK + 'ROOMS", "rooms": []}',
@@ -101,6 +104,9 @@ class StaticGuardTest(unittest.TestCase):
     def test_windows_short_names_blocked(self):
         names = [(self.base / "data" / "telegram.json", "/data/%s"),
                  (self.base / "data" / "repo-paths.json", "/data/%s"),
+                 (self.base / "data" / "routines.local.json", "/data/%s"),
+                 (self.base / "data" / "routine-state.local.json", "/data/%s"),
+                 (self.base / "data" / "routine-prompts", "/data/%s/x.md"),
                  (self.base / "data" / "rooms-inbox", "/data/%s/request.md")]
         tried = 0
         for target, pattern in names:
