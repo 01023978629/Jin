@@ -13,11 +13,12 @@
 #   관리자 권한은 필요 없습니다(현재 사용자, 로그온 시 실행, 제한된 권한).
 #   서버는 기본 127.0.0.1 에만 열립니다.
 
-[CmdletBinding()]
+[CmdletBinding(SupportsShouldProcess)]
 param(
+  [switch]$Keeper,
   [switch]$Unregister,
   [switch]$Status,
-  [int]$Port = 8765,
+  [ValidateRange(1,65535)][int]$Port = 8765,
   [string]$TaskName = "JinServer",
   [string]$Python = ""
 )
@@ -58,33 +59,54 @@ function Find-PythonExe {
   throw "python was not found. Install Python 3.8+ or pass -Python <path to python.exe>."
 }
 
+if ($Keeper) { $TaskName = "JinKeeper" }
+
 if ($Status) {
   $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   if (-not $task) {
-    Write-Host "JinServer: not registered"
+    Write-Host "${TaskName}: not registered"
     exit 1
   }
   $info = Get-ScheduledTaskInfo -TaskName $TaskName
-  Write-Host ("JinServer: registered | state={0} | last={1} | next={2} | result={3}" -f `
+  Write-Host ("${TaskName}: registered | state={0} | last={1} | next={2} | result={3}" -f `
     $task.State, $info.LastRunTime, $info.NextRunTime, $info.LastTaskResult)
   exit 0
 }
 
 if ($Unregister) {
+  if (!$PSCmdlet.ShouldProcess($TaskName, "Unregister")) { return }
   $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   if (-not $task) {
-    Write-Host "JinServer: not registered (nothing to remove)"
+    Write-Host "${TaskName}: not registered (nothing to remove)"
     exit 0
   }
   Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-  Write-Host "JinServer: removed from Task Scheduler"
+  Write-Host "${TaskName}: removed from Task Scheduler"
   exit 0
 }
 
 if (-not (Test-Path -LiteralPath $Server)) { throw "server.py not found: $Server" }
 
 $pyExe  = Find-PythonExe -Given $Python
+if ($Keeper) {
+  $keeperScript = Join-Path $ScriptDir "keeper.py"
+  $pythonw = Join-Path (Split-Path -Parent $pyExe) "pythonw.exe"
+  if (!(Test-Path -LiteralPath $pythonw) -or !(Test-Path -LiteralPath $keeperScript)) {
+    throw "Missing pythonw.exe or keeper.py"
+  }
+  $arguments = '-X utf8 -B "{0}" --root "{1}" --port {2}' -f $keeperScript, $Root, $Port
+  if (!$PSCmdlet.ShouldProcess($TaskName, "Register every 10 minutes, current user Interactive Limited IgnoreNew: $pythonw $arguments")) { return }
+  $action = New-ScheduledTaskAction -Execute $pythonw -Argument $arguments -WorkingDirectory $Root
+  $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 10)
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
+  $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+  Write-Host "JinKeeper: registered"
+  return
+}
+
+if (!$PSCmdlet.ShouldProcess($TaskName, "Register Jin server at logon")) { return }
 $action = New-ScheduledTaskAction -Execute $pyExe -Argument ('"{0}" --port {1}' -f $Server, $Port) -WorkingDirectory $Root
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
@@ -101,7 +123,7 @@ if ($old) {
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
   -Principal $principal -Description ("Jin 24h AI hub local server (127.0.0.1:{0})" -f $Port) | Out-Null
 
-Write-Host ("JinServer: registered | python={0} | server={1} | port={2}" -f $pyExe, $Server, $Port)
+Write-Host ("${TaskName}: registered | python={0} | server={1} | port={2}" -f $pyExe, $Server, $Port)
 Write-Host "Start now : Start-ScheduledTask -TaskName JinServer"
 Write-Host "Check     : powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Status"
 Write-Host "Remove    : powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Unregister"

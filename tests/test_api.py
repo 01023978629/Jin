@@ -247,7 +247,7 @@ class ApiWithoutWorkerTest(unittest.TestCase):
         blocked = ["/sources/calendar.json", "/data/runtime-state.json", "/data/command-queue.json",
                    "/data/server-logs.json", "/data/t3.json", "/data/ai-runs/x.json",
                    "/data/generated/x.md", "/data/backups/20261218-2200/rooms.json",
-                   "/.gitignore", "/data/../server.py"]
+                   "/data/install-logs/example_test.log", "/.gitignore", "/data/../server.py"]
         for path in blocked:
             status, _ = self.srv.get(path)
             self.assertIn(status, (403, 404), path)

@@ -4,6 +4,11 @@ sources/
 
 # 로컬 백엔드(server.py)가 만드는 런타임 파일 — 이 PC에서만 쓰는 값입니다.
 data/runtime-state.json
+data/keeper-hold.local.json
+data/keeper-state.local.json
+data/keeper.log
+data/keeper.lock
+data/hub-*.lock
 data/command-queue.json
 data/server-logs.json
 data/.live-state.next.json
@@ -48,3 +53,5 @@ data/briefing.json
 data/briefing-state.json
 # 런타임 상태 자동 백업(계획 12차) — 백업 사본에는 토큰 · 경로가 들어갈 수 있어 Git 제외 · 정적 차단
 data/backups/
+data/pickle-drive.json
+data/install-logs/

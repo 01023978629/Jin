@@ -591,6 +591,20 @@ powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Unregister
 `server.py` 하나에 워커 · 스케줄러가 같이 들어 있어서, 이 작업 하나만 살아 있으면 24시 엔진이 계속 돕니다.
 잠깐 점검만 하고 싶으면 `python server.py --no-worker` 로 HTTP 만 띄웁니다.
 
+### 허브 지킴이 (Windows, 선택)
+
+로그인 중 10분마다 JinKeeper가 허브를 확인합니다. 포트가 비었을 때만 다시 켜며, 연속 실패 시 최근 1시간에 3번까지만 시도합니다. 다른 프로그램이나 응답이 늦은 허브는 그대로 둡니다.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Keeper
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Keeper -Status
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Keeper -Unregister
+```
+
+일부러 끌 때는 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stop_jin.ps1`을 사용하세요. 중지 표시(`data/keeper-hold.local.json`)가 남아 자동 복구를 쉽니다. 직접 허브를 다시 켜면 서버가 응답할 준비를 마칠 때 중지 표시가 지워집니다. Windows에서는 같은 포트의 두 번째 허브가 워커 시작 전에 종료됩니다. 지킴이 기동과 수동 중지·재시작은 같은 잠금으로 순서대로 처리합니다. 확인 기록은 `data/keeper.log`에 남습니다.
+
+재시작에 실패해 `restart` 표시가 남으면 표시를 만든 시각부터 15분 뒤에 자동 복구를 재개하고 `stale-restart-hold`를 기록합니다. 수동 중지(`stop`)에는 시간 제한이 없습니다. 표시 파일을 읽을 수 없으면 자동으로 켜지 않습니다.
+
 **안전 (v5.4 에서도 그대로)**
 - 워커는 **이 PC 안에서 읽고 만드는 일만** 합니다. 게시 · 전송 · 결제 같은 외부 행동은 하지 않고 `dry-run` 으로 남깁니다.
 - 원천이 일부만 모여 PR 카드가 크게 줄면(40% 미만) **기존 `data/live-state.json` 을 그대로 둡니다** (`source_gap` 안전 폴백).
@@ -778,6 +792,8 @@ Windows 설치본의 깨끗한 main에서 검토한 PR을 기반 PR부터 적습
 py -3 scripts/install_prs.py --pr 46:<HEAD_SHA> --pr 47:<HEAD_SHA> --backup-root D:\JinBackup --json
 ```
 
-기본은 main과 GitHub 상태를 읽고 계획만 보여 줍니다. 설치 승인을 받은 뒤에만 `--apply`를 붙입니다. PR마다 합친 상태로 UTF-8과 CP949 전체 시험을 하고, 재시작 가능 여부를 확인한 뒤 저장소와 data, 설정을 백업합니다. 병합 후 fast-forward와 재시작, 진단을 거쳐 백업 폴더에 `설치결과.md`를 남깁니다. 설정 차이는 경고로 표시합니다. 설치 후 실패하면 로컬 코드를 이전 커밋으로 되돌리고 재시작합니다. GitHub 병합은 유지되며 data는 자동으로 덮어쓰지 않습니다.
+기본은 main과 GitHub 상태를 읽고 계획만 보여 줍니다. 설치 승인을 받은 뒤에만 `--apply`를 붙입니다. 임시 작업 폴더에서 PR을 순서대로 모두 합친 뒤 UTF-8과 CP949로 전체 시험을 한 번씩 실행합니다. 실패하면 `data/install-logs/`에 기록하고 JSON의 `testLog`와 `failedTests`에 경로와 시험 이름을 최대 20개까지 표시합니다. 실패한 시험을 모두 식별할 수 있으면 같은 인코딩으로 한 번만 다시 실행합니다. 모두 통과하면 경고를 남기고 계속합니다.
+
+시험 후 재시작 가능 여부를 확인한 뒤 저장소와 data, 설정을 백업합니다. 병합 후 fast-forward와 재시작, 진단을 거쳐 백업 폴더에 `설치결과.md`를 남깁니다. 설정 차이는 경고로 표시합니다. 설치 후 실패하면 로컬 코드를 이전 커밋으로 되돌리고 재시작합니다. GitHub 병합은 유지되며 data는 자동으로 덮어쓰지 않습니다.
 
 저장소 루트에서 `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/restart_jin.ps1 -WhatIf`로 같은 설치본의 허브인지 확인할 수 있습니다. 실행 정책 예외는 해당 PowerShell 프로세스에만 적용됩니다. 기본 포트는 8765이며 바쁘면 최대 10분 기다립니다(`-Port`, `-WaitMinutes`).
