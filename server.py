@@ -62,7 +62,7 @@ v5.4 — 24시 자율 실행 엔진
     result_summary · executor 를 남깁니다. 지시 내용을 읽어 동기화 · PC 진단 ·
     Claude/Codex CLI 점검 · 내장 dry-run 중 알맞은 실행기로 보냅니다.
   · AI 팀 70% 자동 교대: 팀별 일일 사용률(runtime-state.json teams 카운터 + LIVE 팀 사용률)이
-    설정 상한(기본 70%)에 닿으면 클로드 → 코덱스1 → 코덱스2 → 피클 순서로 넘기고
+    설정 상한(기본 70%)에 닿으면 클로드 → 코덱스1 → 코덱스2 → 코덱스3 → 피클 · 레몬 순서로 넘기고
     실행 로그에 교대 사유를 남깁니다.
   · LoopScheduler background thread: scheduler.enabled 이면 sync_interval_min(기본 30분)마다
     동기화 + 지금 루프 단계 점검을 돌리고 nextAt · cycles · lastCycle 을 기록합니다.
@@ -160,6 +160,7 @@ sys.path.insert(0, str(SCRIPTS))
 import http_rooms
 import keepawake
 import heavy_queue
+from build_live_state import TEAMS
 import keeper
 import routines
 from account_usage import LiveCodexUsage, account_usage, read_live_limits, LiveError
@@ -314,8 +315,9 @@ SYNC_STATE = {"running": False, "last": None, "startedAt": ""}
 STARTED_AT = datetime.now(KST)
 
 # ── 24시 엔진 설정 ──────────────────────────────────────────────────────────
-TEAM_CHAIN = ["lead", "promo", "field", "publish"]      # 클로드 → 코덱스1 → 코덱스2 → 피클
-TEAM_WHO = {"lead": "클로드", "promo": "코덱스1", "field": "코덱스2", "publish": "피클"}
+TEAM_CHAIN = [t[0] for t in TEAMS]
+TEAM_WHO = {t[0]: t[3] for t in TEAMS}
+TEAM_NAME = {t[0]: t[1] for t in TEAMS}
 STEP_TITLES = {1: "밤사이 수집", 2: "아침 점검", 3: "낮 작업 실행", 4: "저녁 검수·승인", 5: "마감 점검"}
 TEAM_CALL_WEIGHT = 5            # 작업 1건 = 일일 한도의 5%p 로 세는 추정치
 DEFAULT_THRESHOLD = 70
@@ -642,7 +644,7 @@ def live_meta():
             "outputs": len(doc.get("outputs") or []),
             "approvals": len(doc.get("approvals") or []),
             "loops": len(doc.get("loops") or {}),
-            "teams": len(doc.get("teams") or []),
+            "teams": len(team_roster(doc)),
         },
     }
 
@@ -692,9 +694,10 @@ def tail(text, n=600):
 
 
 # ── 24시 엔진 : 팀 · 한도 · 지시 해석 ────────────────────────────────────
-def team_roster():
-    """LIVE 데이터의 팀 이름을 쓰되, 체인 순서(클로드 → 코덱스1 → 코덱스2 → 피클)는 지킵니다."""
-    live = read_json(live_file(), {}) or {}
+def team_roster(live=None):
+    """LIVE 데이터의 팀 이름을 쓰되, 체인 순서(클로드 → 코덱스1 → 코덱스2 → 코덱스3 → 피클 · 레몬)는 지킵니다."""
+    if live is None:
+        live = read_json(live_file(), {}) or {}
     by_id = {}
     for t in (live.get("teams") or []):
         if isinstance(t, dict) and t.get("id"):
@@ -702,7 +705,10 @@ def team_roster():
     out = []
     for tid in TEAM_CHAIN:
         t = by_id.get(tid) or {}
-        out.append({"id": tid, "who": t.get("who") or TEAM_WHO[tid], "name": t.get("name") or ""})
+        who = t.get("who") or TEAM_WHO[tid]
+        if tid == "publish" and who == "피클":
+            who = TEAM_WHO[tid]
+        out.append({"id": tid, "who": who, "name": t.get("name") or TEAM_NAME[tid]})
     for tid, t in by_id.items():
         if tid not in TEAM_CHAIN:
             out.append({"id": tid, "who": t.get("who") or tid, "name": t.get("name") or ""})
@@ -744,7 +750,7 @@ def team_usage(rt=None):
     counters = rt.get("teams") if isinstance(rt.get("teams"), dict) else {}
     today = datetime.now(KST).strftime("%Y-%m-%d")
     out = []
-    for r in team_roster():
+    for r in team_roster(live):
         c = counters.get(r["id"]) if isinstance(counters.get(r["id"]), dict) else {}
         try:
             calls = int(c.get("calls") or 0) if c.get("day") == today else 0

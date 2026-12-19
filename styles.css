@@ -633,7 +633,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .limit-input em{font-style:normal;font-size:12.5px;color:var(--ink-2)}
 .num-input{width:72px;height:36px;text-align:right;font-variant-numeric:tabular-nums}
 .limit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
-.limit-cell{display:flex;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--ink-2);background:#f7f9fc;border:1px solid var(--line-2);border-radius:9px;padding:7px 9px}
+.limit-cell{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--ink-2);background:#f7f9fc;border:1px solid var(--line-2);border-radius:9px;padding:7px 9px}
 .limit-cell b{font-variant-numeric:tabular-nums}
 .set-group-title{font-size:11.5px;font-weight:800;color:var(--ink-3);letter-spacing:.04em;margin:2px 0 6px;padding-left:2px}
 .set-group-title:not(:first-child){margin-top:14px}
@@ -1113,7 +1113,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 
 /* ── 조직도 · 파이프라인 ───────────────────────────────────────── */
 .org-card{padding-bottom:18px}
-.org-row.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.org-row.members{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .org-node{position:relative;text-align:left;align-items:flex-start;transition:transform .1s ease,box-shadow .15s ease,border-color .15s ease}
 .org-node.rep,.org-node.lead{align-items:center;text-align:center}
 .org-node:hover{transform:translateY(-1px);box-shadow:0 10px 22px -18px rgba(15,26,43,.6)}
@@ -1126,13 +1126,12 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .org-state.idle{background:#eef1f6;color:#6b7891}
 .org-node.rep .org-state.rep-state{background:rgba(255,255,255,.14);color:#a9e6d5}
 .org-node.lead .org-state{margin-left:auto;margin-right:auto}
-.org-split3{position:relative;height:24px;margin:0}
-.org-split3::before{content:"";position:absolute;left:50%;top:0;width:2px;height:12px;background:var(--line);transform:translateX(-1px)}
-.org-split3::after{content:"";position:absolute;left:16.5%;right:16.5%;top:12px;height:1px;background:var(--line)}
-.org-split3 i{position:absolute;top:12px;width:2px;height:12px;background:var(--line);transform:translateX(-1px)}
-.org-split3 i:nth-child(1){left:16.6%}
-.org-split3 i:nth-child(2){left:50%}
-.org-split3 i:nth-child(3){left:83.3%}
+.org-branches{position:relative;height:24px;display:flex;justify-content:space-around}
+.org-branches::before,.org-branches i{content:"";width:2px;height:12px;background:var(--line)}
+.org-branches::before{position:absolute;left:50%}
+.org-branches::after{content:"";position:absolute;left:12.5%;right:12.5%;top:12px;height:1px;background:var(--line)}
+.org-branches i{margin-top:12px}
+.org-row.members small{white-space:normal;overflow-wrap:anywhere}
 .org-node.publish{background:#fbf7f0;border-color:#efe3cf}
 .org-node.publish .org-role{color:#8a6a33}
 
@@ -1275,7 +1274,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .ts-approval.none{background:#f7f9fc;border-color:var(--line-2)}
 .ts-ap-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .rep-teams{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-.rep-team{display:flex;align-items:center;gap:6px;padding:9px 10px;border-radius:10px;background:#f7f9fc;border:1px solid var(--line-2);text-align:left;min-width:0}
+.rep-team{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:9px 10px;border-radius:10px;background:#f7f9fc;border:1px solid var(--line-2);text-align:left;min-width:0}
 .rep-team:hover{background:#eef3fa}
 .rep-team b{font-size:12px;flex:none}
 .rep-team small{font-size:10.5px;color:var(--ink-3);margin-left:auto;white-space:nowrap}
@@ -1440,7 +1439,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
   .hero-grid{grid-template-columns:minmax(0,1fr) 260px;gap:12px}
   .hero h2{font-size:24px}
   .hero h2 em{font-size:29px}
-  .org-row.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .org-row.members{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:10px}
+  .org-branches{display:none}
   .team-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
@@ -1495,8 +1495,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
   .chk-tag{font-size:9px}
   .tasks .task{padding:9px 4px}
 
-  .org-row.three{grid-template-columns:1fr;gap:7px;padding-left:12px;border-left:2px solid #dfe6ef;margin-left:14px}
-  .org-split3{display:none}
+  .org-row.members{grid-template-columns:1fr;gap:7px;padding-left:12px;border-left:2px solid #dfe6ef;margin-left:14px}
   .org-node .org-state{position:absolute;right:10px;top:10px;margin:0}
   .org-node.rep .org-state{position:static;margin-top:6px;align-self:center}
   .team-grid{grid-template-columns:1fr}
@@ -1681,7 +1680,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 }
 .shift-who:hover{background:#f4f7fa}
 .shift-who .dot{grid-area:dot;width:7px;height:7px}
-.shift-who b{grid-area:who;font-size:11px;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shift-who b{grid-area:who;font-size:11px;letter-spacing:-.02em;word-break:keep-all}
 .shift-who small{grid-area:short;font-size:8.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .shift-track{position:relative;height:27px;background:#f3f6fa;border-radius:7px;overflow:hidden;min-width:0}
 .shift-block{
@@ -1693,6 +1692,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .shift-block small{font-size:7.5px;opacity:.62;flex:none;font-variant-numeric:tabular-nums}
 .shift-block.night{background:#e6ecf8;border-color:#cbd7ef;color:#2c4a86}
 .shift-block.limit{background:#fdeee0;border-color:#f0d3b4;color:#9a5a09}
+.shift-unscheduled{display:block;text-align:center;line-height:27px;font-size:11px;color:var(--ink-2)}
 .shift-now{position:absolute;top:0;bottom:0;width:1.5px;background:#e0572f;opacity:.75;pointer-events:none}
 .shift-pins-axis{margin-top:7px}
 .shift-pin-track{position:relative;height:15px;border-top:1px dashed #dbe2ec}
@@ -2357,7 +2357,7 @@ body.log-open{overflow:hidden}
 }
 @media (max-width:400px){
   .sb-acts{justify-content:space-between}
-  .sb-acts .btn{flex:1;min-width:0;justify-content:center;padding:0 8px}
+  .sb-acts .btn{flex:1 0 auto;justify-content:center;padding:0 8px}
   .sc-grid{grid-template-columns:1fr}
 }
 

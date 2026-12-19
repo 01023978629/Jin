@@ -6,6 +6,8 @@
 2) AI 팀 상세의 [일시정지] 는 서버가 새 지시를 그 팀에 맡기지 않게 합니다.
 """
 
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,6 +19,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import build_live_state
+from test_loop_buttons import NODE, js_function
 import server  # noqa: E402
 import test_api  # noqa: E402
 
@@ -111,6 +115,122 @@ class ScheduleTest(UnitBase):
         self.assertEqual((st["n"], st["nextN"], st["nextAt"]), (4, 1, "02:00"))
 
 
+class FiveTeamTest(UnitBase):
+    ids = ["lead", "promo", "field", "review", "publish"]
+
+    def test_generated_and_preview_teams(self):
+        folder = Path(self._tmp.name)
+        generated = build_live_state.build(folder, "2026-12-16", at("09:00"), data_dir=folder)
+        preview = json.loads((ROOT / "data" / "live-state.json").read_text(encoding="utf-8"))
+        for doc in (generated, preview):
+            self.assertEqual(next(l["blocks"] for l in doc["shiftPlan"]["lanes"] if l["team"] == "review"),
+                             [{"start": "09:00", "end": "18:00", "label": "교차 검토 · 사본 시험", "tone": "live"}])
+            teams = doc["teams"]
+            self.assertEqual([t["id"] for t in teams], self.ids)
+            review, publish = teams[-2:]
+            self.assertEqual((review["name"], review["short"], review["who"], review["target"]),
+                             ("검토·시험팀", "검토팀", "코덱스3", 6))
+            self.assertEqual(review["area"], "교차 검토 · 사본 시험 · 설치 후보 점검")
+            self.assertEqual(publish["who"], "피클 · 레몬")
+            self.assertIn("피클이 일을 나누고 레몬 AI 도 함께 맡아요(협업)", publish["desc"])
+
+    def test_old_live_and_runtime_keep_assignments_and_usage(self):
+        live = server.read_json(server.live_file(), {})
+        live["teams"][-1]["who"] = "피클"
+        server.write_json(server.live_file(), live)
+        day = datetime.now(server.KST).date().isoformat()
+        rt = server.runtime_default()
+        rt["teams"] = {t["id"]: {"day": day, "calls": 2} for t in live["teams"]}
+        rt["settings"].update(pausedTeams=["promo"], agentAccounts={
+            "lead": "claude", "promo": "none", "field": "codex2", "publish": "pickle1"})
+        server.write_json(server.RUNTIME_FILE, rt)
+        teams = server.team_usage()
+        self.assertEqual([t["id"] for t in teams], self.ids)
+        self.assertEqual(server.live_meta()["counts"]["teams"], 5)
+        self.assertEqual([t["calls"] for t in teams], [2, 2, 2, 0, 2])
+        self.assertEqual(server.paused_teams(), ["promo"])
+        self.assertEqual(teams[-1]["who"], "피클 · 레몬")
+        saved = server.load_runtime()["settings"]["agentAccounts"]
+        self.assertEqual([server.ai_runner.account_for(t["id"], t["who"], saved) for t in teams],
+                         ["claude", "none", "codex2", "codex3", "pickle1"])
+
+    def test_limit_hands_field_to_review_then_skips_paused_review(self):
+        live = server.read_json(server.live_file(), {})
+        live["teams"][2]["usage"] = 100
+        server.write_json(server.live_file(), live)
+        pick, handoff = server.pick_executor("field")
+        self.assertEqual((pick["id"], pick["who"], handoff["from"]), ("review", "코덱스3", "field"))
+        self.set_settings(pausedTeams=["review"])
+        self.assertEqual(server.paused_teams(), ["review"])
+        self.assertEqual(server.pick_executor("field")[0]["id"], "publish")
+
+    def run_demo(self, script):
+        code = "var window = {};\n" + (ROOT / "data" / "mock-state.js").read_text(encoding="utf-8")
+        code += js_function("upgradeTeams") + "\n" + script
+        return json.loads(subprocess.check_output([NODE, "-"], input=code.encode("utf-8")))
+
+    @unittest.skipUnless(NODE, "node 필요")
+    def test_browser_upgrades_four_teams_only_once(self):
+        saved = self.run_demo("""
+        var state = JSON.parse(JSON.stringify(window.MOCK_STATE));
+        state.teams = state.teams.filter(t => t.id !== 'review');
+        state.teams[1].shift = '직접 지정';
+        state.teams[2].shift = '70%에서 총괄(클로드)로 교대 · 매일 00:00 리셋';
+        state.teams[3].who = '피클';
+        state.teams[3].desc = '';
+        const q = state.queue.find(item => item.id === 'q6');
+        q.who = '피클';
+        state.queue = [q, {...q, status:'완료'}, {...q, status:'진행 중'}, {...q, who:'직접 지정'}, {...q, team:'field'}];
+        upgradeTeams(state);
+        state.teams[3].usage = 13;
+        upgradeTeams(state);
+        console.log(JSON.stringify(state));
+        """)
+        teams = saved["teams"]
+        self.assertEqual(teams[1]["shift"], "직접 지정")
+        self.assertIn("코덱스3로 교대", teams[2]["shift"])
+        self.assertEqual([q["who"] for q in saved["queue"]], ["피클 · 레몬", "피클", "피클", "직접 지정", "피클"])
+        self.assertEqual([t["id"] for t in teams], self.ids)
+        self.assertEqual((teams[3]["who"], teams[3]["usage"]), ("코덱스3", 13))
+        self.assertEqual(teams[4]["who"], "피클 · 레몬")
+        self.assertIn("레몬 AI", teams[4]["desc"])
+
+    @unittest.skipUnless(NODE, "node 필요")
+    def test_demo_limit_handoff_to_field(self):
+        doc = self.run_demo("console.log(JSON.stringify(window.MOCK_STATE));")
+        plan = doc["shiftPlan"]
+        promo = next(lane for lane in plan["lanes"] if lane["team"] == "promo")
+        block = next(b for b in promo["blocks"] if b["start"] == "22:40")
+        shift, mark, handoff = [next(x for x in rows if x["at"] == "22:40")
+                                for rows in (doc["shifts"], plan["limitMarks"], doc["handoffs"])]
+        self.assertEqual((handoff["from"], handoff["to"]), ("promo", "field"))
+        for text in (shift["text"], block["label"], mark["text"], handoff["detail"]):
+            self.assertIn("코덱스2", text)
+
+    @unittest.skipUnless(NODE, "node 필요")
+    def test_review_timeline_and_missing_old_lane(self):
+        current, old = self.run_demo(js_function("shiftTimeline") + """
+        const S = window.MOCK_STATE, teamById = id => S.teams.find(t => t.id === id);
+        const nowMin = () => 0, nowHM = () => '00:00', limitAuto = () => false;
+        const esc = String, icon = () => '', shiftPct = time => parseInt(time) / 24 * 100;
+        S.handoffs = [];
+        const current = shiftTimeline();
+        S.shiftPlan.lanes = S.shiftPlan.lanes.filter(l => l.team !== 'review');
+        console.log(JSON.stringify([current, shiftTimeline()]));
+        """)
+        label = "09:00~18:00 교차 검토 · 사본 시험"
+        fallback = "고정 시간 없음 · 요청 시 검토"
+        self.assertIn(label, current)
+        self.assertNotIn(fallback, current)
+        self.assertNotIn(label, old)
+        self.assertEqual(old.count(fallback), 1)
+
+    def test_phone_header_wraps_at_button_content_width(self):
+        css = (ROOT / "styles.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"\.sb-acts\{[^}]*flex-wrap:wrap")
+        self.assertRegex(css, r"@media \(max-width:400px\)\{\s*\.sb-acts\{[^}]*\}\s*\.sb-acts \.btn\{flex:1 0 auto;")
+
+
 class PausedTeamTest(UnitBase):
     def test_unknown_or_bad_entries_are_dropped(self):
         self.set_settings(pausedTeams=["promo", "nobody", 3, "promo"])
@@ -151,7 +271,8 @@ class PausedTeamTest(UnitBase):
         server.write_json(server.live_file(), {
             "settings": {"schedule": LIVE_SCHEDULE},
             "teams": [{"id": "lead", "usage": 10}, {"id": "promo", "usage": 95},
-                      {"id": "field", "usage": 95}, {"id": "publish", "usage": 95}]})
+                      {"id": "field", "usage": 95}, {"id": "review", "usage": 95},
+                      {"id": "publish", "usage": 95}]})
         pick, handoff = server.pick_executor("lead")
         self.assertEqual(pick["id"], "promo")
         self.assertTrue(handoff["paused"])

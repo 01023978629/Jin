@@ -32,7 +32,7 @@ window.MOCK_STATE = {
       usage: 62,
       history: [54, 58, 61, 66, 63, 59, 62],
       since: '2026-12-10 21:00',
-      shift: '한도 70%에서 코덱스1·2 사이를 오가며 남은 일을 인계받습니다',
+      shift: '한도 70%에서 코덱스1·2·3 사이를 오가며 남은 일을 인계받습니다',
       note: 'Jin PR #12 검사 결과 검수 중'
     },
     {
@@ -46,7 +46,7 @@ window.MOCK_STATE = {
       usage: 70,
       history: [41, 52, 58, 64, 69, 70, 70],
       since: '2026-12-11 09:00',
-      shift: '70%에서 총괄(클로드)로 교대 · 매일 00:00 리셋',
+      shift: '70%에서 다음 가용 팀으로 교대 · 매일 00:00 리셋',
       note: '일일 한도 · 03:10 재개'
     },
     {
@@ -60,16 +60,31 @@ window.MOCK_STATE = {
       usage: 58,
       history: [47, 50, 55, 52, 61, 57, 58],
       since: '2026-12-10 21:00',
-      shift: '70%에서 총괄(클로드)로 교대 · 매일 00:00 리셋',
+      shift: '70%에서 코덱스3로 교대 · 매일 00:00 리셋',
       note: 'hyeonjang PR #31 검사 재확인 중'
+    },
+    {
+      id: 'review',
+      name: '검토·시험팀',
+      short: '검토팀',
+      who: '코덱스3',
+      area: '교차 검토 · 사본 시험 · 설치 후보 점검',
+      desc: '작업 사본에서 변경 사항을 교차 검토하고 시험해 설치 후보를 점검합니다.',
+      state: 'idle',
+      count: 0, target: 6, unit: '건',
+      usage: 0,
+      history: [0, 0, 0, 0, 0, 0, 0],
+      since: '',
+      shift: '일일 목표 6건 · 한도에 닿으면 피클 · 레몬으로 교대',
+      note: '검토 요청 대기'
     },
     {
       id: 'publish',
       name: '기록·마감팀',
       short: '마감팀',
-      who: '피클',
+      who: '피클 · 레몬',
       area: '실행 기록 · 마감 점검 · 내일 예약',
-      desc: '하루 실행 기록을 모아 마감 점검을 하고 다음 날 예약을 챙깁니다. 바깥으로 게시하거나 보내는 일은 하지 않습니다.',
+      desc: '피클이 일을 나누고 레몬 AI 도 함께 맡아요(협업). 하루 실행 기록을 모아 마감 점검을 하고 다음 날 예약을 챙깁니다. 바깥으로 게시하거나 보내는 일은 하지 않습니다.',
       state: 'working',
       usage: 44,
       history: [28, 33, 31, 39, 42, 40, 44],
@@ -268,13 +283,13 @@ window.MOCK_STATE = {
     { id: 'q3', title: '밤사이 동기화 다시 돌리기', team: 'lead', who: '클로드', kind: '동기화', status: '오류', waited: '1시간', error: 'gh 로그인이 풀려 있었습니다 — PC에서 gh auth login 후 다시 돌려 주세요' },
     { id: 'q4', title: '실행 기록 화면 다듬기', team: 'promo', who: '코덱스1', kind: '코딩', status: '대기', waited: '25분' },
     { id: 'q5', title: 'PC 진단 · 포트 · CLI 점검', team: 'field', who: '코덱스2', kind: '진단', status: '완료', waited: '—' },
-    { id: 'q6', title: '12/12 실행 기록 정리', team: 'publish', who: '피클', kind: '기록', status: '대기', waited: '20분' }
+    { id: 'q6', title: '12/12 실행 기록 정리', team: 'publish', who: '피클 · 레몬', kind: '기록', status: '대기', waited: '20분' }
   ],
 
   /* ── 교대 로그 ───────────────────────────────────────────────────────── */
   shifts: [
     { at: '09:05', text: '코덱스2 → 총괄: Jin PR #12 검사 4곳 통과 보고' },
-    { at: '22:40', text: '코덱스1 일일 한도 70% 도달 → 남은 코딩을 총괄(클로드)로 인계' },
+    { at: '22:40', text: '코덱스1 일일 한도 70% 도달 → 남은 코딩을 코덱스2에 인계' },
     { at: '01:20', text: '총괄 → 개발·점검팀: hyeonjang PR #31 검사 재확인 요청' },
     { at: '03:10', text: '코덱스1 한도 리셋 예약 — 실행 기록 화면부터 재개' }
   ],
@@ -291,12 +306,15 @@ window.MOCK_STATE = {
       ] },
       { team: 'promo', blocks: [
         { start: '09:00', end: '22:40', label: '코딩 보조', tone: 'live' },
-        { start: '22:40', end: '24:00', label: '한도 70% → 총괄 인계', tone: 'limit' }
+        { start: '22:40', end: '24:00', label: '한도 70% → 코덱스2 인계', tone: 'limit' }
       ] },
       { team: 'field', blocks: [
         { start: '06:00', end: '09:00', label: 'PC 진단', tone: 'live' },
         { start: '09:00', end: '18:00', label: '코딩 · 테스트 · PR', tone: 'live' },
         { start: '18:00', end: '21:00', label: '검사 재확인', tone: 'live' }
+      ] },
+      { team: 'review', blocks: [
+        { start: '09:00', end: '18:00', label: '교차 검토 · 사본 시험', tone: 'live' }
       ] },
       { team: 'publish', blocks: [
         { start: '00:00', end: '06:00', label: '실행 기록 모으기', tone: 'night' },
@@ -305,7 +323,7 @@ window.MOCK_STATE = {
     ],
     /* 70% 한도에서 바통이 넘어간 지점 */
     limitMarks: [
-      { at: '22:40', from: 'promo', text: '코덱스1 70% → 총괄 인계' }
+      { at: '22:40', from: 'promo', text: '코덱스1 70% → 코덱스2 인계' }
     ]
   },
 
@@ -313,7 +331,7 @@ window.MOCK_STATE = {
   /* kind: 인계 · 검수 요청 · 승인 요청 · 보고 · 한도 교대 */
   handoffs: [
     { id: 'h4', at: '지금', from: 'lead', to: 'rep', kind: '승인 요청', title: 'Jin PR #12 머지 승인', detail: '검사 4곳 통과 · 바뀐 파일 6개. 대표님 승인만 남았습니다.', status: 'wait', outputId: 'o-jin12' },
-    { id: 'h3', at: '22:40', from: 'promo', to: 'lead', kind: '한도 교대', title: '코덱스1 한도 70% → 코딩 인계', detail: '남은 화면 다듬기 1건을 총괄(클로드)이 받았습니다. 03:10 재개 예약.', status: 'done' },
+    { id: 'h3', at: '22:40', from: 'promo', to: 'field', kind: '한도 교대', title: '코덱스1 한도 70% → 코딩 인계', detail: '남은 화면 다듬기 1건을 코덱스2가 받았습니다. 03:10 재개 예약.', status: 'done' },
     { id: 'h2', at: '09:05', from: 'field', to: 'lead', kind: '보고', title: 'Jin PR #12 검사 통과', detail: '윈도우 · 우분투 × 파이썬 2버전, 4곳 모두 통과했습니다. 머지는 대표님 결정으로 남겨 두었습니다.', status: 'done', outputId: 'o-jin12' },
     { id: 'h1', at: '01:20', from: 'lead', to: 'field', kind: '검수 요청', title: 'hyeonjang PR #31 검사 재확인', detail: '검사 1곳이 아직 도는 중입니다. 끝나면 결과를 올려 주세요.', status: 'wait', outputId: 'o-hj31' }
   ],
@@ -387,3 +405,6 @@ window.MOCK_STATE = {
     notify: { start: true, approve: true }
   }
 };
+
+/* boot.js가 LIVE로 교체한 뒤에도 이전 저장본을 보완할 팀 정보는 남깁니다. */
+window.JIN_TEAM_DEFAULTS = window.MOCK_STATE.teams;

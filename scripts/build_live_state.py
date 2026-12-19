@@ -60,7 +60,7 @@ REPO_ORDER = list(REPO_SHORT.values())
 PRIVATE_REPOS = {"mm-kakaobot"}
 
 # 일일 목표(건) — 화면의 '오늘 처리 N / M건' 막대 기준. 설정값이며 실제 실적이 아닙니다.
-TEAM_TARGET = {"lead": 12, "promo": 6, "field": 6, "publish": 6}
+TEAM_TARGET = {"lead": 12, "promo": 6, "field": 6, "review": 6, "publish": 6}
 
 RECENT_MERGED_DAYS = 7      # 결과물 탭에 보여줄 머지된 PR 기간
 RECENT_MERGED_MAX = 8
@@ -247,8 +247,10 @@ TEAMS = [
      "개발·점검팀의 코딩을 나눠 받고, 한도에 닿은 팀의 일을 이어서 맡습니다."),
     ("field", "개발·점검팀", "개발팀", "코덱스2", "코딩 · PR · 검사 · PC 진단",
      "코딩 · 동기화 · PC 진단 지시를 맡고, 깃허브 PR 과 자동 검사 상태를 챙깁니다."),
-    ("publish", "기록·마감팀", "마감팀", "피클", "실행 기록 · 마감 점검 · 내일 예약",
-     "하루 실행 기록을 모아 마감 점검을 하고 다음 날 예약을 챙깁니다. 바깥으로 게시하거나 보내는 일은 하지 않습니다."),
+    ("review", "검토·시험팀", "검토팀", "코덱스3", "교차 검토 · 사본 시험 · 설치 후보 점검",
+     "작업 사본에서 변경 사항을 교차 검토하고 시험해 설치 후보를 점검합니다."),
+    ("publish", "기록·마감팀", "마감팀", "피클 · 레몬", "실행 기록 · 마감 점검 · 내일 예약",
+     "피클이 일을 나누고 레몬 AI 도 함께 맡아요(협업). 하루 실행 기록을 모아 마감 점검을 하고 다음 날 예약을 챙깁니다. 바깥으로 게시하거나 보내는 일은 하지 않습니다."),
 ]
 
 LOOP_STEPS = [
@@ -298,6 +300,7 @@ def build(sources, anchor, now, public=True, data_dir=None):
             "lead": len(commits.get(day, [])) + merged_on(day, "Jin", "manmool"),
             "promo": 0,
             "field": merged_on(day, "hyeonjang", "mm-kakaobot"),
+            "review": 0,
             "publish": 0,
         }
 
@@ -454,6 +457,8 @@ def build(sources, anchor, now, public=True, data_dir=None):
                 {"start": "06:00", "end": "09:00", "label": "PC 진단", "tone": "live"},
                 {"start": "09:00", "end": "18:00", "label": "코딩 · 테스트", "tone": "live"},
                 {"start": "18:00", "end": "21:00", "label": "PR · 검사", "tone": "live"}]},
+            {"team": "review", "blocks": [
+                {"start": "09:00", "end": "18:00", "label": "교차 검토 · 사본 시험", "tone": "live"}]},
             {"team": "publish", "blocks": [
                 {"start": "21:00", "end": "24:00", "label": "기록 정리 · 내일 예약", "tone": "live"}]},
         ],
