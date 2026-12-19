@@ -749,7 +749,7 @@ class RoomStore:
             step = self.current(room)
             if (room.get("autoRun") is not True or room.get("status") != "running" or step is None
                     or step.get("status") != "waiting" or step.get("agent") not in CLI_AGENTS
-                    or (step.get("auto") or {}).get("state") in ("running", "failed", "held")):
+                    or (step.get("auto") or {}).get("state") in ("running", "failed", "wait_timeout", "held")):
                 continue
             out.append({"room": room["id"], "step": step["no"], "stepName": step["name"], "agent": step["agent"],
                         "agentName": AGENT_NAME.get(step["agent"], step["agent"]), "title": room["title"],
@@ -800,7 +800,7 @@ class RoomStore:
         self._kakao_notify(room, accepted)
         return "accepted"
 
-    def auto_fail(self, room_id, step_no, rev, reason):
+    def auto_fail(self, room_id, step_no, rev, reason, timeout=False):
         """CLI 를 못 불렀거나 답이 없을 때 — 단계는 답을 기다리는 채로 두고 이유만 남깁니다(스스로 다시 하지 않음)."""
         note = " ".join(str(reason or "").split())[:AUTO_NOTE_MAX] or "이유를 알 수 없습니다"
         with self.lock:
@@ -809,7 +809,7 @@ class RoomStore:
             step = self._auto_step(room, step_no, rev) if room is not None else None
             if step is None:
                 return False
-            step["auto"] = {"state": "failed", "at": now_iso(), "note": note}
+            step["auto"] = {"state": "wait_timeout" if timeout else "failed", "at": now_iso(), "note": note}
             self._activity(room, "%d단계 %s — 자동 실행을 못 했어요: %s" % (step["no"], step["name"], note))
             self._save(doc)
             return True
@@ -830,7 +830,7 @@ class RoomStore:
                 raise RoomError("auto_running", "지금 실행하고 있습니다", 409)
             if state == "held":
                 raise RoomError("auto_held", "받아 둔 답이 있습니다 — 다시 시작하면 반영됩니다", 409)
-            if state != "failed":
+            if state not in ("failed", "wait_timeout"):
                 raise RoomError("auto_queued", "이미 실행을 기다리고 있습니다", 409)
             step.pop("auto", None)
             self._activity(room, "%d단계 %s — 자동 실행을 다시 해요" % (step["no"], step["name"]))

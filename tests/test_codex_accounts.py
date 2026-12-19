@@ -176,6 +176,16 @@ class RunnerAccountTest(unittest.TestCase):
                         self.assertNotIn(env["CODEX_HOME"], make[stream])
                         self.assertNotIn(folder, make[stream])
 
+    def test_cli_wait_expires_before_process_launch(self):
+        import heavy_queue
+        fake_auth(self.home, ".codex")
+        gate = heavy_queue.HeavyQueue(lambda: dict(heavy_queue.DEFAULTS, heavyWaitMin=0.001),
+                                      memory=lambda: (5, 50))
+        with self.assertRaises(heavy_queue.WaitExpired):
+            ai_runner._make_pass(self.repo, "Jin", "check", allow_live=True,
+                                 account="codex", cli_slot=gate.slot)
+        self.run_cmd.assert_not_called()
+
     def test_make_pass_falls_back_when_account_is_unavailable(self):
         for account, message in (("none", "[부르지 않음] 이 팀에는 부를 AI 계정이 정해져 있지 않습니다"),
                                  ("codex2", "[코덱스2] 코덱스2 로그인 정보가 없습니다 (codex login 필요)")):
@@ -245,6 +255,14 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
         env.start()
         self.addCleanup(env.stop)
 
+    def test_stall_and_heavy_settings_together_and_separately(self):
+        for body, expected in [({"heavyMax": 1, "cliStallMin": 7}, (1, 7)),
+                               ({"heavyMax": 3}, (3, 7)), ({"cliStallMin": 5}, (3, 5))]:
+            status, doc = self.srv.json(AGENT_SETTINGS, "POST", body)
+            self.assertEqual(status, 200, doc)
+            saved = self.srv.json(AGENT_SETTINGS)[1]
+            self.assertEqual((saved["heavyMax"], saved["cliStallMin"]), expected)
+
     def test_stall_minutes_are_independent_and_persisted(self):
         self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["cliStallMin"], 20)
         for bad in (True, 0, -1, None, "5", 1.5):
@@ -306,6 +324,16 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
         self.assertEqual(status, 200, health)
         for key in ("cliTimeoutSec", "agentAccounts", "accounts"):
             self.assertEqual(health["ai"][key], doc[key])
+
+    def test_heavy_settings(self):
+        limits = dict(heavyMax=1, heavyMinFreePct=15, heavyMaxCommitPct=85, heavyWaitMin=10)
+        self.assertEqual(self.srv.json(AGENT_SETTINGS, "POST", limits)[0], 200)
+        settings = self.srv.json("/api/runtime")[1]["runtime"]["settings"]
+        self.assertEqual({k: settings[k] for k in limits}, limits)
+        self.assertEqual(self.srv.json("/api/health")[1]["heavy"]["max"], 1)
+        for key, value in (("heavyMax", True), ("heavyMinFreePct", -1),
+                           ("heavyMaxCommitPct", 101), ("heavyWaitMin", 0)):
+            self.assertEqual(self.srv.json(AGENT_SETTINGS, "POST", {key: value})[0], 400)
 
     def test_post_rejects_invalid_settings(self):
         for body in ({"cliTimeoutSec": 30}, {"cliTimeoutSec": True}, {"cliTimeoutSec": 3601},

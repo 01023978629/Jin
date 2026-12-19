@@ -50,6 +50,22 @@ class ServerStateTest(unittest.TestCase):
                 return it
         return None
 
+    def test_restart_recovers_only_waiters(self):
+        server.queue_wait("c-run", "메모리 대기 · 물리 여유")
+        server.recover_waiters()
+        self.assertEqual(self.item("c-run")["status"], "queued")
+        self.assertNotIn("heavyWait", self.item("c-run"))
+        self.assertEqual(self.item("c-done")["status"], "done")
+
+    def test_wait_timeout_can_retry(self):
+        from unittest.mock import patch
+        with patch.object(server.HEAVY, "slot", side_effect=server.heavy_queue.WaitExpired):
+            server.finish_item(self.item("c-run"))
+        item = self.item("c-run")
+        self.assertEqual(item["status"], "wait_timeout")
+        self.assertEqual(server.queue_stats([item])["failed"], 0)
+        self.assertEqual(server.retry_item("c-run")["item"]["status"], "queued")
+
     def test_loop_rules_default_and_saved(self):
         rt = server.load_runtime()
         self.assertEqual(rt["loop_rules"]["maxRounds"], 3)
