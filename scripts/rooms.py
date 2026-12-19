@@ -726,7 +726,7 @@ class RoomStore:
             last = max((s.get("driveRound", 1) for s in room["steps"]
                         if s["agent"] == "pickle1" and s["status"] != "todo"),
                        default=0)
-            step["driveRound"] = last + 1
+            step["driveRound"] = max(last, int(step.get("rev") or 0)) + 1
         step.pop("driveSentAt", None)
         step["rev"] = int(step.get("rev") or 0) + 1
         step.pop("auto", None)
@@ -881,6 +881,7 @@ class RoomStore:
             return 0
         taken = 0
         accepted = []
+        received = []
         with self.lock:
             doc = self._load()
             changed = False
@@ -910,7 +911,9 @@ class RoomStore:
                 text = raw.replace("\r\n", "\n").replace("\x00", "").strip()[:MAX_TEXT]
                 if not text:
                     continue                    # 아직 쓰는 중일 수 있습니다 — 다음 확인 때 다시
-                self._move_aside(path, "_받음")
+                received.append(path)
+                if step.get("driveDeliveredRound") == step.get("driveRound", 1):
+                    step["driveAppliedRound"] = step["driveDeliveredRound"]
                 got = self._accept(room, text, None, via)
                 if got:
                     accepted.append((room, got))
@@ -918,6 +921,8 @@ class RoomStore:
                 changed = True
             if changed:
                 self._save(doc)
+                for path in received:
+                    self._move_aside(path, "_받음")
         for room, got in accepted:
             self._kakao_notify(room, got)
         return taken
@@ -1077,6 +1082,18 @@ class RoomStore:
         """수신함에서 답을 기다리는 요청 목록 (MCP · 다른 도구용)."""
         with self.lock:
             doc = self._load()
+            # 구버전은 수정해도 이름을 재사용했습니다. 다시 연 뒤 수정한 -r2 등도 포함합니다.
+            changed = False
+            for room in doc["rooms"]:
+                st = self.current(room)
+                if (room["status"] in ("running", "paused") and st and st["status"] == "waiting"
+                        and st["agent"] == "pickle1" and int(st.get("rev") or 0) > st.get("driveRound", 1)):
+                    st["driveLegacyRound"] = st.get("driveRound", 1)
+                    st["driveRound"] = int(st["rev"])
+                    st.pop("driveSentAt", None)
+                    changed = True
+            if changed:
+                self._save(doc)
         out = []
         for room in doc["rooms"]:
             st = self.current(room)
@@ -1114,7 +1131,7 @@ class RoomStore:
         with self.lock:
             doc = self._load()
         return {self._base(room, st): (st.get("driveRound", 1), st.get("driveDeliveredRound"),
-                                       st["status"] in ("done", "review"))
+                                       st["status"] in ("done", "review"), st.get("driveLegacyRound", 0))
                 for room in doc["rooms"] for st in room["steps"]
                 if st["agent"] == "pickle1" and st["status"] != "todo"}
 

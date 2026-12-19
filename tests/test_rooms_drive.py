@@ -253,6 +253,78 @@ class CopyRequestTest(DriveBase):
 
 
 class AnswerTest(DriveBase):
+    def test_legacy_revised_requests_are_reissued_once(self):
+        self.enable()
+        for old in (1, 2):
+            with self.subTest(old=old):
+                rid = self.pickle_room(approval="auto")["id"]
+                if old == 2:
+                    self.store.set_state(rid, "stop")
+                    self.store.set_state(rid, "reopen")
+                self.drive.tick()
+                self.store.revise(rid, "수정")
+                doc = self.store._load()
+                step = self.store.current(self.store._room(doc, rid))
+                if old == 1:
+                    step.pop("driveRound", None)
+                else:
+                    step["driveRound"] = old
+                self.store._save(doc)
+                name = rid + ("-1" if old == 1 else "-1-r2") + ".answer.md"
+                self.drop(name, "수정 전")
+                self.drive.tick()
+                self.assertEqual(self.store.ingest(), 0)
+                self.assertEqual(len(list(self.done_dir().glob("*__" + name))), 1)
+                self.assertTrue(any("고치기 전 요청" in e["title"] for e in self.drive.take_events()))
+                drive = rooms_drive.PickleDrive(self.store.data, make_store(self.tmp))
+                drive.tick()
+                self.assertEqual(drive.last_result["copied"], 0)
+                base = rid + "-1-r%d" % (old + 1)
+                self.assertTrue((self.req_dir() / (base + ".request.md")).exists())
+                self.drop(base + ".answer.md", "새 답")
+                drive.tick()
+                self.assertEqual(self.store.ingest(), 1)
+
+    def test_ingest_save_failure_retries_after_restart(self):
+        rid = self.pickle_room(approval="auto")["id"]
+        self.enable()
+        self.drive.tick()
+        self.drop(rid + "-1.answer.md", "원문")
+        self.drive.tick()
+        with patch.object(self.store, "_save", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                self.store.ingest()
+        store = make_store(self.tmp)
+        self.assertEqual(store.ingest(), 1)
+        self.assertEqual(store.ingest(), 0)
+        step = store._room(store._load(), rid)["steps"][0]
+        self.assertEqual((step["driveDeliveredRound"], step["driveAppliedRound"]), (1, 1))
+        self.assertEqual(store.detail(rid)["outputs"][0]["text"], "원문")
+
+    def test_locked_request_does_not_delay_sweep(self):
+        self.enable()
+        self.drive.tick()
+        a, b = [self.req_dir() / ("r%d-1.request.md" % n) for n in (1, 2)]
+        for path in (a, b):
+            path.write_bytes(b"old")
+        move = self.drive._move
+
+        def locked(path, dest):
+            if path == a:
+                raise PermissionError
+            return move(path, dest)
+
+        with patch.object(self.drive, "_move", side_effect=locked):
+            for _ in range(2):
+                self.assertEqual(self.drive.tick(), self.drive.settings()["pollSec"])
+                self.assertIsNone(self.drive._missing_since)
+                self.assertEqual(self.drive._retry_sec, 0)
+            self.assertFalse(b.exists())
+            self.assertTrue(a.exists())
+            self.assertEqual(sum("요청 보관 대기" in e["title"] for e in self.drive.take_events()), 1)
+        self.drive.tick()
+        self.assertFalse(a.exists())
+
     def drop(self, name, text, encoding="utf-8"):
         self.ans_dir().mkdir(parents=True, exist_ok=True)
         (self.ans_dir() / name).write_text(text, encoding=encoding)

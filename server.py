@@ -261,7 +261,7 @@ SOURCE_MARKERS = [
 DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
              ("data", "rooms-work"), ("data", "backups"), ("data", "install-logs")}
-DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
+DENY_NAMES = {"worker.lock", ".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
               "keeper-hold.local.json", "keeper-state.local.json", "keeper.log", "keeper.lock",
               "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
@@ -1018,6 +1018,31 @@ def run_doctor(port=None, cache_sec=3.0):
 
 
 # ── 24시 엔진 : 큐 ──────────────────────────────────────────────────────
+# 프로세스가 끝날 때까지 잠금 파일을 열어 둡니다.
+_WORKER_LOCK = None
+
+
+def acquire_worker_lock():
+    global _WORKER_LOCK
+    try:
+        handle = QUEUE_FILE.with_name("worker.lock").open("a+b")
+    except OSError:
+        return False
+    try:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return False
+    _WORKER_LOCK = handle
+    return True
+
+
 def recover_interrupted_commands():
     """포트를 확보한 뒤 워커가 시작하기 전에 이전 프로세스의 작업만 정리합니다."""
     with STATE_LOCK:
@@ -2955,7 +2980,13 @@ def run_hub(args):
     url = "http://%s:%d/" % ("127.0.0.1" if args.host in ("0.0.0.0", "") else args.host, BOUND_PORT)
 
     add_log("server", "서버 시작", "%s · Python %s" % (url, sys.version.split()[0]))
-    recover_interrupted_commands()
+    if args.no_worker:
+        worker_note = "--no-worker 옵션으로 워커를 켜지 않음"
+    elif acquire_worker_lock():
+        recover_interrupted_commands()
+    else:
+        args.no_worker = True
+        worker_note = "다른 허브가 큐를 맡고 있어 워커를 켜지 않음"
 
     # 휴대폰 보기 — 화면 설정에서 켜 둔 PC 는 서버가 뜰 때 보기 전용 문도 같이 엽니다.
     phone_note = "꺼짐 (화면 설정에서 켭니다)"
@@ -2981,7 +3012,7 @@ def run_hub(args):
                 "큐 워커 + 스케줄러 · %s · %d분 주기" % ("ON" if sch["enabled"] else "OFF",
                                                      sch["sync_interval_min"]))
     else:
-        add_log("server", "24시 엔진 꺼짐", "--no-worker · HTTP 만 동작합니다")
+        add_log("server", worker_note, "HTTP 만 동작합니다")
 
     if TELEGRAM is not None and not args.no_worker and not os.environ.get("JIN_TELEGRAM_OFF"):
         _tg_last = {"msg": ""}
@@ -3072,7 +3103,7 @@ def run_hub(args):
   ────────────────────────────────────────────────
   끄려면 이 창에서 Ctrl+C
 """ % (SERVER_VERSION, url, ROOT, MODE, phone_note,
-       (("켜짐" if sch["enabled"] else "꺼짐") if not args.no_worker else "--no-worker 로 꺼짐"),
+       (worker_note if args.no_worker else ("켜짐" if sch["enabled"] else "꺼짐")),
        sch["sync_interval_min"], (sch.get("nextAt") or "")[11:16] or "—",
        url, url, url, url))
 

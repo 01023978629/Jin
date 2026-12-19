@@ -431,13 +431,16 @@ class PickleDrive:
             base = m.group("base")
             if history is None:
                 history = self.rooms.drive_answer_history()
-            current, delivered, closed = history.get(m.group("step"), (0, None, False))
+            current, delivered, closed, legacy = history.get(m.group("step"), (0, None, False, 0))
             number = int(m.group("round") or 1)
             stale = number < current or (closed and number == current and number != delivered)
             if number == delivered or stale:
                 if self._archive_answer(path, done_dir, result) and stale:
                     result["ignored"] += 1
-                    self._note("지난 요청의 답이라 반영 안 함", name)
+                    if number <= legacy:
+                        self._note("고치기 전 요청의 답일 수 있어 반영 안 함 — 새 요청에 다시 답해 주세요", name)
+                    else:
+                        self._note("지난 요청의 답이라 반영 안 함", name)
                 continue
             if base not in waiting:
                 result["ignored"] += 1
@@ -474,7 +477,12 @@ class PickleDrive:
                 continue
             if m.group("base") in waiting:
                 continue
-            self._move(path, done_dir)              # 단계가 끝났거나 중단됐습니다
+            try:
+                self._move(path, done_dir)
+            except OSError:
+                self._note_once("req:" + name, "요청 보관 대기 · 다음 확인 때 다시 옮깁니다")
+                continue
+            self._seen.pop("req:" + name, None)
             moved += 1
         return moved
 
