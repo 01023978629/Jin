@@ -295,6 +295,16 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
                 result["warnings"].append("복구 확인 필요 " + str(error))
         if result["merged"]:
             result["warnings"].append("깃허브 main 은 앞서 있음")
+    if result["ok"]:
+        try:
+            if __package__:
+                from . import atlas_map
+            else:
+                import atlas_map
+            reason = atlas_map.rebuild(root)["reason"]
+            steps.append("코드 지도 갱신 " + ("실패 · " + reason if reason else "ok"))
+        except Exception:
+            steps.append("코드 지도 갱신 실패")
     if backup:
         try:
             (backup / "설치결과.md").write_text(summary(result), encoding="utf-8")

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scripts import install_prs as helper
 
@@ -104,6 +104,15 @@ class InstallTests(unittest.TestCase):
         for cmd in self.fake.calls:
             self.assertTrue(cmd.startswith(("git branch", "git status", "git rev-parse", "git ls-remote",
                                             "gh auth status", "gh pr view", "gh pr checks")), cmd)
+
+    @patch("scripts.atlas_map.rebuild", side_effect=RuntimeError("failure"))
+    def test_map_error_after_restart_does_not_roll_back(self, rebuild):
+        result = self.execute()
+        rebuild.assert_called_once_with(self.root)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["rolledBack"])
+        self.assertEqual(self.fake.restarts, 1)
+        self.assertIn("코드 지도 갱신 실패", helper.summary(result))
 
     def test_sha(self):
         self.fake.bad_sha = True
