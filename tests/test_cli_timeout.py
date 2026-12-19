@@ -38,6 +38,20 @@ def alive(pid):
         return False
 
 
+def proc_state(pid):
+    """리눅스 /proc/<pid>/stat 의 상태 문자(R·S·Z 등). 이미 회수됐거나 /proc 이 없으면 None.
+
+    comm 필드는 괄호와 공백을 담을 수 있어 괄호 안을 건너뛰고 마지막 ')' 뒤부터 읽습니다.
+    존재 확인(.exists())과 읽기가 따로면 그 사이에 회수되어 FileNotFoundError 가 나므로
+    한 번에 읽고 없음으로 처리합니다.
+    """
+    try:
+        stat = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    return stat.rsplit(")", 1)[1].split()[0]
+
+
 class CliTimeout(unittest.TestCase):
     def test_timeout_returns_soon_and_kills_children(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -157,8 +171,17 @@ class CliTimeout(unittest.TestCase):
             pid = int(pid_file.read_text())
             if os.name == "nt":
                 self.assertFalse(alive(pid))
-            elif Path("/proc/%d/stat" % pid).exists():
-                self.assertEqual(Path("/proc/%d/stat" % pid).read_text().split()[2], "Z")
+            else:
+                # SIGKILL 직후 Z 로 바뀌기 전 순간이 있고, 부모가 먼저 끝나 init 에 입양된
+                # 자식은 곧 회수되어 /proc 항목이 사라집니다. 사라졌거나 Z 면 정상입니다.
+                # 자식을 4초 재우므로 폴링은 1초로 짧게 끊어 자연 종료와 구별합니다.
+                deadline = time.monotonic() + 1
+                state = proc_state(pid)
+                while state not in (None, "Z", "X", "x") and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    state = proc_state(pid)
+                self.assertIn(state, (None, "Z", "X", "x"),
+                              "자식 프로세스가 죽지 않고 남았습니다: %s" % state)
 
     def test_room_keeps_first_characters_and_drains_both_pipes(self):
         import rooms_runner
