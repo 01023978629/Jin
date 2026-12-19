@@ -285,7 +285,7 @@ class RoomsPrLinkTest(unittest.TestCase):
         self.assertEqual(len(room["linkedPrs"]), 1)
         many = " ".join("https://github.com/a/b/pull/%d" % n for n in range(1, 21))
         room = self.store.submit_answer("r1", many, 1)
-        self.assertEqual(len(room["linkedPrs"]), rooms.MAX_LINKED_PRS)
+        self.assertEqual(len(room["linkedPrs"]), 12)
         # 20개가 한 글에 있으면 오래된 1~8 이 아니라 최신 9~20 이 남습니다
         self.assertEqual([p["number"] for p in room["linkedPrs"]],
                          [str(n) for n in range(9, 21)])
@@ -296,7 +296,7 @@ class RoomsPrLinkTest(unittest.TestCase):
         for n in range(1, 16):
             rooms.note_pr_refs(room, "https://github.com/a/b/pull/%d" % n)
         nums = [p["number"] for p in room["linkedPrs"]]
-        self.assertEqual(len(nums), rooms.MAX_LINKED_PRS)
+        self.assertEqual(len(nums), 12)
         self.assertEqual(nums, [str(n) for n in range(4, 16)])
         self.assertEqual(nums[-1], "15")
         for old in ("1", "2", "3"):

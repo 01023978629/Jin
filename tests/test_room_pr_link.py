@@ -14,8 +14,9 @@ APP = (ROOT / "app.js").read_text(encoding="utf-8")
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 import server
 from linked_prs import observations
-from rooms import MAX_LINKED_PRS, RoomError, RoomStore, note_pr_refs
+from rooms import RoomError, RoomStore, note_pr_refs
 
+EXPECTED_LINKED_PRS = 12
 REPO = "01023978629/Jin"
 STAMP = "2026-01-01T00:00:00Z"
 
@@ -74,15 +75,15 @@ class RoomPrLinkTest(unittest.TestCase):
         rid = self.store.create_room("자동", REPO + "#1")["id"]
         self.store.link_pr(rid, REPO.lower(), 1)
         room = self.store.detail(rid)
-        for n in range(2, MAX_LINKED_PRS + 2):
+        for n in range(2, EXPECTED_LINKED_PRS + 2):
             note_pr_refs(room, f"{REPO}#{n}")
         links = room["linkedPrs"]
         self.assertTrue(links[0]["manual"])
-        self.assertEqual(["1"] + list(map(str, range(3, MAX_LINKED_PRS + 2))),
+        self.assertEqual(["1"] + list(map(str, range(3, EXPECTED_LINKED_PRS + 2))),
                          [p["number"] for p in links])
 
     def test_all_manual(self):
-        for n in range(1, MAX_LINKED_PRS + 1):
+        for n in range(1, EXPECTED_LINKED_PRS + 1):
             self.store.link_pr(self.rid, REPO, n)
         with self.assertRaises(RoomError) as error:
             self.store.link_pr(self.rid, REPO, 99)
@@ -250,7 +251,7 @@ class RoomPrUiTest(unittest.TestCase):
             self.assertEqual(2, html.count("<b>#"))
         nine, ten, eleven, full = out["hints"]
         self.assertNotIn('role="status"', nine)
-        self.assertIn(f"PR 10/{MAX_LINKED_PRS}개 연결됨 · 2자리 남음", ten)
+        self.assertIn(f"PR 10/{EXPECTED_LINKED_PRS}개 연결됨 · 2자리 남음", ten)
         self.assertIn("1자리 남음", eleven)
         self.assertIn("12/12개 가득 참", full)
         self.assertIn("직접 연결한 PR을 먼저 해제", full)

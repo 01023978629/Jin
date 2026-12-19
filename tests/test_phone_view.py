@@ -39,6 +39,7 @@ import test_api  # noqa: E402
 from test_static_guard import short_name  # noqa: E402
 
 PHONE_HOST = "192.168.0.7"              # 휴대폰 주소창에 넣는 PC 주소 꼴 (실제로 붙는 곳은 127.0.0.1)
+EXPECTED_PHONE_PORTS = 10              # 운영 상수가 바뀌어도 시험은 기본 포트 다음 10개를 기준으로 합니다.
 
 # 보기 전용 문으로 보내 보는 '바꾸는 요청' — 하나도 통하면 안 됩니다
 CHANGES = [
@@ -101,7 +102,7 @@ class PhoneDoorCase(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="jin-phone-"))
         cls.base = test_api.make_copy(cls.tmp)
-        cls.srv = test_api.ServerProcess(cls.base, worker=False)
+        cls.srv = test_api.ServerProcess(cls.base, worker=False, phone_test=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -129,6 +130,24 @@ class PhoneDoorCase(unittest.TestCase):
 
 
 class PhoneViewSwitchTest(PhoneDoorCase):
+    def test_parallel_phone_port_ranges_are_disjoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = test_api.ServerProcess(test_api.make_copy(Path(tmp)), worker=False, phone_test=True)
+            try:
+                self.assertGreater(abs(self.srv.port - other.port), EXPECTED_PHONE_PORTS)
+                port = self.turn_on()
+                status, doc = other.json("/api/phone-view", "POST", {"on": True})
+                self.assertEqual(status, 200, doc)
+                self.assertNotEqual(port, doc["port"])
+            finally:
+                other.stop()
+
+    def test_phone_health_cannot_stand_in_for_main_server(self):
+        port = self.turn_on()
+        with patch.object(self.srv, "port", port):
+            with self.assertRaisesRegex(RuntimeError, "PID"):
+                self.srv.get("/api/health")
+
     def test_off_by_default(self):
         s, health = self.srv.json("/api/health")
         self.assertEqual(s, 200, health)
@@ -165,7 +184,7 @@ class PhoneViewSwitchTest(PhoneDoorCase):
         self.assertIs(doc["on"], True)
         port = doc["port"]
         self.assertGreater(port, self.srv.port)                 # 포트 + 1 부터 빈 번호
-        self.assertLessEqual(port, self.srv.port + 10)
+        self.assertLessEqual(port, self.srv.port + EXPECTED_PHONE_PORTS)
         for url in doc["addresses"]:                             # 휴대폰에 넣을 주소 — 숫자 주소 + 그 문의 포트
             self.assertRegex(url, r"^http://\d+\.\d+\.\d+\.\d+:%d/$" % port)
             self.assertNotIn("127.0.0.1", url)
@@ -218,9 +237,10 @@ class PhoneViewSwitchTest(PhoneDoorCase):
             self.phone(port, "/api/health")
 
     def test_no_free_port_is_reported_and_stays_off(self):
+        self.assertEqual(server.PHONE_PORT_TRIES, EXPECTED_PHONE_PORTS)
         blockers = []
         try:
-            for port in range(self.srv.port + 1, self.srv.port + 11):    # 문이 쓸 번호를 먼저 다 차지해 둡니다
+            for port in range(self.srv.port + 1, self.srv.port + EXPECTED_PHONE_PORTS + 1):
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 if os.name != "nt":
                     # 서버의 문과 같은 방식으로 잡습니다. 방금 닫힌 연결이 남은 번호는 이 옵션 없이는
@@ -396,7 +416,7 @@ class PhoneDoorPrivateFilesTest(PhoneDoorCase):
             p = cls.base / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text, encoding="utf-8")
-        cls.srv = test_api.ServerProcess(cls.base, worker=False)
+        cls.srv = test_api.ServerProcess(cls.base, worker=False, phone_test=True)
 
     def assert_hidden(self, port, path):
         s, raw = self.phone(port, path, raw=True)
@@ -455,7 +475,7 @@ class PhoneDoorPcOnlyRoomsTest(PhoneDoorCase):
         cls.private = store.create_room("휴대폰 답장 초안 · 가짜", MARK + "손님글", steps, "auto",
                                         origin="휴대폰 공기계", pc_only=True)["id"]
         cls.public = store.create_room("보여도 되는 방", "보여도 되는 요청", steps, "auto")["id"]
-        cls.srv = test_api.ServerProcess(cls.base, worker=False)
+        cls.srv = test_api.ServerProcess(cls.base, worker=False, phone_test=True)
 
     def test_this_pc_screen_still_sees_it(self):
         s, doc = self.srv.json("/api/rooms")
@@ -536,7 +556,7 @@ class PhoneViewRestartTest(unittest.TestCase):
     def start(self):
         if self.srv is not None:
             self.srv.stop()
-        self.srv = test_api.ServerProcess(self.base, worker=False)
+        self.srv = test_api.ServerProcess(self.base, worker=False, phone_test=True)
         return self.srv.json("/api/health")[1]
 
     def test_switch_survives_a_restart(self):
