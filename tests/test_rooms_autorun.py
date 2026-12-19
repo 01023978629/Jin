@@ -230,7 +230,7 @@ class StoreAutoTest(StoreCase):
         job = self.job()
         self.claim(job)
         self.store.auto_fail(job["room"], job["step"], job["rev"], "가" * 5000)
-        self.assertEqual(len(self.step(r["id"])["auto"]["note"]), rooms.AUTO_NOTE_MAX)
+        self.assertEqual(len(self.step(r["id"])["auto"]["note"]), 300)
 
     def test_retry_only_after_a_failure(self):
         r = self.room()
@@ -391,7 +391,7 @@ class RunnerTest(StoreCase):
         self.room("제한 시간 바닥")
         self.cfg["timeout"] = 5
         self.runner.tick()
-        self.assertEqual(self.cli.calls[1]["timeout"], ai_runner.CLI_TIMEOUT_MIN)
+        self.assertEqual(self.cli.calls[1]["timeout"], 60)
 
     def test_runner_shows_what_it_is_running(self):
         r = self.room()
@@ -682,9 +682,17 @@ class AutoRunServerTest(unittest.TestCase):
         self.assertEqual(out["via"], "auto")
         self.assertEqual(out["text"], "가짜 claude 답 ✓ — # Jin 작업방 요청 — 스위치 꺼짐")
         self.assertTrue(done["needsApproval"])
-        s, logs = self.srv.json("/api/logs")
-        self.assertEqual(s, 200)
-        self.assertIn("작업방 자동 실행", json.dumps(logs, ensure_ascii=False))
+        # 일꾼은 검토 상태를 먼저 저장한 뒤 별도로 실행 로그를 남깁니다.
+        deadline = time.monotonic() + 5
+        while True:
+            s, logs = self.srv.json("/api/logs")
+            self.assertEqual(s, 200, logs)
+            messages = [entry["message"] for entry in logs["logs"]]
+            if any(msg.startswith("작업방 자동 실행 · ") for msg in messages):
+                break
+            if time.monotonic() >= deadline:
+                self.fail("자동 실행 완료 로그가 없습니다: %r" % messages)
+            time.sleep(0.1)
 
     def test_2_room_without_auto_run_is_left_alone(self):
         self.mode("ok")
