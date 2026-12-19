@@ -5596,6 +5596,20 @@
       '</div>';
   }
 
+  /* 하위 작업 — 상위 방 화면에는 '하위 작업방 rA · rB', 하위 방 화면에는 '상위 rN' 링크를 작게 보여 줍니다. */
+  function rmRoomLinks(r) {
+    var parts = [];
+    if (r.parent) {
+      parts.push('<span>상위 <button class="rm-mini" data-ract="room-open" data-id="' + esc(r.parent) + '">' + esc(r.parent) + '</button></span>');
+    }
+    if (r.children && r.children.length) {
+      parts.push('<span>하위 작업방 ' + r.children.map(function (id) {
+        return '<button class="rm-mini" data-ract="room-open" data-id="' + esc(id) + '">' + esc(id) + '</button>';
+      }).join(' · ') + '</span>');
+    }
+    return parts.length ? '<p class="rm-where rm-sub-links">' + parts.join(' ') + '</p>' : '';
+  }
+
   function rmRoomMain(r) {
     var flow = r.steps.map(function (s, i) {
       return (i ? '<span class="rm-arrow" aria-hidden="true"></span>' : '') +
@@ -5636,6 +5650,7 @@
       ' · 마지막 드라이브 확인 ' + (wait.lastAt ? rmTime(wait.lastAt) : '전') : '';
     return '<section class="rm-main card">' +
       '<div class="rm-main-h"><div><h2>' + esc(r.title) + '</h2>' + rmChip(r.statusLabel) + '</div>' + runBtn + '</div>' +
+      rmRoomLinks(r) +
       (waitText ? '<p class="rm-auto">' + esc(waitText) + '</p>' : '') +
       rmPrEditor(r.linkedPrs) +
       '<div class="rm-flow">' + flow + '</div>' +

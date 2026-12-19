@@ -234,8 +234,9 @@ def room_issue(item, now, stale_sec, pickle_stale_sec=DEFAULT_PICKLE_STALE_MIN *
     if last is None:
         return None
     idle = float(now) - last
-    if item.get("stepStatus") == "waiting" and str(item.get("agent")).startswith("pickle"):
-        stale_sec = pickle_stale_sec
+    agent = str(item.get("agent") or "")
+    if item.get("stepStatus") == "waiting" and (agent.startswith("pickle") or agent == "lemon"):
+        stale_sec = pickle_stale_sec      # 앱으로 답을 받는 자리(피클1~4 · 레몬)는 오래 기다려도 오탐 아님
     if idle < stale_sec:
         return None
     minutes = int(idle // 60)

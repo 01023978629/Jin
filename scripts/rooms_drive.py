@@ -44,6 +44,11 @@ try:
 except Exception:                        # noqa: BLE001 — 없어도 이 모듈은 돌아야 합니다
     ai_runner = None
 
+try:
+    import rooms_subtasks                # 하위 작업(subtasks: true) 방 요청 끝에 붙일 jin-subtasks 안내
+except Exception:                        # noqa: BLE001 — 없어도 이 모듈은 돌아야 합니다
+    rooms_subtasks = None
+
 KST = timezone(timedelta(hours=9))
 
 AGENT = "pickle1"                                    # 이 다리는 피클1 몫만 오갑니다
@@ -127,6 +132,20 @@ def rewrite_answer_hint(text, base):
             lines.insert(i + 1, hint)
             return "\n".join(lines)
     return hint + "\n" + "\n".join(lines)
+
+
+def append_subtask_guide(text):
+    """하위 작업을 켠 방의 드라이브 요청 글 끝에 jin-subtasks 꼴 안내를 붙입니다.
+
+    mask_copy 로 개인정보를 가린 **뒤에** 붙여 예시의 기호 · 숫자가 가려지지 않게 하고,
+    답 파일 상한(20KB) 안에서 닫는 펜스까지 들어가도록 짧은 안내만 붙입니다."""
+    guide = rooms_subtasks.guide_text() if rooms_subtasks is not None else ""
+    body = str(text or "")
+    if not guide or "```jin-subtasks" in body:
+        return body
+    if body and not body.endswith("\n"):
+        body += "\n"
+    return body + guide
 
 
 def _abs_path(text):
@@ -391,6 +410,8 @@ class PickleDrive:
             except Exception:                       # noqa: BLE001 — 사이에 답이 와서 단계가 넘어갔을 수 있습니다
                 continue
             text = rewrite_answer_hint(mask_copy(text), base)
+            if item.get("subtasks") is True:
+                text = append_subtask_guide(text)         # 가린 뒤에 붙입니다 — 예시 기호 · 숫자가 가려지지 않게
             if not text.endswith("\n"):
                 text += "\n"
             dest = req_dir / (base + ".request.md")

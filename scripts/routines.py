@@ -30,7 +30,7 @@ STATE_SCHEMA = "jin-routine-state/1"
 LABELS = dict(display="표시만", pending="대기", sent="넘김", running="실행 중", done="완료",
               failed="실패", timeout="시간 초과", missed="놓침", skipped="건너뜀")
 ACTIVE = {"pending", "sent", "running"}
-ITEM_FIELDS = ("id", "title", "time", "rule", "team", "enabled", "model", "timeoutMin", "promptFile")
+ITEM_FIELDS = ("id", "title", "time", "rule", "team", "enabled", "model", "timeoutMin", "promptFile", "subtasks")
 TODAY_FIELDS = ("id", "title", "time", "team", "enabled", "status", "statusLabel", "reason", "manual")
 RECORD_FIELDS = ("date", "id", "title", "time", "team", "status", "statusLabel", "reason", "manual",
                  "at", "updatedAt", "claimedAt", "startedAt", "finishedAt", "roomId", "runId",
@@ -93,13 +93,16 @@ def validate(raw):
     enabled = raw.get("enabled", True)
     if type(enabled) is not bool:
         raise ValueError("enabled는 true 또는 false여야 합니다")
+    subtasks = raw.get("subtasks", False)
+    if type(subtasks) is not bool:
+        raise ValueError("subtasks는 true 또는 false여야 합니다")
     try:
         for value in (title, text, cwd, model, prompt or ""):
             value.encode("utf-8")
     except UnicodeError:
         raise ValueError("문자열은 UTF-8로 표현할 수 있어야 합니다") from None
     return dict(id=rid, title=title.strip(), time=when, rule=rule, team=team, text=text, cwd=cwd,
-                model=model, promptFile=prompt, timeoutMin=timeout, enabled=enabled)
+                model=model, promptFile=prompt, timeoutMin=timeout, enabled=enabled, subtasks=subtasks)
 
 
 def parse_config(source, report, error):
@@ -556,8 +559,11 @@ class Routines:
                 return claimed
             # 방을 만들기 전에 선점합니다. 중간에 재시작돼도 같은 날 다시 넘기지 않습니다.
             self._put(self._set_status(dict(record), "sent", now, claimedAt=stamp), now)
+            room_args = {"approval": "each", "origin": "반복 예약"}
+            if item.get("subtasks") is True:
+                room_args["subtasks"] = True      # 이 방의 피클1 답에서 하위 작업(jin-subtasks)을 읽습니다
             room = self.create_room(("[반복] " + item["title"])[:60], prompt,
-                                    [{"name": "작업", "agent": "pickle1"}], approval="each", origin="반복 예약")
+                                    [{"name": "작업", "agent": "pickle1"}], **room_args)
             sent_at = self._now()
             sent = self._put(self._set_status(record, "sent", sent_at, startedAt=stamp,
                                              claimedAt=stamp, roomId=room["id"]), sent_at)

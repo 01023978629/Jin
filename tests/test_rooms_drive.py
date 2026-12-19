@@ -843,7 +843,7 @@ class CardTest(unittest.TestCase):
         code = """
 var RM = {pane:'activity'};
 function blank() { return ''; }
-var rmChip=blank, rmPrEditor=blank, icon=blank, esc=String;
+var rmChip=blank, rmPrEditor=blank, icon=blank, esc=String, rmRoomLinks=blank;
 """ + js_function("rmRoomMain") + """
 process.stdout.write(JSON.stringify(['stopped','done','running','paused'].map(function(status) {
   return rmRoomMain({status:status, steps:[]}).includes('data-v="reopen"');

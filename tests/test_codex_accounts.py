@@ -285,11 +285,12 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
             ("dots1", "다츠1", "", True), ("dots2", "다츠2", "", True), ("dots3", "다츠3", "", True),
             ("pickle1", "피클1", "", True), ("pickle2", "피클2", "", True),
             ("pickle3", "피클3", "", True), ("pickle4", "피클4", "", True),
+            ("lemon", "레몬", "", True),
             ("none", "부르지 않음", "", False),
         ])
         for entry in doc["accounts"]:
             self.assertEqual(set(entry), {"id", "label", "cli", "ready", "reason"})
-            if ai_runner.is_app_account(entry["id"]):
+            if entry["id"] == "lemon" or ai_runner.is_app_account(entry["id"]):
                 self.assertTrue(entry["ready"])
                 self.assertEqual(entry["reason"], ai_runner.APP_ACCOUNT_REASON)
             else:

@@ -16,6 +16,7 @@
       "rule": {"weekdays": ["mon", "thu"]},
       "team": "pickle1",
       "text": "예시 변경 사항을 한 문단으로 정리해 주세요.",
+      "subtasks": true,
       "enabled": false
     },
     {
