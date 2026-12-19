@@ -104,7 +104,7 @@ class SummarizeTest(unittest.TestCase):
         s, row = self.diagnose(now)
         self.assertEqual((s["reason"], s["reasonCount"], s["unreadMin"]), ("카톡 숨김·잠김", 10, 240))
         self.assertTrue(s["kakaoBlocked"])
-        self.assertEqual(row["status"], "fail")
+        self.assertEqual(row["status"], "warn")
         self.assertEqual(row["detail"], "방 10곳 모두 못 읽음 · 15:43부터 · 알림 14건 보류")
         self.assertIn("본 창", row["hint"])
         self.assertIn("비밀번호", row["hint"])
@@ -123,13 +123,52 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(row["detail"], "방 4곳 중 3곳 못 읽음 · 15:44부터")
 
     def test_down_marker_without_room_errors(self):
-        make_bot(self.base, {"rooms": [{}, {}]})
-        (self.base / "data/kakao_down.json").write_text("{}", encoding="utf8")
+        make_bot(self.base, {"at": "2026-12-19T19:44:00", "rooms": [{}, {}]})
+        (self.base / "data/kakao_down.json").write_text('{"seen":"2026-12-19T10:42:00Z"}', encoding="utf8")
         s, row = self.diagnose()
         self.assertEqual((s["reason"], s["roomsErr"]), ("카톡 꺼짐", 2))
-        self.assertEqual(row["status"], "fail")
+        self.assertEqual(row["status"], "warn")
         self.assertIn("로그인", row["hint"])
         self.assertNotIn("부터", row["detail"])
+
+    def test_iso_rooms_with_old_marker(self):
+        rooms = {ROOM_A + str(i): {"okAt": "2026-12-19T15:44:17", "err": "트레이에 숨어 " + ERR_TEXT,
+                                   "errAt": "2026-12-19T19:43:55"} for i in range(10)}
+        make_bot(self.base, {"at": "2026-12-19T19:44:17", "rooms": rooms})
+        marker = self.base / "data/kakao_down.json"
+        old = '{"from":"2026-12-14T16:23:17","seen":"2026-12-14T16:23:17"}'
+        marker.write_text(old, encoding="utf8")
+        (self.base / "logs").mkdir()
+        (self.base / "logs/bot.log").write_text("알림 14건 보류", encoding="utf8")
+        now = datetime.fromisoformat("2026-12-19T19:44:17+09:00").timestamp()
+        os.utime(self.base / "data/status.json", (now, now))
+        s, row = self.diagnose(now)
+        self.assertEqual(marker.read_text(encoding="utf8"), old)
+        self.assertEqual(s["unreadSince"], "2026-12-19T15:44:17+09:00")
+        self.assertEqual(s["unreadMin"], 240)
+        self.assertEqual(s["reason"], "카톡 숨김·잠김")
+        self.assertEqual(row["status"], "warn")
+        self.assertEqual(row["detail"], "방 10곳 모두 못 읽음 · 15:44부터 · 알림 14건 보류")
+        self.assertIn("비밀번호", row["hint"])
+
+    def test_unconfirmed_down_does_not_mark_healthy_rooms(self):
+        make_bot(self.base, {"at": "2026-12-19T19:44:00", "rooms": [{}]})
+        for seen in (None, "bad", "2026-12-19T19:41:59", "2026-12-19T19:46:01"):
+            with self.subTest(seen=seen):
+                (self.base / "data/kakao_down.json").write_text(json.dumps({"seen": seen}), encoding="utf8")
+                s, row = self.diagnose()
+                self.assertEqual((s["roomsErr"], s["reason"], row["status"]), (0, "", "ok"))
+
+    def test_hidden_overrides_fresh_marker_without_ok_at(self):
+        make_bot(self.base, {"at": "2026-12-19T19:44:00", "rooms": [
+            {"err": "꺼져 있거나 로그인 전 · 트레이에 숨어 있어요", "okAt": None,
+             "errAt": "2026-12-19T19:43:30"}, {}, {}]})
+        (self.base / "data/kakao_down.json").write_text('{"seen":"2026-12-19T19:44:00"}', encoding="utf8")
+        s, row = self.diagnose()
+        self.assertEqual((s["reason"], s["reasonCount"]), ("카톡 숨김·잠김", 1))
+        self.assertEqual((s["unreadSince"], s["unreadMin"]), ("", None))
+        self.assertEqual(row["detail"], "방 3곳 모두 못 읽음 · 최근 오류 19:43")
+        self.assertIn("본 창", row["hint"])
 
     def test_reasons_and_zero_held(self):
         (self.base / "logs").mkdir(parents=True)

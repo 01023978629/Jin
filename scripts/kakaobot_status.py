@@ -129,10 +129,10 @@ def _room_ok_at(room):
 
 def _reason(error):
     text = str(error)
-    if "꺼져 있거나 로그인 전" in text:
-        return "카톡 꺼짐"
     if re.search(r"트레이에\s*숨어(?!\s*있(?:지\s*(?:않|못|아니)|는\s*(?:게|것이?)\s*아니))", text):
         return "카톡 숨김·잠김"
+    if "꺼져 있거나 로그인 전" in text:
+        return "카톡 꺼짐"
     if "먼저 열려요" in text:
         return "검색에 다른 방"
     if "복사" in text or "클립보드" in text:
@@ -161,14 +161,35 @@ def _held_notices(path):
     return 0
 
 
+def _iso_kst(value):
+    if not isinstance(value, str) or "T" not in value and " " not in value:
+        return None
+    try:
+        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return at.astimezone(KST) if at.tzinfo else at.replace(tzinfo=KST)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _fresh_down(path, status_at):
+    marker = _read_json(path)
+    seen = _iso_kst(marker.get("seen")) if isinstance(marker, dict) else None
+    return bool(seen and status_at and abs((status_at - seen).total_seconds()) <= FRESH_SEC)
+
+
 def _read_errors(rooms, down, now):
     counts = Counter()
     times = []
+    error_times = []
     for room in rooms:
         error = room.get("err") or room.get("error") or room.get("lastError")
         if not error and not down:
             continue
-        counts["카톡 꺼짐" if down else _reason(error)] += 1
+        reason = _reason(error)
+        counts["카톡 꺼짐" if down and reason != "카톡 숨김·잠김" else reason] += 1
+        error_at = _iso_kst(room.get("errAt")) if error else None
+        if error_at:
+            error_times.append(error_at)
         value = _room_ok_at(room)
         try:
             if re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", value):
@@ -179,17 +200,19 @@ def _read_errors(rooms, down, now):
                 if at > today:
                     at -= timedelta(days=1)
             else:
-                at = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if at.tzinfo is None:
-                at = at.replace(tzinfo=KST)
-            times.append(at.astimezone(KST))
+                at = _iso_kst(value)
+            if at:
+                times.append(at)
         except (ValueError, OverflowError):
             continue
     first = min(times, default=None)
     reason, count = counts.most_common(1)[0] if counts else ("카톡 꺼짐" if down else "", 0)
+    if down and counts["카톡 숨김·잠김"]:
+        reason, count = "카톡 숨김·잠김", counts["카톡 숨김·잠김"]
     return {"roomsErr": sum(counts.values()), "errorCounts": dict(counts),
             "reason": reason, "reasonCount": count,
             "unreadSince": first.isoformat() if first else "",
+            "lastErrorAt": max(error_times).isoformat() if error_times else "",
             "unreadMin": max(0, int((now - first.timestamp()) // 60)) if first else None}
 
 
@@ -229,7 +252,7 @@ def summarize(bot_dir=None, now=None, run_dir=None):
             "running": None, "paused": False, "fresh": False, "ageSec": None, "updatedAt": "",
             "rooms": 0, "roomsOk": 0, "roomsErr": 0, "lastOkAt": "",
             "reason": "", "reasonCount": 0, "errorCounts": {}, "unreadSince": "",
-            "unreadMin": None, "heldNotices": 0, "kakaoBlocked": False,
+            "unreadMin": None, "lastErrorAt": "", "heldNotices": 0, "kakaoBlocked": False,
             "photoJobs": {"total": 0, "done": 0, "failed": 0, "waiting": 0}}
     extra = run_dirs() if not bot_dir else ([run_dir] if run_dir else [])
     d = Path(bot_dir) if bot_dir else find_bot_dir()
@@ -264,8 +287,9 @@ def summarize(bot_dir=None, now=None, run_dir=None):
     running = bool(running) if running is not None else fresh
     paused = paused or bool(doc.get("paused"))
     rooms = _rooms(doc)
-    down = any((folder / "kakao_down.json").is_file()
-               for folder in (status_path.parent, d / "data"))
+    status_at = _iso_kst(doc.get("at"))
+    down = any(_fresh_down(folder / "kakao_down.json", status_at)
+               for folder in {status_path.parent, d / "data"})
     base.update(_read_errors(rooms, down, now))
     errs = base["roomsErr"]
     oks = [_room_ok_at(r) for r in rooms]
@@ -306,6 +330,9 @@ def detail_text(s):
                 "방 %d곳 중 %d곳 못 읽음" % (total, failed)]
         if s.get("unreadSince"):
             bits.append(s["unreadSince"][11:16] + "부터")
+        elif s.get("lastErrorAt"):
+            # errAt 은 재시도마다 바뀌므로 읽기 중단 시각으로 쓰지 않습니다.
+            bits.append("최근 오류 " + s["lastErrorAt"][11:16])
     elif s.get("rooms"):
         bits.append("방 %d곳 중 정상 %d곳" % (s["rooms"], s.get("roomsOk", 0)))
     if s.get("heldNotices"):
