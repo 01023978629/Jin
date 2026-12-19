@@ -97,6 +97,20 @@ def report():
     if hint:
         lines.append(hint)
     lines.append("후보 " + candidates)
+    try:
+        reviews = json.loads((ROOT / "data/muse-reviews/state.json").read_text(encoding="utf-8"))["jobs"]
+    except (OSError, ValueError, TypeError, KeyError):
+        reviews = {}
+    for number, sha in pins:
+        job = reviews.get(sha) if isinstance(reviews, dict) else None
+        found = (isinstance(job, dict) and job.get("number") == int(number)
+                 and job.get("status") == "완료")
+        note = "의견 없음"
+        if found:
+            count = job.get("count")
+            detail = "원문 확인" if type(count) is not int else (f"지적 {count}건" if count else "지적 없음")
+            note = "의견 있음 · " + detail
+        lines.append(f"#{number} 뮤즈 {note}")
     lines.extend(f"제외 #{row['number']} " + ", ".join(row["reasons"]) for row in skipped)
     return {"ok": ok, "args": args, "skipped": skipped, "hint": hint,
             "dryRun": status, "summary": "\n".join(lines)}

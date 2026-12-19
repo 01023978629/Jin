@@ -108,12 +108,12 @@ def _clean_prompt(tmp):
         ai_runner.record_swallowed_error("rooms_runner.prompt_delay", TimeoutError("뮤즈 임시 파일 정리 지연"))
 
 
-def execute(account, prompt, timeout, workdir, model="", on_call=None):
+def execute(account, prompt, timeout, workdir, model="", on_call=None, before_call=None):
     """CLI 를 한 번 부릅니다. {"ok", "text", "reason", "ms", "label"} 를 돌려줍니다."""
     agent = ai_runner.resolve_agent(account)
     label = agent["label"]
     if not agent["ready"]:
-        return {"ok": False, "text": "", "reason": agent["reason"], "ms": 0, "label": label}
+        return {"ok": False, "text": "", "reason": agent.get("reason", ""), "ms": 0, "label": label, "unavailable": True}
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     env = {"CI": "1", "NO_COLOR": "1", **agent["env"]}
@@ -126,7 +126,10 @@ def execute(account, prompt, timeout, workdir, model="", on_call=None):
             path = Path(tmp) / "prompt.txt"
             path.write_bytes(prompt.encode("utf-8"))
             # 빈 stdin으로 기존 CLI 제한 시간과 자식 프로세스 정리를 유지합니다.
-            rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, path), workdir, timeout=timeout,
+            args = cli_args(agent, workdir, path)
+            if before_call and not before_call():
+                return {"ok": False, "text": "", "reason": "실행 대기", "ms": 0, "label": label}
+            rc, out, err, ms = ai_runner.run_cmd(args, workdir, timeout=timeout,
                                                  env=env, input_text="", answer_limit=rooms.MAX_TEXT, on_started=started)
         finally:
             _clean_prompt(tmp)

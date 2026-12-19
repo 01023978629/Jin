@@ -2019,6 +2019,59 @@
     bkBriefingPost({ build: true, slot: 'auto', send: true }, '브리핑을 카톡으로 보냈어요');
   }
 
+  function museReviewCard() {
+    if (BK.state !== 'server') return '';
+    var doc = BK.museReview;
+    if (!doc) return '<section class="card" id="muse-review">뮤즈 코드 검토 · 확인 중</section>';
+    var cfg = doc.museReview;
+    var disabled = viewOnly() || BK.museSaving ? ' disabled' : '';
+    var login = doc.login;
+    var account = ((BK.health.ai || {}).accounts || []).find(function (a) { return a.id === 'muse'; });
+    if (login === '미확인' && account) login = account.ready ? '로그인됨' : account.reason;
+    return '<section class="card" id="muse-review">' +
+      '<div class="card-head"><h2>' + icon('shield') + '뮤즈 코드 검토</h2>' +
+      '<span class="sub">' + esc(doc.status) + '</span></div>' +
+      '<div class="rule-row"><span class="set-body"><strong>7일 뒤 꺼짐 (남은 ' + doc.daysLeft + '일)</strong>' +
+      '<small>Jin PR · CI 통과 후 읽기 전용 · ' + esc(login) + '</small></span>' +
+      '<button class="switch" role="switch" aria-label="뮤즈 코드 검토" aria-checked="' + cfg.enabled +
+      '" data-act="muse-toggle"' + disabled + '></button></div>' +
+      '<label class="rule-row"><span class="set-body"><strong>오늘 ' + doc.today + ' / ' + cfg.dailyMax +
+      '회</strong><small>' + (viewOnly() ? '보기 전용 · 원문은 PC에서 확인' : '유료 · 실제 AI 실행 허용 필요') +
+      '</small></span><select class="sb-select" aria-label="뮤즈 하루 상한" data-act="muse-max"' + disabled + '>' +
+      [1, 2, 3, 4, 5].map(function (n) {
+        return '<option value="' + n + '"' + (cfg.dailyMax === n ? ' selected' : '') + '>하루 ' + n + '회</option>';
+      }).join('') + '</select></label>' +
+      doc.pending.map(function (j) { return '<p class="order-hint">#' + j.number + ' · ' + esc(j.status) + '</p>'; }).join('') +
+      (doc.recent.map(function (j) {
+        var label = '#' + j.number + ' · ' + esc(j.sha.slice(0, 12)) +
+          (j.count == null ? ' · 원문 확인' : j.count === 0 ? ' · 지적 없음' : ' · 지적 ' + j.count + '건');
+        return j.text ? '<details><summary>' + label + '</summary><pre>' + esc(j.text) + '</pre></details>' :
+          '<p class="order-hint">' + label + '</p>';
+      }).join('') || '<p class="order-hint">아직 검토 결과가 없습니다.</p>') + '</section>';
+  }
+
+  function loadMuseReview(patch) {
+    if (BK.museSaving || (patch && viewOnly())) return;
+    BK.museAt = Date.now();
+    var seq = BK.museSeq = (BK.museSeq || 0) + 1;
+    BK.museSaving = !!patch;
+    bkJson('/api/muse-review' + (patch ? '/settings' : ''),
+      patch ? { method: 'POST', body: JSON.stringify(patch) } : {}).then(function (doc) {
+      if (!doc.ok) throw new Error();
+      if (seq !== BK.museSeq) return;
+      BK.museSaving = false;
+      delete doc.__status;
+      var changed = JSON.stringify(doc) !== JSON.stringify(BK.museReview);
+      BK.museReview = doc;
+      if ((changed || patch) && el('muse-review')) el('muse-review').outerHTML = museReviewCard();
+    }).catch(function () {
+      if (seq !== BK.museSeq) return;
+      BK.museSaving = false;
+      if (patch) toast('뮤즈 검토 설정을 저장하지 못했어요', 'alert');
+      if (el('muse-review')) el('muse-review').outerHTML = museReviewCard();
+    });
+  }
+
   function agentSettingsRows() {
     var ai = (BK.health && BK.health.ai) || {};
     var assignments = ai.agentAccounts;
@@ -2069,7 +2122,7 @@
         '<input class="sb-select" type="number" required data-act="heavy-setting" data-key="' + row[0] +
         '" min="' + row[3] + '" max="' + row[4] + '" value="' + esc(value) + '"' + disabled + '></label>';
     }).join('');
-    rows += '<label class="rule-row"><span class="set-body"><strong>뮤즈 모델</strong><small>작업방 전용 · 비우면 뮤즈 기본값</small></span>' +
+    rows += '<label class="rule-row"><span class="set-body"><strong>뮤즈 모델</strong><small>작업방 · 코드 검토 · 비우면 뮤즈 기본값</small></span>' +
       '<input class="sb-select" data-act="muse-model" maxlength="128" placeholder="기본값" value="' + esc(ai.museModel || '') + '"' + disabled + '></label>';
     return rows + limits + '<label class="rule-row"><span class="set-body"><strong>CLI 제한 시간</strong></span>' +
       '<select class="sb-select" data-act="cli-timeout" aria-label="CLI 제한 시간"' + disabled + '>' + timeOptions + '</select></label>';
@@ -2229,6 +2282,7 @@
     return '' +
       '<div class="settings">' +
         '<div class="col">' +
+          museReviewCard() +
           atlasCard() +
           '<section class="card mode-card">' +
             '<div class="card-head"><h2>' + icon('link') + '데이터 모드</h2><span class="sub">' +
@@ -3676,6 +3730,12 @@
         break;
       }
 
+      case 'muse-toggle':
+        if (BK.museReview && (BK.museReview.museReview.enabled ||
+            window.confirm('7일간 Jin PR 제목·본문·변경 내용을 유료 뮤즈에 보내 검토할까요?'))) {
+          loadMuseReview({ enabled: !BK.museReview.museReview.enabled });
+        }
+        break;
       case 'live-ai-toggle': {
         if (BK.state !== 'server' || !BK.health || !BK.health.ai) break;
         var enable = !BK.health.ai.allowLiveCli;
@@ -3800,6 +3860,10 @@
       return;
     }
 
+    if (act === 'muse-max') {
+      loadMuseReview({ dailyMax: Number(t.value) });
+      return;
+    }
     if (act === 'muse-model' || act === 'agent-account' || act === 'cli-timeout' || act === 'heavy-setting') {
       var patch = {};
       if (act === 'agent-account') {
@@ -4048,6 +4112,7 @@
         if (el('atlas-card')) el('atlas-card').outerHTML = atlasCard();
         loadAtlas(false);
       }
+      loadMuseReview();
       bkLoadLogs();
       bkLoadRuntime();
       bkLoadQueue();
@@ -4467,6 +4532,7 @@
       if (BK.state !== 'server' || document.hidden) return;
       bkLoadQueue();
       bkRenderRoutines();
+      if (ui.tab === 'settings' && Date.now() - BK.museAt >= 30000) loadMuseReview();
       if (Date.now() - BK.routinesAt >= 30000) bkLoadRoutines();
       if (Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
       if (Date.now() - BK.watchdogAt >= 30000) bkLoadWatchdog();
@@ -4523,7 +4589,7 @@
           (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
       }).join('');
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
-      if (account.provider === 'muse') resets = '<div class="sb-reset">유료 · 작업방 전용</div>';
+      if (account.provider === 'muse') resets = '<div class="sb-reset">유료 · 작업방 · 코드 검토</div>';
       var source = accountUsageSource(account);
       return '<div class="sb-team' + (accountUsageAtLimit(account) ? ' hot' : '') + '">' +
         '<div class="sb-account"><em>' + esc(label) + '</em><b>' + esc(accountUsageLabel(account)) + '</b></div>' +
@@ -4733,7 +4799,7 @@
         '<ul>' + (account.windows.length ? account.windows.map(function (window) {
           return accountUsageWindow(window, isClaude);
         }).join('') :
-          account.provider === 'muse' ? '<li>작업방에서 선택할 때만 실행합니다.</li>' : '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
+          account.provider === 'muse' ? '<li>작업방 또는 별도로 켠 코드 검토에서 실행합니다.</li>' : '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
     }).join('');
     host.innerHTML = '<p class="meter-note">한국시간 ' + esc(accountUsageTime(doc.checkedAt)) + ' 확인' +
       (doc.liveTtlSec ? ' · 코덱스는 ' + Math.round(doc.liveTtlSec / 60) + '분마다 실시간으로 묻고, [새로 확인]은 바로 물어요' : '') +
