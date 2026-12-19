@@ -2117,6 +2117,42 @@
       (hint ? '<p class="order-hint">' + hint + '</p>' : '') + '</section>';
   }
 
+  function atlasCard() {
+    var info = BK.atlas || {};
+    var local = BK.state === 'server' && !viewOnly();
+    var note = viewOnly() ? 'PC에서만 볼 수 있어요.' : !local ? 'PC 서버에 연결해 주세요.' :
+      BK.atlasBusy ? '지도를 만들고 있어요…' : info.reason || '';
+    return '<section class="card" id="atlas-card" aria-live="polite">' +
+      '<div class="card-head"><h2>' + icon('branch') + '코드 지도</h2><span class="sub">PC 전용</span></div>' +
+      '<div class="rule-row"><span class="set-body"><strong>이번 설치에서 어떤 기능이 바뀌었나요?</strong>' +
+      '<small>지도 아래에서 커밋을 선택하면 바뀐 파일이 있는 상자가 표시됩니다.</small>' +
+      (local && info.ready ? '<small>만든 시각 ' + esc(new Date(info.builtAt).toLocaleString('ko-KR')) +
+        ' · 기준 커밋 <code>' + esc(info.head.slice(0, 8)) + '</code></small>' : '') +
+      (note ? '<small>' + esc(note) + '</small>' : '') + '</span></div>' +
+      (local ? '<div class="pv-line">' + (info.ready ?
+        '<a class="btn btn-primary" href="/atlas/" target="_blank" rel="noopener noreferrer">' + icon('eye') + '지도 열기</a>' :
+        '<button class="btn btn-primary" disabled>지도 열기</button>') +
+        '<button class="btn btn-ghost" data-act="atlas-rebuild"' + (BK.atlasBusy ? ' disabled' : '') + '>' +
+        icon('refresh') + '지도 새로 만들기</button></div>' : '') + '</section>';
+  }
+
+  function loadAtlas(build) {
+    if (BK.state !== 'server' || viewOnly() || BK.atlasBusy || !el('atlas-card')) return;
+    function paint() {
+      if (el('atlas-card')) el('atlas-card').outerHTML = atlasCard();
+    }
+    if (build) { BK.atlasBusy = true; paint(); }
+    var request = build ? bkJson('/api/atlas/rebuild', { method: 'POST', timeout: 135000 }) :
+      bkJson('/api/atlas/status');
+    BK.atlasRequest = request;
+    request.catch(function () { return { reason: '지도 상태를 확인하지 못했어요.' }; }).then(function (doc) {
+      if (request !== BK.atlasRequest) return;
+      BK.atlasBusy = false;
+      BK.atlas = doc.message ? { reason: doc.message } : doc;
+      paint();
+    });
+  }
+
   function viewSettings() {
     var st = S.settings;
     var limit = st.limit.threshold;
@@ -2193,6 +2229,7 @@
     return '' +
       '<div class="settings">' +
         '<div class="col">' +
+          atlasCard() +
           '<section class="card mode-card">' +
             '<div class="card-head"><h2>' + icon('link') + '데이터 모드</h2><span class="sub">' +
               (MODE === 'live' ? 'LIVE · 동기화 ' + esc(META.generatedLabel || '—') : 'DEMO') + '</span></div>' +
@@ -2424,6 +2461,7 @@
 
   /* 렌더 뒤 실제 폭을 재서 손보는 일들 */
   function afterRender(tab) {
+    if (tab === 'settings') loadAtlas(false);
     if (tab === 'team') layoutShiftPins();
     if (tab === 'rooms') roomsAfterRender();
   }
@@ -3421,6 +3459,7 @@
       case 'doctor-run': bkDoctorOpen(); break;
       case 'account-usage-open': openAccountUsage(); break;
       case 'account-usage-refresh': bkLoadAccountUsage(true); break;
+      case 'atlas-rebuild': loadAtlas(true); break;
       case 'phone-view-toggle': bkPhoneViewToggle(); break;
       case 'drive-toggle': bkDriveToggle(); break;
       case 'drive-folder-save': bkDriveSaveFolder(); break;
@@ -4005,6 +4044,10 @@
         : '로컬 백엔드 연결됨 · 포트 ' + doc.port + ' · Python ' + doc.python);
       bkLog('server', '백엔드 연결됨 · 포트 ' + doc.port, '마지막 동기화 ' + ((doc.live && doc.live.generatedLabel) || '—'));
       if (BK.viewOnly) toast('보기 전용으로 열었어요 — 바꾸는 일은 PC의 Jin 화면에서 해 주세요');
+      if (ui.tab === 'settings') {
+        if (el('atlas-card')) el('atlas-card').outerHTML = atlasCard();
+        loadAtlas(false);
+      }
       bkLoadLogs();
       bkLoadRuntime();
       bkLoadQueue();
