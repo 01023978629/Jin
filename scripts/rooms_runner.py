@@ -22,6 +22,7 @@
 from contextlib import nullcontext
 
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -97,7 +98,17 @@ def _remove(path):
         pass
 
 
-def execute(account, prompt, timeout, workdir, model=""):
+def _clean_prompt(tmp):
+    started = time.monotonic()
+    try:
+        shutil.rmtree(tmp)
+    except OSError as exc:
+        ai_runner.record_swallowed_error("rooms_runner.prompt_cleanup", exc)
+    if time.monotonic() - started > 0.5:
+        ai_runner.record_swallowed_error("rooms_runner.prompt_delay", TimeoutError("뮤즈 임시 파일 정리 지연"))
+
+
+def execute(account, prompt, timeout, workdir, model="", on_call=None):
     """CLI 를 한 번 부릅니다. {"ok", "text", "reason", "ms", "label"} 를 돌려줍니다."""
     agent = ai_runner.resolve_agent(account)
     label = agent["label"]
@@ -106,20 +117,24 @@ def execute(account, prompt, timeout, workdir, model=""):
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     env = {"CI": "1", "NO_COLOR": "1", **agent["env"]}
+    started = (lambda: on_call(account)) if on_call else None
     text = ""
     if agent["cli"] == "muse":
         agent = dict(agent, model=model)
-        with tempfile.TemporaryDirectory() as tmp:
+        tmp = tempfile.mkdtemp()
+        try:
             path = Path(tmp) / "prompt.txt"
             path.write_bytes(prompt.encode("utf-8"))
             # 빈 stdin으로 기존 CLI 제한 시간과 자식 프로세스 정리를 유지합니다.
             rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, path), workdir, timeout=timeout,
-                                                 env=env, input_text="", answer_limit=rooms.MAX_TEXT)
+                                                 env=env, input_text="", answer_limit=rooms.MAX_TEXT, on_started=started)
+        finally:
+            _clean_prompt(tmp)
     else:
         answer = workdir / ANSWER_FILE
         _remove(answer)
         rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, answer), workdir, timeout=timeout,
-                                             env=env, input_text=prompt, answer_limit=rooms.MAX_TEXT)
+                                             env=env, input_text=prompt, answer_limit=rooms.MAX_TEXT, on_started=started)
         if agent["cli"] == "codex":
             text = _read(answer).strip()
         _remove(answer)
@@ -154,7 +169,7 @@ class RoomRunner:
         self.workdir = Path(workdir)
         self.log = log
         self.run = run or execute
-        self.on_call = on_call                          # CLI 를 부르기 직전에 (계정 id) 로 불립니다 — 사용량 세기
+        self.on_call = on_call                          # CLI 가 시작된 뒤 (계정 id) 로 불립니다 — 사용량 세기
         self.started = False
         self.busy = None                                # 지금 실행 중인 단계 (화면 표시용)
         self._wake = threading.Event()
@@ -171,7 +186,7 @@ class RoomRunner:
         if not self._ready["agents"] or now - self._ready["at"] > READY_CACHE_SEC:
             found = {}
             for agent, account in ACCOUNT.items():
-                info = ai_runner.resolve_agent(account)
+                info = ai_runner.resolve_agent(account, wait=False)
                 found[agent] = {"ready": bool(info["ready"]), "reason": info["reason"]}
             self._ready = {"at": now, "agents": found}
         return self._ready["agents"]
@@ -222,16 +237,11 @@ class RoomRunner:
         if request is None:
             return False                                # 그 사이 바뀜 — 다음 차례에 다시 봅니다
         where = "%s %d단계 %s · %s" % (job["room"], job["step"], job["stepName"], job["agentName"])
-        if self.on_call:
-            try:
-                self.on_call(ACCOUNT[job["agent"]])
-            except Exception:                        # noqa: BLE001
-                pass
         try:
             with ai_runner.cli_stall_limit(cfg.get("stall")):
                 options = {"model": cfg["museModel"]} if job["agent"] == "muse" and cfg.get("museModel") else {}
                 result = self.run(ACCOUNT[job["agent"]], build_prompt(request),
-                                  ai_runner.normalize_cli_timeout(cfg.get("timeout")), self.workdir, **options)
+                                  ai_runner.normalize_cli_timeout(cfg.get("timeout")), self.workdir, on_call=self.on_call, **options)
         except Exception as e:                       # noqa: BLE001
             result = {"ok": False, "text": "", "reason": "실행 중 오류: %s" % type(e).__name__, "ms": 0}
         text = str(result.get("text") or "").strip()

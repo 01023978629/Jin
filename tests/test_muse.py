@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,40 @@ import rooms_runner
 
 
 class MuseTest(unittest.TestCase):
+    def test_health_does_not_wait_for_cold_muse_probe(self):
+        from test_api import ServerProcess, make_copy
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_copy(Path(tmp))
+            srv = ServerProcess(base, worker=False, extra=["--slow-muse"])
+            try:
+                for url in ("/api/health", "/api/agent-settings"):
+                    start = time.monotonic()
+                    status, doc = srv.json(url)
+                    self.assertLess(time.monotonic() - start, 4.5)
+                    self.assertEqual(status, 200)
+                    muse = next(a for a in doc.get("ai", doc)["accounts"] if a["id"] == "muse")
+                    self.assertIn("확인 중", muse["reason"])
+                (base / "release").touch()
+                end = time.monotonic() + 3
+                while time.monotonic() < end:
+                    accounts = srv.json("/api/health")[1]["ai"]["accounts"]
+                    if any(a["id"] == "muse" and a["ready"] for a in accounts):
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail("상태 캐시 갱신 실패")
+                self.assertEqual((base / "probes").read_text(), "1")
+            finally:
+                srv.stop()
+
+    def test_prompt_cleanup_reports_delay_and_failure(self):
+        with patch.object(rooms_runner.shutil, "rmtree", side_effect=PermissionError()), \
+                patch.object(time, "monotonic", side_effect=[1, 2]), \
+                patch.object(ai_runner, "record_swallowed_error") as log:
+            rooms_runner._clean_prompt("fake")
+            self.assertEqual([c.args[0] for c in log.call_args_list],
+                             ["rooms_runner.prompt_cleanup", "rooms_runner.prompt_delay"])
+
     def test_lookup_login_and_cache(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LOCALAPPDATA=tmp), \
                 patch.object(ai_runner.shutil, "which", return_value=None) as which, \

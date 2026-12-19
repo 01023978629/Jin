@@ -272,6 +272,15 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
         self.srv.json("/api/runtime", "POST", {"settings": {"cliStallMin": 9}})
         self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["cliStallMin"], 4)
 
+    def test_muse_model_runtime_cannot_override_or_load_invalid_id(self):
+        self.assertEqual(self.srv.json(AGENT_SETTINGS, "POST", {"museModel": "meta/test"})[0], 200)
+        for bad in ("bad id", {"id": "other"}, "a" * 129, "other"):
+            self.assertEqual(self.srv.json("/api/runtime", "POST", {"settings": {"museModel": bad}})[0], 200)
+            self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["museModel"], "meta/test")
+        for bad in ("bad id", {}, "a" * 129):
+            self.runtime.write_text(json.dumps({"settings": {"museModel": bad}}), encoding="utf-8")
+            self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["museModel"], "")
+
     def test_muse_model_and_room_only_account(self):
         for model in ("meta/example-1.0", ""):
             status, doc = self.srv.json(AGENT_SETTINGS, "POST", {"museModel": model})

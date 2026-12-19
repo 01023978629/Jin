@@ -1932,6 +1932,10 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
   .fp-hour small{font-size:9px}
   .pv-chap{height:22px}
   .fab{display:flex}
+  /* 스크롤 위치와 관계없이 고정 + 버튼 왼쪽에 전송 버튼을 둡니다. */
+  .order-form{grid-template-columns:minmax(0,1fr) auto;padding-right:46px}
+  .order-select{min-width:0;width:100%}
+  .order-add{padding-inline:10px}
 }
 
 @media (max-width:400px){

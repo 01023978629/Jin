@@ -51,6 +51,21 @@ if __name__ == "__main__":
     server.Handler = MainHandler
     # 사본 서버에서 유료 계정의 실제 상태를 조회하지 않습니다.
     server.ai_runner.muse_executable = lambda: ""
+    if "--slow-muse" in sys.argv:
+        sys.argv.remove("--slow-muse")
+        import time
+
+        def slow_usage(args, *a, **kw):
+            assert args == ["fake-muse", "usage"]
+            with Path("probes").open("a") as calls:
+                calls.write("1")
+            end = time.monotonic() + 7
+            while not Path("release").exists() and time.monotonic() < end:
+                time.sleep(0.02)
+            return 0, "ready", "", 1
+
+        server.ai_runner.muse_executable = lambda: "fake-muse"
+        server.ai_runner.run_cmd = slow_usage
     # 가짜 CLI와 모의 명령이 시험 PC의 메모리 부족으로 대기하지 않게 합니다.
     # 메모리 임계값에 따른 대기는 test_heavy_queue.py에서 따로 검사합니다.
     server.HEAVY.memory = lambda: (50, 50)

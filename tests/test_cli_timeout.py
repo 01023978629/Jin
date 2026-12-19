@@ -129,6 +129,21 @@ class CliTimeout(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
             review.assert_not_called()
 
+    def test_external_writer_holding_pipe_does_not_block_timeout(self):
+        # 그룹 밖에서 출력을 물고 있는 자식을 별도 프로세스로 재현합니다.
+        with subprocess.Popen([sys.executable, "-c", "import time;time.sleep(5)"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            try:
+                with patch.object(ai_runner, "record_swallowed_error") as log:
+                    start = time.monotonic()
+                    rc, _, _ = ai_runner._communicate_cli(p, "", 0.1, lambda: None, 0)
+                    self.assertLess(time.monotonic() - start, 2)
+                    self.assertEqual(rc, 124)
+                    self.assertEqual([c.args[0] for c in log.call_args_list],
+                                     ["ai_runner.stop_delay", "ai_runner.pipe_delay"])
+            finally:
+                p.kill()
+
     def test_parent_exits_before_inherited_pipes_close(self):
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / "child.pid"

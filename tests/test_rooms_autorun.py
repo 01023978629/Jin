@@ -329,7 +329,9 @@ class FakeCli:
         self.results = []
         self.hook = None
 
-    def __call__(self, account, prompt, timeout, workdir):
+    def __call__(self, account, prompt, timeout, workdir, on_call=None):
+        if on_call:
+            on_call(account)
         self.calls.append({"account": account, "prompt": prompt, "timeout": timeout, "workdir": workdir})
         if self.hook:
             self.hook()
@@ -350,6 +352,27 @@ class RunnerTest(StoreCase):
         self.counted = []
         self.runner = RoomRunner(self.store, lambda: dict(self.cfg), self.tmp / "rooms-work",
                                  log=lambda *a: self.logs.append(a), run=self.cli, on_call=self.counted.append)
+
+    def test_muse_counts_only_started_process_and_names_assignee(self):
+        r = self.room(steps=[{"agent": "muse", "name": "검토"}])
+        rid = r["id"]
+        self.assertIn("뮤즈 단계 자동 실행", self.store.detail(rid)["activity"][0]["text"])
+        self.store.set_auto(rid, False)
+        self.store.set_auto(rid, True)
+        self.assertIn("켬 — 뮤즈 단계 자동 실행", self.store.detail(rid)["activity"][-1]["text"])
+        self.runner.run = rooms_runner.execute
+        agent = dict(cli="muse", label="뮤즈", ready=False, reason=ai_runner.MUSE_LOGIN, env={})
+        with patch.object(ai_runner, "resolve_agent", return_value=agent):
+            self.assertTrue(self.runner.tick())
+            self.assertEqual(self.counted, [])
+            self.store.auto_retry(rid)
+            agent.update(ready=True, exe="missing-fake-muse-xyz")
+            self.assertTrue(self.runner.tick())
+            self.assertEqual(self.counted, [])
+            self.store.auto_retry(rid)
+            with patch.object(rooms_runner, "cli_args", return_value=[sys.executable, "-c", "print('ok')"]):
+                self.assertTrue(self.runner.tick())
+            self.assertEqual(self.counted, ["muse"])
 
     def test_memory_timeout_can_retry_without_calling_cli(self):
         import heavy_queue

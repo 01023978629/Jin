@@ -1200,6 +1200,10 @@
     if (typeof t.count === 'number' && t.target) return Math.round(t.count / t.target * 100);
     return Number(t.usage) || 0;
   }
+  function averageTeamUsage(teams) {
+    var active = teams.filter(function (t) { return t.id !== 'meta' && t.target !== 0; });
+    return active.length ? Math.round(active.reduce(function (n, t) { return n + usagePctOf(t); }, 0) / active.length) : 0;
+  }
   function usageText(t) {
     if (t.id === 'meta') return '요청 시';
     if (typeof t.count === 'number' && t.target) return '오늘 ' + t.count + ' / ' + t.target + (t.unit || '건');
@@ -2170,7 +2174,7 @@
     var budget = st.budget || null;
     var budgetPct = budget && budget.limit ? Math.round(budget.used / budget.limit * 100) : 0;
     var budgetCap = (budget && budget.caption) || '오늘 공용 한도';
-    var avgUse = S.teams.length ? Math.round(S.teams.reduce(function (n, t) { return n + usagePctOf(t); }, 0) / S.teams.length) : 0;
+    var avgUse = averageTeamUsage(S.teams);
     var gauge = budget
       ? '<div class="meter-top"><span>' + esc(budgetCap) + '</span><b>' + budget.used + (budget.limit ? ' / ' + budget.limit : '') + ' 호출</b></div>' +
         '<div class="meter"><i style="width:' + (budget.limit ? budgetPct : 100) + '%;' + (budget.limit ? '' : 'opacity:.45') + '"></i></div>' +
@@ -2368,7 +2372,7 @@
       el('side-usage-bar').style.opacity = budget.limit ? '1' : '.45';
     } else {
       /* 공용 호출 한도 대신 팀 평균 사용률을 보여 줍니다 */
-      var avg = S.teams.length ? Math.round(S.teams.reduce(function (n, t) { return n + usagePctOf(t); }, 0) / S.teams.length) : 0;
+      var avg = averageTeamUsage(S.teams);
       if (cap) cap.textContent = '팀 평균 사용률';
       el('side-usage-text').textContent = avg + '%';
       el('side-usage-bar').style.width = Math.min(100, avg) + '%';

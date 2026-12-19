@@ -187,6 +187,15 @@ class SixTeamTest(UnitBase):
         return json.loads(subprocess.check_output([NODE, "-"], input=code.encode("utf-8")))
 
     @unittest.skipUnless(NODE, "node 필요")
+    def test_average_excludes_request_only_team(self):
+        result = self.run_demo(js_function("usagePctOf") + "\n" + js_function("averageTeamUsage") + """
+        const teams = window.MOCK_STATE.teams.map(t => t.id === 'meta' ? t : {...t, count: 3, target: 5});
+        console.log(JSON.stringify([averageTeamUsage(teams), averageTeamUsage([]),
+                                    averageTeamUsage(teams.filter(t => t.id === 'meta'))]));
+        """)
+        self.assertEqual(result, [60, 0, 0])
+
+    @unittest.skipUnless(NODE, "node 필요")
     def test_browser_upgrades_four_teams_only_once(self):
         saved = self.run_demo("""
         var state = JSON.parse(JSON.stringify(window.MOCK_STATE));

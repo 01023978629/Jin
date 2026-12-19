@@ -534,6 +534,10 @@ def normalize_scheduler(v):
     return base
 
 
+def valid_muse_model(model):
+    return isinstance(model, str) and (not model or bool(re.fullmatch(r"[a-zA-Z0-9][\w.:/-]{0,127}", model, re.ASCII)))
+
+
 def runtime_default():
     return {
         "schema": "jin-runtime/1",
@@ -589,6 +593,8 @@ def load_runtime():
         # 예전 화면(현장 체크리스트 · 금지 문구 · 연락처 · 새 사진 자동 초안) 설정은 더 쓰지 않습니다
         for old in ("phrases", "contact", "newPhotoAuto", "rules"):
             settings.pop(old, None)
+        if not valid_muse_model(settings.get("museModel", "")):
+            settings.pop("museModel", None)
         settings.update(heavy_queue.normalize(settings))
         settings["phoneView"] = settings.get("phoneView") is True
         if ai_runner is not None:
@@ -726,7 +732,7 @@ def agent_settings_view(settings):
     # 뮤즈는 캐시한 로그인 상태만 공개합니다.
     accounts = []
     for account in ai_runner.AGENT_ACCOUNTS:
-        agent = ai_runner.resolve_agent(account)
+        agent = ai_runner.resolve_agent(account, wait=False)
         accounts.append({"id": account, "label": agent["label"], "cli": agent["cli"],
                          "ready": agent["ready"], "reason": agent["reason"]})
     return {**heavy_queue.normalize(settings), "cliTimeoutSec": settings["cliTimeoutSec"], "cliStallMin": settings.get("cliStallMin", 20),
@@ -2369,7 +2375,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             refresh = (query.get("refresh") or [""])[0] == "1"
             report = account_usage(DATA / "t3.json", live=USAGE_LIVE, refresh=refresh)
             if ai_runner:
-                muse = ai_runner.resolve_agent("muse")
+                muse = ai_runner.resolve_agent("muse", wait=False)
                 status = "로그인 필요" if muse["reason"] == ai_runner.MUSE_LOGIN else muse["reason"] or "로그인됨"
                 report["accounts"].append({"provider": "muse", "label": "뮤즈", "status": status,
                                            "windows": [], "usedPct": None})
@@ -2788,7 +2794,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         if any(not heavy_queue.valid(k, v) for k, v in limits.items()):
             return self._err(400, "bad_setting", "메모리 대기 설정 범위를 확인해 주세요")
         model = body.get("museModel", "")
-        if not isinstance(model, str) or (model and not re.fullmatch(r"[a-zA-Z0-9][\w.:/-]{0,127}", model, re.ASCII)):
+        if not valid_muse_model(model):
             return self._err(400, "bad_setting", "뮤즈 모델 ID를 확인해 주세요")
         if not (has_timeout or has_accounts or limits or stall is not None or "museModel" in body):
             return self._err(400, "bad_setting", "CLI 제한 시간이나 팀별 AI 계정을 보내 주세요")
@@ -2842,7 +2848,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                         return self._err(400, "bad_setting", "메모리 대기 설정 범위를 확인해 주세요")
                 for k, v in body["settings"].items():
                     if k in ("phrases", "contact", "newPhotoAuto", "rules",
-                             "allowLiveCli", "cliTimeoutSec", "cliStallMin", "agentAccounts", "phoneView"):
+                             "allowLiveCli", "cliTimeoutSec", "cliStallMin", "agentAccounts", "museModel", "phoneView"):
                         continue                    # AI 설정 · 휴대폰 보기는 전용 API 로만 바꿉니다
                     if k == "limit" and not isinstance(v, dict):
                         continue                    # 한도 설정은 {threshold, autoSwitch, …} 꼴만 받습니다

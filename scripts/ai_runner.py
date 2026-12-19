@@ -388,9 +388,15 @@ def _communicate_cli(p, prompt, timeout, stop, answer_limit):
         remaining = min(started + timeout, deadline) - now
         if remaining <= 0:
             stop()
-            p.wait()
+            end = time.monotonic() + 0.5
+            try:
+                p.wait(timeout=0.5)
+            except subprocess.TimeoutExpired as exc:
+                record_swallowed_error("ai_runner.stop_delay", exc)
             for thread in threads:
-                thread.join()
+                thread.join(timeout=max(0, end - time.monotonic()))
+            if any(t.is_alive() for t in threads):
+                record_swallowed_error("ai_runner.pipe_delay", TimeoutError("CLI 출력 통로 정리 지연"))
             if deadline < started + timeout:
                 return 124, "", "멈춤 — %d분 동안 출력 없음" % minutes
             return 124, "", "%d초 제한을 넘겨 중단했습니다" % timeout
@@ -404,7 +410,7 @@ def _communicate_cli(p, prompt, timeout, stop, answer_limit):
     return p.returncode, out.strip(), err.strip()
 
 
-def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0):
+def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0, on_started=None):
     t0 = time.time()
     e = dict(os.environ)
     e.update(env or {})
@@ -413,6 +419,11 @@ def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0)
         if input_text is not None:
             from cli_process import cli_process
             with cli_process(args, cwd, e) as (cli, stop):
+                if on_started:
+                    try:
+                        on_started()
+                    except Exception as exc:
+                        record_swallowed_error("ai_runner.on_started", exc)
                 rc, out, err = _communicate_cli(cli, input_text, timeout, stop, answer_limit)
             return rc, out, err, round((time.time() - t0) * 1000)
         p = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.DEVNULL,
@@ -580,7 +591,8 @@ def batch_args(args):
     return args
 
 
-_muse_lock = threading.Lock()
+_muse_lock = threading.Condition()
+_muse_busy = False
 _muse_cache = ("", 0, "")
 MUSE_LOGIN = "뮤즈 로그인 필요 — 대표님이 터미널에서 muse login"
 
@@ -597,29 +609,50 @@ def muse_executable():
     return ""
 
 
-def muse_reason(exe):
+def _probe_muse(exe):
     """usage 원문은 저장하거나 화면에 보내지 않습니다."""
-    global _muse_cache
+    global _muse_cache, _muse_busy
+    reason = "뮤즈 로그인 상태 확인 불가"
+    try:
+        args = batch_args([exe, "usage"])
+        rc, out, err, _ = run_cmd(args, ROOT, timeout=5, env={"NO_COLOR": "1"}, input_text="")
+        if "not logged in" in (out + err).lower():
+            reason = MUSE_LOGIN
+        elif rc == 0 and out.strip():
+            reason = ""
+    except ValueError:
+        reason = "뮤즈 실행 경로 확인 필요"
+    except OSError as exc:
+        record_swallowed_error("ai_runner.muse_usage", exc)
+    finally:
+        with _muse_lock:
+            _muse_cache = (exe, time.monotonic() + 30, reason)
+            _muse_busy = False
+            _muse_lock.notify_all()
+
+
+def muse_reason(exe, wait=True):
+    global _muse_busy
     if not exe:
         return "뮤즈 코드가 설치돼 있지 않아요"
     with _muse_lock:
-        previous, until, reason = _muse_cache
-        if previous == exe and time.monotonic() < until:
-            return reason
-        try:
-            args = batch_args([exe, "usage"])
-        except ValueError:
-            return "뮤즈 실행 경로 확인 필요"
-        rc, out, err, _ = run_cmd(args, ROOT, timeout=5, env={"NO_COLOR": "1"})
-        if "not logged in" in (out + err).lower():
-            reason = MUSE_LOGIN
-        else:
-            reason = "" if rc == 0 and out.strip() else "뮤즈 로그인 상태 확인 불가"
-        _muse_cache = (exe, time.monotonic() + 30, reason)
-        return reason
+        while True:
+            previous, until, reason = _muse_cache
+            if previous == exe and time.monotonic() < until:
+                return reason
+            if not _muse_busy:
+                _muse_busy = True
+                try:
+                    threading.Thread(target=_probe_muse, args=(exe,), daemon=True).start()
+                except RuntimeError:
+                    _muse_busy = False
+                    return "뮤즈 로그인 상태 확인 불가"
+            if not wait:
+                return "뮤즈 로그인 상태 확인 중"
+            _muse_lock.wait()
 
 
-def resolve_agent(account) -> dict:
+def resolve_agent(account, *, wait=True) -> dict:
     account = _account_id(account)
     config = AGENT_ACCOUNTS[account]
     label, cli = config["label"], config["cli"]
@@ -635,7 +668,7 @@ def resolve_agent(account) -> dict:
         return agent
     if cli == "muse":
         agent["exe"] = muse_executable()
-        agent["reason"] = muse_reason(agent["exe"])
+        agent["reason"] = muse_reason(agent["exe"], wait)
         agent["ready"] = not agent["reason"]
         return agent
     agent["exe"] = shutil.which(cli) or ""

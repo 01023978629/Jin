@@ -83,17 +83,9 @@ def _stop_and_wait(p, stop_group):
 
 
 @contextmanager
-def _child(args, options, stop, file_io):
+def _child(args, options, stop):
     p = subprocess.Popen(args, **options)
-    if not file_io:
-        with p:
-            try:
-                yield p
-            finally:
-                if p.returncode is None:
-                    stop(p)
-        return
-    # 파일은 호출자가 닫습니다. Popen 컨텍스트는 마지막에 기한 없이 기다립니다.
+    # 파이프는 입출력 스레드가 닫습니다. Popen.__exit__은 자식이 잡은 통로에서 멈출 수 있습니다.
     try:
         yield p
     finally:
@@ -115,7 +107,7 @@ def cli_process(args, cwd, env, *, files=None):
                 pass
 
         options.update(start_new_session=True)
-        with _child(args, options, stop_group, files is not None) as p:
+        with _child(args, options, stop_group) as p:
             yield p, lambda: stop_group(p)
         return
 
@@ -135,7 +127,7 @@ def cli_process(args, cwd, env, *, files=None):
             else:
                 proc.kill()
 
-        with _child(args, options, stop_job, files is not None) as p:
+        with _child(args, options, stop_job) as p:
             _check(assign(job, int(p._handle)))
             assigned = True
             status = resume(int(p._handle))
