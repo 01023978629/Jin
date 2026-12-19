@@ -131,7 +131,7 @@ def _reason(error):
     text = str(error)
     if "꺼져 있거나 로그인 전" in text:
         return "카톡 꺼짐"
-    if "트레이에 숨어" in text:
+    if re.search(r"트레이에\s*숨어(?!\s*있(?:지\s*(?:않|못|아니)|는\s*(?:게|것이?)\s*아니))", text):
         return "카톡 숨김·잠김"
     if "먼저 열려요" in text:
         return "검색에 다른 방"
@@ -147,10 +147,14 @@ def _held_notices(path):
     try:
         with path.open("rb") as f:
             f.seek(max(0, f.seek(0, os.SEEK_END) - 65536))
-            lines = f.read().decode("utf-8", errors="replace").splitlines()
+            lines = f.read(65536).splitlines()
     except OSError:
         return 0
-    for line in reversed(lines[-60:]):
+    for raw in reversed(lines[-60:]):
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            line = raw.decode("cp949", errors="replace")
         match = re.search(r"알림\s*([0-9]{1,9})건\s*보류", line)
         if match:
             return int(match[1])
@@ -232,6 +236,8 @@ def summarize(bot_dir=None, now=None, run_dir=None):
     if not d or not (d / "data").is_dir():
         return base
     base["found"] = True
+    base["heldNotices"] = _held_notices(d / "logs" / "bot.log")
+    base["kakaoBlocked"] = base["heldNotices"] > 0
     status_path = status_file(d, extra)
     paused = _pause_active(d / "data" / "pause.json", now)
     base["paused"] = paused
@@ -262,7 +268,6 @@ def summarize(bot_dir=None, now=None, run_dir=None):
                for folder in (status_path.parent, d / "data"))
     base.update(_read_errors(rooms, down, now))
     errs = base["roomsErr"]
-    base["heldNotices"] = _held_notices(d / "logs" / "bot.log")
     oks = [_room_ok_at(r) for r in rooms]
     base.update({
         "running": running and fresh,
@@ -278,10 +283,12 @@ def summarize(bot_dir=None, now=None, run_dir=None):
     elif paused:
         base.update(state="check", label="멈춤 중")
     elif errs or down:
-        base["kakaoBlocked"] = bool(down or errs == len(rooms) or base["heldNotices"]
+        base["kakaoBlocked"] = bool(down or base["heldNotices"]
                                     or "카톡 숨김·잠김" in base["errorCounts"]
                                     or "카톡 꺼짐" in base["errorCounts"])
         base.update(state="check", label="켜짐 · 읽기 오류 %d곳" % errs if errs else "카톡 꺼짐")
+    elif base["heldNotices"]:
+        base.update(state="check", label="켜짐 · 발송 보류")
     else:
         base.update(state="on", label="켜짐")
     return base
@@ -299,10 +306,10 @@ def detail_text(s):
                 "방 %d곳 중 %d곳 못 읽음" % (total, failed)]
         if s.get("unreadSince"):
             bits.append(s["unreadSince"][11:16] + "부터")
-        if s.get("heldNotices"):
-            bits.append("알림 %d건 보류" % s["heldNotices"])
     elif s.get("rooms"):
         bits.append("방 %d곳 중 정상 %d곳" % (s["rooms"], s.get("roomsOk", 0)))
+    if s.get("heldNotices"):
+        bits.append("알림 %d건 보류" % s["heldNotices"])
     jobs = s.get("photoJobs") or {}
     if jobs.get("failed"):
         bits.append("사진 작업 실패 %d건" % jobs["failed"])

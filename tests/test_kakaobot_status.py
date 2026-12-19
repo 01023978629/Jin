@@ -57,6 +57,42 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(leaks([status, row]), [])
         return status, row
 
+    def test_held_only_and_latest_zero(self):
+        make_bot(self.base, {"rooms": [{}]})
+        (self.base / "logs").mkdir()
+        log = self.base / "logs/bot.log"
+        log.write_bytes("알림 14건 보류".encode("cp949"))
+        s, row = self.diagnose()
+        self.assertEqual((s["roomsErr"], s["roomsOk"], s["reason"]), (0, 1, ""))
+        self.assertTrue(s["kakaoBlocked"])
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("발송 보류", row["detail"])
+        self.assertIn("나와의 채팅", row["hint"])
+        log.write_bytes(log.read_bytes() + "\n알림 0건 보류".encode("utf8"))
+        s, row = self.diagnose()
+        self.assertFalse(s["kakaoBlocked"])
+        self.assertEqual(s["state"], "on")
+        self.assertNotIn("보류", row["detail"])
+
+    def test_cut_multibyte_tail_and_mixed_encodings(self):
+        make_bot(self.base, {"rooms": [{}]})
+        (self.base / "logs").mkdir()
+        log = self.base / "logs/bot.log"
+        for encoding in ("utf8", "cp949"):
+            with self.subTest(encoding=encoding):
+                tail = "\n알림 3건 보류\n".encode("utf8") + "알림 14건 보류".encode(encoding)
+                log.write_bytes(b"x" * 65536 + "한".encode(encoding) +
+                                b"x" * (65535 - len(tail)) + tail)
+                self.assertEqual(self.diagnose()[0]["heldNotices"], 14)
+
+    def test_negated_hidden_does_not_block_copy_error(self):
+        for rooms in ([{}], []):
+            make_bot(self.base, {"rooms": rooms + [{"err": "복사 실패: 트레이에 숨어 있지 않습니다"}]})
+            s, row = self.diagnose()
+            self.assertEqual(s["reason"], "복사 실패")
+            self.assertIn("복사", row["hint"])
+            self.assertFalse(s["kakaoBlocked"])
+
     def test_hidden_all_rooms(self):
         rooms = {ROOM_A + str(i): {"err": "트레이에 숨어 " + ERR_TEXT,
                                    "okAt": "15:44:00" if i else "15:43:30"} for i in range(10)}

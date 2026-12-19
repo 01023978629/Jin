@@ -307,6 +307,11 @@ def kakaobot_issue(status, watch_off=False):
     설정(watchKakaobotOff)을 켠 경우에만 알립니다."""
     if not isinstance(status, dict) or not status.get("found"):
         return None
+    if status.get("heldNotices") and (status.get("paused") or status.get("state") == "off"
+                                     or not (status.get("roomsErr") or status.get("reason"))):
+        issue = _conn("kakaobot", "카톡봇 발송 보류 · 알림 %d건" % status["heldNotices"])
+        issue["kakaoBlocked"] = True
+        return issue
     if status.get("paused"):
         return None                            # pause.json 으로 일부러 멈춘 것
     state = status.get("state")
@@ -599,7 +604,7 @@ class Watchdog:
         if items is not None:
             issues += stale_rooms(items, now, st["staleMin"] * 60, st["pickleStaleMin"] * 60)
         bot = self._kakaobot_summary()
-        self._bot_summary = bot             # 알림을 넣은 때 카톡봇이 켜져 있었는지 보려고 한 번만 읽습니다
+        self._bot_summary = bot
         issues += connection_issues(
             drive=self._safe_status(self.drive, "피클 드라이브"),
             droidpod=self._safe_status(self.droidpod, "휴대폰 공기계"),
@@ -938,6 +943,9 @@ class Watchdog:
         if kakaobot_notify is None:
             return {"ok": False, "why": "no_module"}
         try:
+            self._bot_summary = self._kakaobot_summary()
+            if (self._bot_summary or {}).get("kakaoBlocked"):
+                return {"ok": False, "why": "kakao_blocked"}
             return kakaobot_notify.send_notice(self.data, text, key,
                                                dirs=self.notify_dirs, log=self._log_once, until=until)
         except Exception as e:                 # noqa: BLE001 — 알림 때문에 감시가 멈추지 않게

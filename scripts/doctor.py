@@ -252,6 +252,8 @@ def check_kakaobot():
             "복사 실패": "PC 카카오톡에서 대화 내용을 복사할 수 있는지 확인해 주세요",
             "카톡 꺼짐": "PC에서 카카오톡을 켜고 로그인해 주세요",
         }.get(s.get("reason"), "카톡봇 관리 창에서 읽기 오류를 확인해 주세요")
+    elif s.get("heldNotices") and not s.get("paused"):
+        hint = "PC 카카오톡에서 나와의 채팅 창을 열어 주세요"
     return _row("kakaobot", "카톡봇", status, kakaobot_status.detail_text(s), hint)
 
 
