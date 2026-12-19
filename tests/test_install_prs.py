@@ -26,6 +26,8 @@ class Fake:
         self.changed = self.bad_sha = self.dead = False
         self.restarts = 0
         self.doctor_fail = 0
+        self.failures = []
+        self.merged = set()
         self.outputs = []
         self.tests = []
 
@@ -38,7 +40,7 @@ class Fake:
             return Mock(poll=lambda: None)
         if cmd.startswith("gh pr view"):
             n = args[3]
-            merged = self.remote == n
+            merged = self.remote == n or n in self.merged
             return json.dumps(dict(state="MERGED" if merged else "OPEN",
                                    headRefOid="wrong" if self.bad_sha else dict(PRS)[n],
                                    headRefName=n, isDraft=True, mergeCommit={"oid": n},
@@ -52,7 +54,9 @@ class Fake:
         if cmd.startswith("git branch"):
             return "main"
         if cmd.startswith("git fetch"):
-            self.fetched = dict(PRS)[args[-1].split("/")[2]]
+            self.fetched = self.remote if args[-1] == "main" else dict(PRS)[args[-1].split("/")[2]]
+        if cmd.startswith("gh api "):
+            return "ahead"
         if cmd == "git rev-parse FETCH_HEAD":
             return self.fetched
         if cmd == "git rev-parse HEAD^{tree}":
@@ -81,7 +85,8 @@ class Fake:
             "briefing": {"briefing": {"times": {}, "morningAt": "", "eveningAt": ""}},
             "runtime": {"runtime": {"settings": {"allowLiveCli": self.changed and self.restarts > 0}}},
             "pickle-drive": {"status": {"enabled": False, "folder": ""}},
-            "doctor": {"summary": {"fail": self.doctor_fail}},
+            "doctor": {"summary": {"fail": self.doctor_fail + len(self.failures)},
+                       "checks": [dict(id=k, status="fail", detail=d) for k, d in self.failures]},
         }[name]
 
 
@@ -95,8 +100,85 @@ class InstallTests(unittest.TestCase):
         self.backup = self.root.parent / "backup"
         self.fake = Fake()
 
-    def execute(self, apply=True):
-        return helper.install(PRS, self.backup, apply, self.root, self.fake, self.fake.api)
+    def execute(self, apply=True, prs=PRS):
+        return helper.install(prs, self.backup, apply, self.root, self.fake, self.fake.api)
+
+    def test_external_failures_only_warn(self):
+        self.fake.failures = [("kakaobot", "읽기 실패"), ("memory", "부족")]
+        result = self.execute()
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(result["rolledBack"])
+        report = (Path(result["backup"]) / "설치결과.md").read_text(encoding="utf-8")
+        for name in ("카톡봇", "메모리"):
+            self.assertIn("경고 " + name + " 진단 실패(바깥 사정)", report)
+
+    def test_ahead_with_new_pr(self):
+        self.fake.remote = "ahead"
+        result = self.execute(prs=[helper.pr_arg("46")])
+        self.assertTrue(result["ok"], result)
+        self.assertIn("git merge-base --is-ancestor old ahead", self.fake.calls)
+        self.assertTrue(any(c.startswith("git worktree add") and c.endswith(" ahead")
+                            for c in self.fake.calls))
+        self.assertIn("gh pr merge 46 --merge --match-head-commit " + PRS[0][1], self.fake.calls)
+        self.assertEqual(len(self.fake.tests), 2)
+        self.assertEqual(self.fake.restarts, 1)
+        self.assertEqual(self.fake.local, "46")
+
+    def test_ahead_rollback_to_original_with_reason(self):
+        self.fake.remote = "ahead"
+        self.fake.failures = [("kakaobot", "잠김"), ("guard", "차단\n실패"), ("live", "형식 오류")]
+        result = self.execute()
+        self.assertTrue(result["rolledBack"], result)
+        self.assertEqual(self.fake.local, "old")
+        self.assertEqual(self.fake.restarts, 2)
+        report = (Path(result["backup"]) / "설치결과.md").read_text(encoding="utf-8")
+        self.assertIn("허브 진단 실패 · guard · 차단 실패 / live · 형식 오류", report)
+        self.assertIn("경고 카톡봇", report)
+
+    def test_merged_and_open(self):
+        self.fake.remote = "ahead"
+        self.fake.merged.add("46")
+        result = self.execute()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["merged"], ["47"])
+        self.assertIn("git merge-base --is-ancestor 46 ahead", self.fake.calls)
+        self.assertFalse(any(c.startswith(("gh pr checks 46", "gh pr merge 46", "gh pr ready 46"))
+                             or "refs/pull/46/" in c for c in self.fake.calls))
+
+    def test_merged_only_catches_up(self):
+        self.fake.remote = "46"
+        result = self.execute(prs=[helper.pr_arg("46")])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["merged"], [])
+        self.assertEqual(self.fake.local, "46")
+        self.assertEqual(self.fake.restarts, 1)
+        self.assertEqual(len(self.fake.tests), 2)
+
+    def test_already_installed_only_confirms_merge(self):
+        self.fake.local = self.fake.remote = "46"
+        result = self.execute(prs=[PRS[0]])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.fake.restarts, 0)
+        self.assertFalse(self.fake.tests)
+        self.assertFalse(self.backup.exists())
+
+    def test_merged_commit_missing_from_main(self):
+        self.fake.merged.add("46")
+        self.fake.fail = "git merge-base --is-ancestor 46 old"
+        self.assertFalse(self.execute()["ok"])
+        self.assertFalse(self.fake.tests)
+
+    def test_diverged_main_stops_before_tests(self):
+        self.fake.remote = "other"
+        self.fake.fail = "git merge-base --is-ancestor old other"
+        self.assertFalse(self.execute()["ok"])
+        self.assertFalse(self.fake.tests)
+        self.assertFalse(self.backup.exists())
+
+    def test_ahead_dry_run_read_only(self):
+        self.fake.remote = "ahead"
+        self.assertTrue(self.execute(False)["ok"])
+        self.assertFalse(any(c.startswith(("git fetch", "git pull", "git worktree")) for c in self.fake.calls))
 
     def test_dry_run(self):
         self.assertTrue(self.execute(False)["ok"])

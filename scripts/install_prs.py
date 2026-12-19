@@ -18,6 +18,9 @@ RESTART = (
     "-File", str(ROOT / "scripts" / "restart_jin.ps1"),
 )
 FIELDS = "state,headRefOid,baseRefName,headRefName,isDraft,mergeCommit"
+EXTERNAL = {"kakaobot": "카톡봇", "memory": "메모리", "disk": "저장소 디스크",
+            "drive": "피클 드라이브", "git": "Git", "gh": "GitHub CLI",
+            "claude": "Claude CLI", "codex": "Codex CLI", "keeper": "지킴이 등록"}
 
 
 def run(*args, cwd, encoding=None, launch=None):
@@ -54,18 +57,42 @@ def snapshot(root, get):
     watchdog = root / "data/watchdog.json"
     briefing = get("briefing")["briefing"]
     drive = get("pickle-drive")["status"]
+    doctor = get("doctor")
     return {
         "briefing": {k: briefing[k] for k in ("times", "morningAt", "eveningAt")},
         "watchdog": json.loads(watchdog.read_text(encoding="utf-8-sig")) if watchdog.exists() else None,
         "pickleDrive": {k: drive[k] for k in ("enabled", "folder")},
         "allowLiveCli": get("runtime")["runtime"]["settings"]["allowLiveCli"],
-        "doctor": get("doctor")["summary"],
+        "doctor": {**doctor["summary"], "failures": [
+            {"id": row.get("id") or "unknown", "detail": row.get("detail") or ""}
+            for row in doctor.get("checks", []) if row["status"] == "fail"]},
     }
 
 
-def check_pr(call, number, sha):
+def check_doctor(doctor, warnings):
+    errors = []
+    for row in doctor["failures"]:
+        key = row["id"]
+        if key in EXTERNAL:
+            warnings.append(f"{EXTERNAL[key]} 진단 실패(바깥 사정)")
+        else:
+            detail = " ".join(row["detail"].split())[:160] or "상세 없음"
+            errors.append(f"{key} · {detail}")
+    if doctor["fail"] != len(doctor["failures"]):
+        errors.append("doctor · 실패 수와 항목 불일치")
+    if errors:
+        raise RuntimeError("허브 진단 실패 · " + " / ".join(errors))
+
+
+def check_pr(call, number, sha, allow_merged=False):
     info = json.loads(call("gh", "pr", "view", number, "--json", FIELDS))
-    if info["state"] != "OPEN" or info["headRefOid"] != sha:
+    if sha and info["headRefOid"] != sha:
+        raise RuntimeError(f"PR #{number} SHA 불일치")
+    if allow_merged and info["state"] == "MERGED":
+        if info["baseRefName"] != "main" or not (info.get("mergeCommit") or {}).get("oid"):
+            raise RuntimeError(f"PR #{number} main 병합 미확인")
+        return info
+    if info["state"] != "OPEN":
         raise RuntimeError(f"PR #{number} 열림 상태 또는 SHA 불일치")
     checks = json.loads(call("gh", "pr", "checks", number, "--json", "bucket"))
     if not checks or any(c["bucket"] != "pass" for c in checks):
@@ -200,23 +227,44 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
     def remote():
         return call("git", "ls-remote", "--exit-code", "origin", "refs/heads/main").split()[0]
 
-    result = {"ok": False, "dryRun": not apply, "prs": [f"#{n} {s}" for n, s in prs],
+    result = {"ok": False, "dryRun": not apply, "prs": [f"#{n} {s or ''}".rstrip() for n, s in prs],
               "steps": [], "warnings": [], "merged": [], "rolledBack": False}
     steps = result["steps"]
     backup = launch = None
     pulling = False
     try:
         base = clean_main()
-        if base != call("git", "rev-parse", "origin/main") or base != remote():
-            raise RuntimeError("origin/main 불일치")
+        upstream = remote()
         call("gh", "auth", "status")
+        if base != upstream:
+            if apply:
+                call("git", "fetch", "--no-tags", "origin", "main")
+                if call("git", "rev-parse", "FETCH_HEAD") != upstream:
+                    raise RuntimeError("가져오는 중 원격 main 변경")
+                call("git", "merge-base", "--is-ancestor", base, upstream)
+            elif call("gh", "api", f"repos/{{owner}}/{{repo}}/compare/{base}...{upstream}",
+                      "--jq", ".status") != "ahead":
+                raise RuntimeError("main fast-forward 불가")
+            steps.append("앞선 원격 main 포함 " + upstream)
         branches = {"main"}
-        for number, sha in prs:
-            info = check_pr(call, number, sha)
+        pending = []
+        for index, (number, sha) in enumerate(prs):
+            info = check_pr(call, number, sha, allow_merged=True)
+            sha = info["headRefOid"]
+            result["prs"][index] = f"#{number} {sha}"
             if info["baseRefName"] not in branches:
                 raise RuntimeError(f"PR #{number} 앞선 기반 PR 필요")
             branches.add(info["headRefName"])
+            if info["state"] == "MERGED":
+                if apply:
+                    call("git", "merge-base", "--is-ancestor", info["mergeCommit"]["oid"], upstream)
+                steps.append(f"PR #{number} 이미 main 병합 확인")
+            else:
+                pending.append((number, sha))
         steps.append("main 및 PR 상태와 검사 통과")
+        if not pending and base == upstream:
+            result.update(ok=True, message="이미 설치된 main · 병합 확인 완료")
+            return result
         folder = Path(backup_root).resolve() / ("_보관_github-jin_" + datetime.now().strftime("%Y%m%d_%H%M"))
         if root.resolve() in folder.parents or folder.exists():
             raise RuntimeError("저장소 밖의 새 백업 폴더 필요")
@@ -228,10 +276,10 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
             result.update(ok=True, message="모의 실행 완료")
             return result
 
-        tree = test_stack(call, prs, base, root, result)
+        tree = test_stack(call, pending, upstream, root, result)
         if not json.loads(call(*RESTART, "-WhatIf"))["ok"]:
             raise RuntimeError("허브 재시작 사전 점검 실패")
-        if clean_main() != base or remote() != base:
+        if clean_main() != base or remote() != upstream:
             raise RuntimeError("시험 중 main 변경")
         folder.mkdir(parents=True)
         backup = folder
@@ -241,8 +289,8 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
         (folder / "snapshot.json").write_text(json.dumps(before, ensure_ascii=False, indent=2), encoding="utf-8")
         steps.append("저장소, data, 설정 백업 완료")
 
-        target = base
-        for number, sha in prs:
+        target = upstream
+        for number, sha in pending:
             info = check_pr(call, number, sha)
             if info["baseRefName"] != "main":
                 call("gh", "pr", "edit", number, "--base", "main")
@@ -272,8 +320,7 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
         if not healthy(get):
             raise RuntimeError("허브 상태 이상")
         after = snapshot(root, get)
-        if after["doctor"]["fail"] != 0:
-            raise RuntimeError("허브 진단 실패")
+        check_doctor(after["doctor"], result["warnings"])
         for key in before:
             if key != "doctor" and before[key] != after[key]:
                 result["warnings"].append(key + " 설정 변경")
@@ -293,7 +340,7 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
                     steps.append("이전 허브 정상 확인")
             except Exception as error:
                 result["warnings"].append("복구 확인 필요 " + str(error))
-        if result["merged"]:
+        if result["merged"] or (pulling and upstream != base):
             result["warnings"].append("깃허브 main 은 앞서 있음")
     if result["ok"]:
         try:
@@ -314,14 +361,17 @@ def install(prs, backup_root, apply=False, root=ROOT, runner=run, get=api):
 
 
 def pr_arg(value):
+    if re.fullmatch(r"[1-9][0-9]*", value):
+        return value, None
     if not re.fullmatch(r"[1-9][0-9]*:[0-9a-fA-F]{40}", value):
-        raise argparse.ArgumentTypeError("PR번호:40자리SHA 형식 필요")
+        raise argparse.ArgumentTypeError("PR번호 또는 PR번호:40자리SHA 형식 필요")
     return tuple(value.lower().split(":"))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pr", action="append", type=pr_arg, required=True)
+    parser.add_argument("--pr", action="append", type=pr_arg, required=True,
+                        help="PR번호 또는 PR번호:40자리SHA (번호만 주면 첫 조회의 SHA로 고정)")
     parser.add_argument("--backup-root", type=Path, required=True)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--json", action="store_true")
