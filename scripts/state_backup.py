@@ -101,6 +101,23 @@ def list_backups(backups_dir=None):
     return [p for _, p in found]
 
 
+def backup_due(data_dir, now=None):
+    """폴더 이름은 분 단위라 가능하면 manifest의 초 단위 시각을 사용합니다."""
+    ts = _as_aware(now) if now is not None else _now_kst()
+    for path in list_backups(Path(data_dir) / "backups"):
+        created = _parse_backup_dt(path.name)
+        try:
+            doc = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+            exact = _as_aware(datetime.fromisoformat(doc["createdAt"]))
+            if exact.replace(second=0, microsecond=0) == created:
+                created = exact
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            pass
+        if created <= ts:
+            return ts - created >= timedelta(days=1)
+    return True
+
+
 def prune_backups(backups_dir=None, keep_days=DEFAULT_KEEP_DAYS, now=None):
     """keep_days 를 넘긴 YYYYMMDD-HHMM 백업 폴더만 정리 (비정규 폴더는 건드리지 않음)."""
     bdir = Path(backups_dir) if backups_dir is not None else BACKUPS_DIR

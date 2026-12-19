@@ -400,6 +400,27 @@ class ApiWithoutWorkerTest(unittest.TestCase):
         self.assertEqual(status, 403)
 
 
+class BackupStartupTest(unittest.TestCase):
+    def test_unwritable_backup_does_not_stop_hub(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_copy(Path(tmp))
+            (base / "data" / "backups").write_text("blocked", encoding="utf-8")
+            hub = ServerProcess(base, worker=True)
+            try:
+                deadline = time.monotonic() + 5
+                while True:
+                    status, health = hub.json("/api/health")
+                    self.assertEqual(status, 200)
+                    self.assertTrue(health["ok"])
+                    if any(e["where"] == "backup" for e in health["errors"]["recent"]):
+                        break
+                    if time.monotonic() >= deadline:
+                        self.fail("백업 실패 기록 없음")
+                    time.sleep(0.05)
+            finally:
+                hub.stop()
+
+
 class ApiWorkerTest(unittest.TestCase):
     """워커를 켜고, 외부 호출이 없는 일반 지시(dry-run)가 실제로 끝까지 도는지 봅니다."""
 
