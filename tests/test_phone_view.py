@@ -714,7 +714,7 @@ class ScreenViewOnlyListTest(unittest.TestCase):
     그 휴대폰 화면의 표시만 바꾸는 것(주간 스트립 · 화면 알림)만 있어야 합니다.
     서버의 무언가를 바꾸는 버튼을 이 목록에 넣으려면 이 검사도 같이 고쳐야 합니다."""
 
-    SAFE_ACTS = {"sheet-close", "log-open", "log-close", "theme-toggle", "run-round", "run-open",
+    SAFE_ACTS = {"manmul-refresh", "sheet-close", "log-open", "log-close", "theme-toggle", "run-round", "run-open",
                  "palette-open", "palette-close", "palette-go", "tab-open", "go", "go-close", "date",
                  "step-scroll", "step-view", "step-approve", "task-open", "team-open", "team-filter", "out-filter",
                  "out-copy", "out-edit", "pr-open", "bulk-open", "handoff-open", "doctor-run",
@@ -732,6 +732,7 @@ class ScreenViewOnlyListTest(unittest.TestCase):
 
     def test_allow_lists_hold_only_looking_buttons(self):
         self.assertEqual(self.keys("VIEW_ACTS"), self.SAFE_ACTS)
+        self.assertNotIn("manmul-retry", self.keys("VIEW_ACTS"))
         self.assertEqual(self.keys("VIEW_RACTS"), self.SAFE_RACTS)
 
     def test_screen_never_sends_changes_in_view_mode(self):
