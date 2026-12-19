@@ -118,8 +118,11 @@ def collect_github(out):
             ok, got = False, e
         if not ok:
             print("  ! pr", repo, got)
-            continue                                        # 지난 값이 있으면 그대로 둡니다
-        doc["repos"][repo] = {"prs": got, "observedAt": datetime.now(timezone.utc).isoformat()}
+            previous = doc["repos"].setdefault(repo, {"prs": []})
+            previous["ok"] = False
+            previous.setdefault("observedAt", "")
+            continue
+        doc["repos"][repo] = {"prs": got, "ok": True, "observedAt": datetime.now(timezone.utc).isoformat()}
         updated += 1
     ok, raw = run(["gh", "api", "repos/%s/commits?per_page=30" % JIN_REPO,
                    "--jq", '[.[] | {sha: .sha, at: .commit.committer.date, msg: (.commit.message | split("\\n")[0])}]'])
@@ -129,16 +132,15 @@ def collect_github(out):
             if not isinstance(rows, list):
                 raise ValueError("커밋 목록 형식이 올바르지 않습니다")
             doc["jinCommits"] = rows
-            updated += 1
         except Exception as e:                              # noqa: BLE001
             print("  ! jin commits parse", e)
     else:
         print("  ! jin commits", raw)
-    if not updated:
-        # 하나도 못 읽었으면(인터넷 끊김 · gh 로그인 풀림) 지난 원천을 그대로 둡니다.
-        print("  ! github 전부 실패 · 지난 github.json 을 그대로 둡니다")
-        return
-    doc["collectedAt"] = datetime.now(KST).isoformat(timespec="minutes")
+    # 커밋 조회 성공은 PR 기준 시각을 갱신하지 않습니다.
+    if updated:
+        doc["collectedAt"] = datetime.now(KST).isoformat(timespec="minutes")
+    else:
+        print("  ! github PR 전부 실패 · 지난 PR과 기준 시각을 유지합니다")
     save(path, doc)
 
 

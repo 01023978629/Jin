@@ -275,7 +275,13 @@ def build(sources, anchor, now, public=True):
     commits = commits_by_day(github)
     open_prs = [(s, p) for s, p in prs if p.get("state") == "OPEN"]
     weeks = week_of(anchor)
-    collected = to_kst(github.get("collectedAt") or meta.get("collectedAt"))
+    repos = github.get("repos") or {}
+    failed = [name.split("/")[-1] for name, row in repos.items() if row.get("ok") is False]
+    all_failed = bool(failed) and not any(row.get("ok") is True for row in repos.values())
+    observed = [to_kst(row.get("observedAt")) for row in repos.values()
+                if all_failed or row.get("ok") is not False]
+    collected = max(filter(None, observed), default=None) or to_kst(github.get("collectedAt"))
+    warning = " · 조회 실패 " + ", ".join(failed) if failed else ""
     collected_day = iso(collected) if collected else ""
     collected_hm = collected.strftime("%H:%M") if collected else ""
     jin_commits = github.get("jinCommits") or []
@@ -463,7 +469,8 @@ def build(sources, anchor, now, public=True):
         "limit": {"threshold": 70, "autoSwitch": True, "reset": "매일 00:00"},
         "connections": [
             {"id": "github", "name": "깃허브", "group": "자료",
-             "detail": "@%s · 열린 PR %d건" % (OWNER, len(open_prs)), "state": "on" if prs else "off"},
+             "detail": "@%s · 열린 PR %d건" % (OWNER, len(open_prs)) + warning,
+             "state": "check" if failed else "on" if prs else "off"},
         ],
         "autonomy": [
             {"id": "order", "label": "팀 작업 배정 · 재실행", "desc": "루프 태스크 실행과 큐 배정", "mode": "auto"},
@@ -481,11 +488,13 @@ def build(sources, anchor, now, public=True):
 
     live_meta = {
         "mode": "live",
+        "github": {"observedAt": collected.isoformat() if collected else "",
+                   "failedRepos": failed, "allFailed": all_failed},
         "generatedAt": now.isoformat(timespec="minutes"),
         "generatedLabel": "%s %s" % (md(anchor), now.strftime("%H:%M")),
         "sources": [
             {"id": "github", "label": "깃허브",
-             "detail": "PR %d건 · 열린 PR %d건 · Jin 커밋 %d건" % (len(prs), len(open_prs), len(jin_commits)),
+             "detail": "PR %d건 · 열린 PR %d건 · Jin 커밋 %d건" % (len(prs), len(open_prs), len(jin_commits)) + warning,
              "at": collected_hm},
         ],
         "notes": [

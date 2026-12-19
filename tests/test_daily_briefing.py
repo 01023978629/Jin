@@ -196,6 +196,35 @@ class BeforeSyncTest(Base):
             send.assert_called_once()
         self.assertEqual(len(self.notices()), 1)
 
+    def test_slot_expires_while_waiting_for_sync(self):
+        for hour in (20, 23):
+            with self.subTest(hour=hour):
+                self.now = at(hour=hour, minute=59).replace(second=50)
+                self.br.clock = lambda: self.now.timestamp()
+
+                def advance(timeout):
+                    self.now += timedelta(seconds=30)
+                    return {"ok": False}
+
+                self.br.sync = advance
+                with mock.patch.object(db.kakaobot_notify, "send_notice") as send:
+                    self.assertEqual(self.br.tick()["slot"], "")
+                    send.assert_not_called()
+                self.assertEqual(self.now.second, 20)
+
+    def test_failed_github_refresh_is_visible_and_retried(self):
+        def fail(timeout):
+            self.live["live"] = {"generatedAt": self.now.isoformat(), "github": {
+                "observedAt": (self.now - timedelta(minutes=5)).isoformat(),
+                "allFailed": True, "failedRepos": ["sample"]}}
+            return {"ok": False, "reason": "github_failed"}
+
+        self.br.sync = mock.Mock(side_effect=fail)
+        self.check_once("github_failed")
+        self.assertIn("조회 실패 sample", self.notice_texts()[0])
+        self.br.build("morning")
+        self.assertEqual(self.br.sync.call_count, 2)
+
     def test_evening_follows_schedule(self):
         self.br.sync = mock.Mock(return_value={"ok": False})
         self.assertEqual(self.br.tick(at(hour=6, minute=17))["slot"], "morning")
@@ -230,12 +259,15 @@ class BeforeSyncTest(Base):
         with mock.patch.object(server, "do_sync", side_effect=slow) as sync:
             try:
                 self.check_once("timeout")
+                self.assertTrue(server.SYNC_STATE["running"])
+                self.assertTrue(server.pc_working())
                 self.assertEqual(server.briefing_sync(1)["reason"], "busy")
                 sync.assert_called_once()
             finally:
                 release.set()
                 self.assertTrue(server.SYNC_LOCK.acquire(timeout=2))
                 server.SYNC_LOCK.release()
+                self.assertFalse(server.SYNC_STATE["running"])
 
 
 class SettingsTest(Base):

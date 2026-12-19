@@ -261,7 +261,7 @@ SOURCE_MARKERS = [
 DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
              ("data", "rooms-work"), ("data", "backups"), ("data", "install-logs")}
-DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
+DENY_NAMES = {"worker.lock", ".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
               "keeper-hold.local.json", "keeper-state.local.json", "keeper.log", "keeper.lock",
               "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
@@ -1020,6 +1020,50 @@ def run_doctor(port=None, cache_sec=3.0):
 
 
 # ── 24시 엔진 : 큐 ──────────────────────────────────────────────────────
+# 프로세스가 끝날 때까지 잠금 파일을 열어 둡니다.
+_WORKER_LOCK = None
+
+
+def acquire_worker_lock():
+    global _WORKER_LOCK
+    try:
+        handle = QUEUE_FILE.with_name("worker.lock").open("a+b")
+    except OSError:
+        return False
+    try:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return False
+    _WORKER_LOCK = handle
+    return True
+
+
+def recover_interrupted_commands():
+    """포트를 확보한 뒤 워커가 시작하기 전에 이전 프로세스의 작업만 정리합니다."""
+    with STATE_LOCK:
+        doc = queue_doc()
+        interrupted = [it for it in doc["items"] if isinstance(it, dict) and it.get("status") == "running"]
+        if not interrupted:
+            return
+        stamp = now_iso()
+        for item in interrupted:
+            item["status"] = "canceled" if item.pop("cancel_requested", False) else "failed"
+            item["finished_at"] = stamp
+            item["result_summary"] = "허브 재시작으로 중단 — 다시 실행 버튼으로 다시"
+            for key in ("paused", "paused_at", "paused_where"):
+                item.pop(key, None)
+        doc["updatedAt"] = stamp
+        write_json(QUEUE_FILE, doc)
+    add_log("command", "허브 재시작으로 중단", "이전 실행 작업 %d건 정리" % len(interrupted), ok=False)
+
+
 def queue_stats(items):
     st = {"queued": 0, "running": 0, "done": 0, "failed": 0, "canceled": 0, "total": len(items)}
     paused = 0
@@ -1254,7 +1298,7 @@ def run_command_action(item):
                             queue_id=iid,
                             executor=executor,
                             executor_who=executor_who,
-                            adapters={"sync": do_sync, "doctor": run_doctor},
+                            adapters={"sync": worker_sync, "doctor": run_doctor},
                             allow_live=settings.get("allowLiveCli") is True,
                             account=account,
                             cli_stall_min=settings.get("cliStallMin"),
@@ -1285,7 +1329,7 @@ def run_command_action(item):
     kind = classify_command(text)
 
     if kind == "sync":
-        r = do_sync(days=14, quick=False)
+        r = worker_sync(days=14, quick=False)
         live = r.get("live") or {}
         if r.get("ok") and not r.get("fallback"):
             summary = "동기화 완료 · " + (live.get("generatedLabel") or "")
@@ -1489,6 +1533,48 @@ def scheduler_state():
     }
 
 
+def automatic_backup(only_if_due=False):
+    """CYCLE_LOCK 안에서 호출합니다. 별도 프로세스인 doctor와 실패 표시를 공유합니다."""
+    data = RUNTIME_FILE.parent
+    marker = data / "backups" / ".failed"
+    try:
+        if only_if_due and not jin_backup.backup_due(data):
+            return None
+        doc = jin_backup.run_backup(data)
+        if not doc.get("ok"):
+            raise RuntimeError("backup failed")
+        marker.unlink(missing_ok=True)
+        return doc
+    except Exception as exc:
+        record_swallowed_error("backup", exc)
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+        except OSError:
+            pass
+        try:
+            add_log("backup", "상태 자동 백업 실패", type(exc).__name__, ok=False)
+        except OSError:
+            say("[backup] 상태 자동 백업 실패")
+        return {"ok": False}
+
+
+def daily_backup_worker():
+    """시작 즉시 확인하고 실행 중 루프 설정 변경도 반영합니다."""
+    while not STOP.is_set():
+        delay = 60
+        with STATE_LOCK:
+            enabled = normalize_scheduler(load_runtime().get("scheduler"))["enabled"]
+        if not enabled and CYCLE_LOCK.acquire(blocking=False):
+            try:
+                result = automatic_backup(only_if_due=True)
+                if result and not result["ok"]:
+                    delay = 3600
+            finally:
+                CYCLE_LOCK.release()
+        STOP.wait(delay)
+
+
 def run_cycle(reason="auto"):
     """24시 루프 한 사이클 — 동기화 1회 + 지금 단계 점검."""
     if not CYCLE_LOCK.acquire(blocking=False):
@@ -1499,9 +1585,8 @@ def run_cycle(reason="auto"):
             "원천 동기화 + 지금 단계 점검")
     result = {"sync": None, "stage": None}
     try:
-        if SYNC_LOCK.acquire(blocking=False):
+        if _begin_sync():
             try:
-                SYNC_STATE["running"] = True
                 result["sync"] = do_sync(days=14, quick=False)
                 SYNC_STATE["last"] = {
                     "at": now_iso(),
@@ -1514,8 +1599,7 @@ def run_cycle(reason="auto"):
                     "by": "scheduler",
                 }
             finally:
-                SYNC_STATE["running"] = False
-                SYNC_LOCK.release()
+                _end_sync()
         else:
             add_log("loop", "동기화가 이미 돌고 있어 단계 점검만 합니다", "", ok=True)
 
@@ -1552,14 +1636,7 @@ def run_cycle(reason="auto"):
         # 30분마다 도는 이 사이클에서 런타임 상태를 자동 백업합니다 (계획 12차).
         # 백업은 실패해도 사이클을 멈추지 않고 /api/health errors 에 남깁니다.
         if jin_backup is not None:
-            try:
-                backup_doc = jin_backup.run_backup(RUNTIME_FILE.parent)
-                result["backup"] = {k: backup_doc.get(k) for k in
-                                    ("ok", "name", "files", "skipped", "removed")}
-            except Exception as e:                       # noqa: BLE001
-                traceback.print_exc()
-                record_swallowed_error("backup", e)
-                add_log("loop", "상태 자동 백업 실패", str(e)[:140], ok=False)
+            result["backup"] = automatic_backup()
         add_log("loop", "24시 루프 사이클 종료", "다음 %s" % (sch["nextAt"][11:16] or "—"),
                 ok=cycle["ok"], ms=cycle["ms"])
         return {"ok": cycle["ok"], "cycle": cycle, "stage": result.get("stage"),
@@ -1587,10 +1664,12 @@ class CommandWorker(threading.Thread):
                 item = claim_next()
                 if item:
                     self.current = item.get("id") or ""
+                    PC.wake()
                     try:
                         finish_item(item)
                     finally:
                         self.current = ""
+                        PC.wake()
                         self.processed += 1
                     did = True
             except Exception as e:                       # noqa: BLE001
@@ -1651,6 +1730,7 @@ def _room_run_settings():
 
 def _room_run_called(account):
     """자동 실행으로 CLI 를 부를 때도 그 계정을 맡은 팀의 오늘 호출 수를 올립니다(사용률 추정)."""
+    PC.wake()
     accounts = load_runtime()["settings"].get("agentAccounts")
     for t in team_roster():
         if ai_runner.account_for(t["id"], t["who"], accounts) == account:
@@ -1714,22 +1794,40 @@ PC = keepawake.Monitor(DATA / "keepawake.local.json", pc_working, add_log)
 
 
 # ── 동기화 ──────────────────────────────────────────────────────────────────
+def _begin_sync():
+    if not SYNC_LOCK.acquire(blocking=False):
+        return False
+    SYNC_STATE.update(running=True, startedAt=now_iso())
+    PC.wake()
+    return True
+
+
+def _end_sync():
+    SYNC_STATE["running"] = False
+    SYNC_LOCK.release()
+    PC.wake()
+
+
+def worker_sync(*args, **kwargs):
+    if not _begin_sync():
+        return {"ok": False, "reason": "busy"}
+    try:
+        return do_sync(*args, **kwargs)
+    finally:
+        _end_sync()
+
+
 def briefing_sync(timeout):
     """브리핑만 기다림을 끝내고, 실행 중인 작업의 잠금은 작업자가 끝날 때 풉니다."""
     deadline = time.monotonic() + timeout
     result = {}
 
     def run():
-        if not SYNC_LOCK.acquire(blocking=False):
-            result.update(ok=False, reason="busy")
-            return
         try:
-            result.update(do_sync(quick=False, deadline=deadline))
+            result.update(worker_sync(quick=False, deadline=deadline))
         except Exception as exc:
             record_swallowed_error("briefing.sync", exc)
             result.update(ok=False, reason="failed")
-        finally:
-            SYNC_LOCK.release()
 
     worker = threading.Thread(target=run, name="jin-briefing-sync", daemon=True)
     worker.start()
@@ -1836,6 +1934,9 @@ def do_sync(days=14, quick=False, deadline=None):
     # PR 카드만 셉니다. 예전 파일에 있던 홍보 · 안내문 카드는 이제 만들지 않으므로 비교에서 뺍니다.
     prev = read_json(live_file(), {}) or {}
 
+    github = (new_doc.get("live") or {}).get("github") or {}
+    github_failed = github.get("allFailed") is True
+
     def pr_cards(doc):
         return sum(1 for o in (doc.get("outputs") or []) if isinstance(o, dict) and o.get("type") == "pr")
     try:
@@ -1844,7 +1945,16 @@ def do_sync(days=14, quick=False, deadline=None):
     except Exception as e:                                    # noqa: BLE001
         record_swallowed_error("do_sync.pr_cards", e)
         prev_outputs = new_outputs = 0
-    if prev_outputs >= 4 and new_outputs < max(1, int(prev_outputs * 0.4)):
+    gap = prev_outputs >= 4 and new_outputs < max(1, int(prev_outputs * 0.4))
+    if github_failed and prev.get("live"):
+        # 원천 캐시가 직전 LIVE보다 오래됐을 수 있어 실패 표시만 갱신합니다.
+        old = prev["live"]
+        previous_github = old.get("github") or {}
+        previous_github.setdefault("observedAt", old.get("generatedAt", ""))
+        previous_github.update(allFailed=True, failedRepos=github.get("failedRepos", []))
+        old["github"] = previous_github
+        write_json(LIVE_NEXT, prev)
+    elif gap:
         try:
             LIVE_NEXT.unlink()
         except OSError:
@@ -1866,6 +1976,11 @@ def do_sync(days=14, quick=False, deadline=None):
         LIVE_NEXT.unlink(missing_ok=True)
         return {"ok": False, "reason": "timeout"}
     os.replace(LIVE_NEXT, LIVE_FILE)
+    if github_failed:
+        msg = "GitHub PR 조회 전부 실패 · 지난 자료 유지"
+        add_log("sync", msg, "", ok=False, ms=ms)
+        return {"ok": False, "reason": "github_failed", "message": msg, "steps": steps,
+                "sources": found, "live": live_meta(), "elapsedMs": round((time.time() - started) * 1000)}
     watch = {"events": [], "count": 0}
     if ROOMS and (SOURCES / "github.json").is_file():
         try:
@@ -2276,15 +2391,13 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         })
 
     def _api_sync(self, query):
-        if not SYNC_LOCK.acquire(blocking=False):
+        if not _begin_sync():
             return self._json({
                 "ok": False, "error": "sync_in_progress",
                 "message": "지금 동기화가 돌고 있습니다. 끝나면 다시 눌러 주세요.",
                 "lastSync": SYNC_STATE["last"],
             }, 409)
         try:
-            SYNC_STATE["running"] = True
-            SYNC_STATE["startedAt"] = now_iso()
             days = 14
             try:
                 if query.get("days"):
@@ -2306,8 +2419,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             result["logs"] = (read_json(LOGS_FILE, {"logs": []}).get("logs") or [])[:8]
             return self._json(result, 200 if result.get("ok") else 502)
         finally:
-            SYNC_STATE["running"] = False
-            SYNC_LOCK.release()
+            _end_sync()
 
     def _api_live_agents(self):
         """실제 AI(claude · codex CLI) 실행 허용 스위치 — 이 PC 의 로컬 화면에서만 바꿉니다."""
@@ -2945,6 +3057,13 @@ def run_hub(args):
     url = "http://%s:%d/" % ("127.0.0.1" if args.host in ("0.0.0.0", "") else args.host, BOUND_PORT)
 
     add_log("server", "서버 시작", "%s · Python %s" % (url, sys.version.split()[0]))
+    if args.no_worker:
+        worker_note = "--no-worker 옵션으로 워커를 켜지 않음"
+    elif acquire_worker_lock():
+        recover_interrupted_commands()
+    else:
+        args.no_worker = True
+        worker_note = "다른 허브가 큐를 맡고 있어 워커를 켜지 않음"
 
     # 휴대폰 보기 — 화면 설정에서 켜 둔 PC 는 서버가 뜰 때 보기 전용 문도 같이 엽니다.
     phone_note = "꺼짐 (화면 설정에서 켭니다)"
@@ -2966,11 +3085,13 @@ def run_hub(args):
     if not args.no_worker:
         WORKER.start()
         SCHEDULER.start()
+        if jin_backup is not None:
+            threading.Thread(target=daily_backup_worker, name="jin-daily-backup", daemon=True).start()
         add_log("server", "24시 엔진 시작",
                 "큐 워커 + 스케줄러 · %s · %d분 주기" % ("ON" if sch["enabled"] else "OFF",
                                                      sch["sync_interval_min"]))
     else:
-        add_log("server", "24시 엔진 꺼짐", "--no-worker · HTTP 만 동작합니다")
+        add_log("server", worker_note, "HTTP 만 동작합니다")
 
     if TELEGRAM is not None and not args.no_worker and not os.environ.get("JIN_TELEGRAM_OFF"):
         _tg_last = {"msg": ""}
@@ -3061,7 +3182,7 @@ def run_hub(args):
   ────────────────────────────────────────────────
   끄려면 이 창에서 Ctrl+C
 """ % (SERVER_VERSION, url, ROOT, MODE, phone_note,
-       (("켜짐" if sch["enabled"] else "꺼짐") if not args.no_worker else "--no-worker 로 꺼짐"),
+       (worker_note if args.no_worker else ("켜짐" if sch["enabled"] else "꺼짐")),
        sch["sync_interval_min"], (sch.get("nextAt") or "")[11:16] or "—",
        url, url, url, url))
 
@@ -3079,6 +3200,7 @@ def run_hub(args):
     finally:
         STOP.set()
         WAKE.set()
+        PC.wake()
         pc_thread.join()
         phone_door_close()
         httpd.server_close()

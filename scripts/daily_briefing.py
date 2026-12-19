@@ -6,7 +6,7 @@
 저녁에 한 번 눈으로 확인하면 되는 것만 짧게 모아 카톡 '나와의 채팅' 에 남깁니다.
 
 브리핑에 담는 것 (제목 · 동·호수 · 전화번호 · 경로는 넣지 않습니다)
-  ⓪ PR 자료의 **기준 시각** — LIVE 상태(`live-state`)의 `generatedAt`/`generatedLabel` 을 읽어
+  ⓪ PR 자료의 **기준 시각** — LIVE의 GitHub PR 조회 시각을 읽어
     `GitHub 자료 12/16 09:00 기준` 처럼 밝히고, 없거나 `LIVE_STALE_HOURS`(12시간)보다 오래되면
     `— 자료가 오래됨` 을 붙입니다(옛 동기화를 오늘 것처럼 읽지 않게).
   ① 열린 PR 목록(저장소 · 번호 · 초안 표시)과 검사 통과 / 실패 / 대기 건수 — 저장소별 요약
@@ -177,7 +177,7 @@ def _at_is_today(value, when):
 def live_reference(live, now=None):
     """LIVE(PR) 자료의 기준 시각 — 글에 실을 한 줄과 오래됨 여부.
 
-    `generatedAt`/`generatedLabel` 을 읽고, 없거나 LIVE_STALE_HOURS 보다 오래되면 '자료가 오래됨' 을 붙입니다.
+    PR 조회 시각(이전 형식은 LIVE 생성 시각)을 읽고, 없거나 LIVE_STALE_HOURS 보다 오래되면 '자료가 오래됨' 을 붙입니다.
     돌려주는 값: {'label','at','stale','missing','line'} — line 이 브리핑 본문에 들어갈 한 줄입니다.
     """
     if not isinstance(live, dict) or not live:
@@ -186,21 +186,24 @@ def live_reference(live, now=None):
     # build_live_state.py 가 만드는 파일은 LIVE 설명을 `live` 안에 둡니다(`live.generatedAt`).
     # 시험 · 다른 모듈이 문서 맨 위에 바로 넣은 경우도 받습니다.
     meta = live.get("live") if isinstance(live.get("live"), dict) else live
-    label = " ".join(str(meta.get("generatedLabel") or "").split())
-    at = parse_iso(meta.get("generatedAt") or "")
+    github = meta.get("github") or {}
+    failed = github.get("failedRepos") or []
+    warning = " · 조회 실패 " + ", ".join(failed) if failed else ""
+    label = "" if github else " ".join(str(meta.get("generatedLabel") or "").split())
+    at = parse_iso(github.get("observedAt") if github else meta.get("generatedAt"))
     now_ts = now.timestamp() if isinstance(now, datetime) else (parse_iso(now) if now else None)
     if at is not None:
         if not label:
             dt = datetime.fromtimestamp(at, KST)
             label = "%d/%d %s" % (dt.month, dt.day, dt.strftime("%H:%M"))
-        stale = now_ts is not None and (now_ts - at) > LIVE_STALE_HOURS * 3600
+        stale = github.get("allFailed") is True or (now_ts is not None and (now_ts - at) > LIVE_STALE_HOURS * 3600)
         line = "GitHub 자료 %s 기준" % label
         if stale:
             line += " — 자료가 오래됨"
-        return {"label": label, "at": now_iso(at), "stale": stale, "missing": False, "line": line}
+        return {"label": label, "at": now_iso(at), "stale": stale, "missing": False, "line": line + warning}
     # 기준 시각이 아예 없는 상태 파일 — 얼마나 된 자료인지 말할 수 없으니 오래된 것으로 봅니다.
     head = ("GitHub 자료 %s 기준" % label) if label else "GitHub 자료 기준 시각 모름"
-    return {"label": label, "at": "", "stale": True, "missing": False, "line": head + " — 자료가 오래됨"}
+    return {"label": label, "at": "", "stale": True, "missing": False, "line": head + " — 자료가 오래됨" + warning}
 
 
 def check_state(checks):
@@ -715,11 +718,12 @@ class Briefing:
         if self.sync is None:
             return live, None
         settings = self.settings()
-        at = parse_iso(live_reference(live, now)["at"])
+        ref = live_reference(live, now)
+        at = parse_iso(ref["at"])
         start = time.monotonic()
         if not settings["syncBefore"]:
             reason = "disabled"
-        elif at is not None and now.timestamp() - at <= settings["syncBeforeMin"] * 60:
+        elif not ref["stale"] and at is not None and now.timestamp() - at <= settings["syncBeforeMin"] * 60:
             reason = "fresh"
         else:
             try:
@@ -730,6 +734,8 @@ class Briefing:
                     live = updated or live
                 else:
                     reason = result.get("reason") or "failed"
+                    if reason == "github_failed":
+                        live = self._live_doc() or live
             except Exception as exc:
                 record_swallowed_error("briefing.sync", exc)
                 reason = "failed"
@@ -986,7 +992,8 @@ class Briefing:
 
     def tick(self, now=None):
         """한 번 살펴보고, 시각이 된 슬롯이 있으면 만들어 카톡으로 한 번 보냅니다."""
-        now = now or datetime.fromtimestamp(float(self.clock()), KST)
+        started = float(self.clock())
+        now = now or datetime.fromtimestamp(started, KST)
         try:
             self.promote_queued(now)           # 카톡봇이 켜져 요청을 처리한 대기 브리핑을 보냄으로
         except Exception as e:                 # noqa: BLE001 — 승격을 못 해도 브리핑은 돕니다
@@ -1009,7 +1016,9 @@ class Briefing:
             if slot:
                 st = self.settings()
                 res.update(enabled=st["enabled"], sendKakao=st["sendKakao"])
-                if self.due_slot(now) != slot:
+                now += timedelta(seconds=float(self.clock()) - started)
+                res["at"] = now_iso(now.timestamp())
+                if day_key(now) != built["date"] or self.due_slot(now) != slot:
                     slot = ""
             doc = self.state()
             doc["lastTickAt"] = res["at"]

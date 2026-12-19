@@ -150,6 +150,68 @@ class SyncProtectionTest(unittest.TestCase):
                        LIVE_NEXT=root / "data" / ".live-state.next.json",
                        LOGS_FILE=root / "data" / "server-logs.json", RUNTIME_FILE=self.runtime).start()
 
+    def test_pr_failure_preserves_observation_even_if_commits_succeed(self):
+        import daily_briefing
+        now = server.datetime.fromisoformat("2026-12-18T09:00:00+09:00")
+        stamp = "2026-12-17T06:17:00+09:00"
+        path = server.SOURCES / "github.json"
+        server.write_json(path, {"repos": {"demo/project": {"observedAt": stamp, "prs": []}}})
+
+        def command(args, timeout):
+            if "collect" in str(args[1]):
+                collect_live_sources.collect_github(server.SOURCES)
+            else:
+                doc = build_live_state.build(server.SOURCES, "2026-12-18", now)
+                server.write_json(server.LIVE_NEXT, doc)
+            return True, "", "", 1
+
+        with patch.object(server, "run_cmd", side_effect=command), \
+             patch.object(collect_live_sources, "REPOS", ["demo/project"]), \
+             patch.object(collect_live_sources, "fetch_repo_prs", return_value=(False, "offline")), \
+             patch.object(collect_live_sources, "run", return_value=(True, "[]")):
+            result = server.briefing_sync(10)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "github_failed")
+        row = server.read_json(path, {})["repos"]["demo/project"]
+        self.assertFalse(row["ok"])
+        self.assertEqual(row["observedAt"], stamp)
+        ref = daily_briefing.live_reference(server.read_json(self.local_file, {}), now)
+        self.assertEqual(ref["at"], stamp)
+        self.assertIn("자료가 오래됨", ref["line"])
+        self.assertIn("조회 실패 project", ref["line"])
+
+    def test_all_failed_keeps_newer_live_prs_and_briefing_time(self):
+        import daily_briefing
+
+        def snapshot(hour, count, failed):
+            return {
+                "loops": [], "teams": [], "settings": {},
+                "outputs": [{"type": "pr", "number": n} for n in range(1, count + 1)],
+                "live": {"github": {
+                    "observedAt": f"2026-12-18T{hour:02d}:00:00+09:00",
+                    "allFailed": failed, "failedRepos": ["project"] if failed else [],
+                }},
+            }
+
+        previous = snapshot(10, 3, False)
+        server.write_json(self.local_file, previous)
+        server.write_json(server.SOURCES / "github.json", {"repos": {}})
+
+        def command(args, timeout):
+            if "build_live_state.py" in str(args[1]):
+                server.write_json(server.LIVE_NEXT, snapshot(9, 2, True))
+            return True, "", "", 1
+
+        with patch.object(server, "run_cmd", side_effect=command):
+            result = server.do_sync()
+        self.assertEqual(result["reason"], "github_failed")
+        saved = server.read_json(self.local_file, {})
+        self.assertEqual(saved["outputs"], previous["outputs"])
+        self.assertTrue(saved["live"]["github"]["allFailed"])
+        line = daily_briefing.live_reference(saved)["line"]
+        self.assertIn("GitHub 자료 12/18 10:00 기준", line)
+        self.assertIn("조회 실패 project", line)
+
     def test_collection_failure_keeps_both_files(self):
         def command(args, timeout=240):
             if "collect" in str(args[1]):
@@ -222,8 +284,16 @@ class CollectorTest(unittest.TestCase):
             self.assertEqual(doc["repos"][failing]["prs"][0]["title"], "지난 값")
             self.assertEqual(doc["repos"][collect_live_sources.REPOS[0]]["prs"][0]["title"], "새 값")
             self.assertFalse(os.path.exists(path + ".tmp"))
+            now = server.datetime.now(server.KST)
+            live = build_live_state.build(out, now.date().isoformat(), now)["live"]
+            github = live["github"]
+            self.assertEqual(github["failedRepos"], [failing.split("/")[-1]])
+            self.assertFalse(github["allFailed"])
+            self.assertEqual(github["observedAt"], max(
+                build_live_state.to_kst(row["observedAt"]) for row in doc["repos"].values()
+                if row["ok"]).isoformat())
 
-    def test_github_all_failed_leaves_file_alone(self):
+    def test_github_all_failed_keeps_previous_fields(self):
         with tempfile.TemporaryDirectory() as out:
             path = os.path.join(out, "github.json")
             with open(path, "w", encoding="utf-8") as f:
