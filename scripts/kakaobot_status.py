@@ -207,7 +207,7 @@ def _read_errors(rooms, down, now):
             continue
     first = min(times, default=None)
     reason, count = counts.most_common(1)[0] if counts else ("카톡 꺼짐" if down else "", 0)
-    if down and counts["카톡 숨김·잠김"]:
+    if counts["카톡 숨김·잠김"]:
         reason, count = "카톡 숨김·잠김", counts["카톡 숨김·잠김"]
     return {"roomsErr": sum(counts.values()), "errorCounts": dict(counts),
             "reason": reason, "reasonCount": count,
