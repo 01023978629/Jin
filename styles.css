@@ -3297,3 +3297,6 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
 .routine-info small{font-size:12px}
 .routine-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .routine-controls button:disabled{opacity:.55;cursor:default}
+
+#muse-review summary { cursor: pointer; padding: 10px 0; font-size: 13px; font-weight: 600; }
+#muse-review pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; font: inherit; line-height: 1.65; }
