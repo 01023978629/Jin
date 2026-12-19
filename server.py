@@ -315,7 +315,8 @@ SYNC_STATE = {"running": False, "last": None, "startedAt": ""}
 STARTED_AT = datetime.now(KST)
 
 # ── 24시 엔진 설정 ──────────────────────────────────────────────────────────
-TEAM_CHAIN = [t[0] for t in TEAMS]
+TEAM_IDS = [t[0] for t in TEAMS]
+TEAM_CHAIN = [tid for tid in TEAM_IDS if tid != "meta"]  # 유료 뮤즈는 작업방 전용
 TEAM_WHO = {t[0]: t[3] for t in TEAMS}
 TEAM_NAME = {t[0]: t[1] for t in TEAMS}
 STEP_TITLES = {1: "밤사이 수집", 2: "아침 점검", 3: "낮 작업 실행", 4: "저녁 검수·승인", 5: "마감 점검"}
@@ -703,14 +704,14 @@ def team_roster(live=None):
         if isinstance(t, dict) and t.get("id"):
             by_id[t["id"]] = t
     out = []
-    for tid in TEAM_CHAIN:
+    for tid in TEAM_IDS:
         t = by_id.get(tid) or {}
         who = t.get("who") or TEAM_WHO[tid]
         if tid == "publish" and who == "피클":
             who = TEAM_WHO[tid]
         out.append({"id": tid, "who": who, "name": t.get("name") or TEAM_NAME[tid]})
     for tid, t in by_id.items():
-        if tid not in TEAM_CHAIN:
+        if tid not in TEAM_IDS:
             out.append({"id": tid, "who": t.get("who") or tid, "name": t.get("name") or ""})
     return out
 
@@ -722,14 +723,14 @@ def agent_settings_view(settings):
                 "accounts": []}
     assignments = {t["id"]: ai_runner.account_for(t["id"], t["who"], settings["agentAccounts"])
                    for t in team_roster()}
-    # 설정 화면의 준비 상태는 실행 파일과 로그인 파일의 존재만 확인합니다.
+    # 뮤즈는 캐시한 로그인 상태만 공개합니다.
     accounts = []
     for account in ai_runner.AGENT_ACCOUNTS:
         agent = ai_runner.resolve_agent(account)
         accounts.append({"id": account, "label": agent["label"], "cli": agent["cli"],
                          "ready": agent["ready"], "reason": agent["reason"]})
     return {**heavy_queue.normalize(settings), "cliTimeoutSec": settings["cliTimeoutSec"], "cliStallMin": settings.get("cliStallMin", 20),
-            "agentAccounts": assignments, "accounts": accounts}
+            "agentAccounts": assignments, "accounts": accounts, "museModel": settings.get("museModel", "")}
 
 
 def team_usage(rt=None):
@@ -835,7 +836,7 @@ def pick_executor(requested):
     모든 팀이 일시정지면 일을 멈춰 둘 곳이 없으므로 일시정지는 없는 것으로 보고 고릅니다.
     설정에서 '한도에 닿으면 다음 모델로 교대' 를 꺼 두면 한도는 보지 않습니다 —
     요청한 팀이 그대로 맡고(일시정지면 멈추지 않은 다음 팀), 한도를 넘긴 채 맡았다는 것만 기록합니다."""
-    usage = team_usage()
+    usage = [u for u in team_usage() if u["id"] in TEAM_CHAIN]
     order = [u["id"] for u in usage]
     thr = limit_threshold()
     auto = limit_auto_switch()
@@ -1816,7 +1817,7 @@ def _room_run_settings():
     """'실제 AI 실행 허용' 이 꺼져 있으면 자동 실행도 CLI 를 부르지 않습니다."""
     settings = load_runtime()["settings"]
     return {"allow": settings.get("allowLiveCli") is True, "timeout": settings.get("cliTimeoutSec"),
-            "stall": settings.get("cliStallMin")}
+            "stall": settings.get("cliStallMin"), "museModel": settings.get("museModel", "")}
 
 
 def _room_run_called(account):
@@ -2366,7 +2367,13 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             if not self._this_pc:
                 return self._err(403, "local_only", "계정 사용량은 이 PC의 Jin 화면에서만 볼 수 있습니다")
             refresh = (query.get("refresh") or [""])[0] == "1"
-            return self._json(account_usage(DATA / "t3.json", live=USAGE_LIVE, refresh=refresh))
+            report = account_usage(DATA / "t3.json", live=USAGE_LIVE, refresh=refresh)
+            if ai_runner:
+                muse = ai_runner.resolve_agent("muse")
+                status = "로그인 필요" if muse["reason"] == ai_runner.MUSE_LOGIN else muse["reason"] or "로그인됨"
+                report["accounts"].append({"provider": "muse", "label": "뮤즈", "status": status,
+                                           "windows": [], "usedPct": None})
+            return self._json(report)
         if path == "/api/health":
             return self._api_health()
         if path == "/api/keepawake" and method == "GET":
@@ -2780,7 +2787,10 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         limits = {k: body[k] for k in heavy_queue.DEFAULTS if k in body}
         if any(not heavy_queue.valid(k, v) for k, v in limits.items()):
             return self._err(400, "bad_setting", "메모리 대기 설정 범위를 확인해 주세요")
-        if not (has_timeout or has_accounts or limits or stall is not None):
+        model = body.get("museModel", "")
+        if not isinstance(model, str) or (model and not re.fullmatch(r"[a-zA-Z0-9][\w.:/-]{0,127}", model, re.ASCII)):
+            return self._err(400, "bad_setting", "뮤즈 모델 ID를 확인해 주세요")
+        if not (has_timeout or has_accounts or limits or stall is not None or "museModel" in body):
             return self._err(400, "bad_setting", "CLI 제한 시간이나 팀별 AI 계정을 보내 주세요")
         if has_timeout and (type(timeout) is not int
                             or not ai_runner.CLI_TIMEOUT_MIN <= timeout <= ai_runner.CLI_TIMEOUT_MAX):
@@ -2797,6 +2807,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             settings = rt["settings"]
             if stall is not None:
                 settings["cliStallMin"] = stall
+            if "museModel" in body:
+                settings["museModel"] = model
             settings.update(limits)
             if has_timeout:
                 settings["cliTimeoutSec"] = timeout

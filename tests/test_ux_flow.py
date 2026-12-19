@@ -116,8 +116,8 @@ class ScheduleTest(UnitBase):
         self.assertEqual((st["n"], st["nextN"], st["nextAt"]), (4, 1, "02:00"))
 
 
-class FiveTeamTest(UnitBase):
-    ids = ["lead", "promo", "field", "review", "publish"]
+class SixTeamTest(UnitBase):
+    ids = ["lead", "promo", "field", "review", "meta", "publish"]
 
     def test_generated_and_preview_teams(self):
         folder = Path(self._tmp.name)
@@ -128,7 +128,10 @@ class FiveTeamTest(UnitBase):
                              [{"start": "09:00", "end": "18:00", "label": "교차 검토 · 사본 시험", "tone": "live"}])
             teams = doc["teams"]
             self.assertEqual([t["id"] for t in teams], self.ids)
-            review, publish = teams[-2:]
+            review, meta, publish = teams[-3:]
+            self.assertEqual((meta["who"], meta["name"]), ("뮤즈", "메타 AI팀"))
+            self.assertNotIn('"team": "meta"', json.dumps(doc["loops"]))
+            self.assertNotIn("meta", server.TEAM_CHAIN)
             self.assertEqual((review["name"], review["short"], review["who"], review["target"]),
                              ("검토·시험팀", "검토팀", "코덱스3", 6))
             self.assertEqual(review["area"], "교차 검토 · 사본 시험 · 설치 후보 점검")
@@ -147,13 +150,26 @@ class FiveTeamTest(UnitBase):
         server.write_json(server.RUNTIME_FILE, rt)
         teams = server.team_usage()
         self.assertEqual([t["id"] for t in teams], self.ids)
-        self.assertEqual(server.live_meta()["counts"]["teams"], 5)
-        self.assertEqual([t["calls"] for t in teams], [2, 2, 2, 0, 2])
+        self.assertEqual(server.live_meta()["counts"]["teams"], 6)
+        self.assertEqual([t["calls"] for t in teams], [2, 2, 2, 0, 0, 2])
         self.assertEqual(server.paused_teams(), ["promo"])
         self.assertEqual(teams[-1]["who"], "피클 · 레몬")
         saved = server.load_runtime()["settings"]["agentAccounts"]
         self.assertEqual([server.ai_runner.account_for(t["id"], t["who"], saved) for t in teams],
-                         ["claude", "none", "codex2", "codex3", "pickle1"])
+                         ["claude", "none", "codex2", "codex3", "muse", "pickle1"])
+
+    @unittest.skipUnless(NODE, "node 필요")
+    def test_five_team_upgrade_preserves_custom_meta(self):
+        teams = self.run_demo("""
+        const s = window.MOCK_STATE;
+        s.teams = s.teams.filter(t => t.id !== 'meta');
+        upgradeTeams(s);
+        s.teams[4].who = '직접 지정';
+        upgradeTeams(s);
+        console.log(JSON.stringify(s.teams));
+        """)
+        self.assertEqual([t["id"] for t in teams], self.ids)
+        self.assertEqual(teams[4]["who"], "직접 지정")
 
     def test_limit_hands_field_to_review_then_skips_paused_review(self):
         live = server.read_json(server.live_file(), {})
@@ -174,7 +190,7 @@ class FiveTeamTest(UnitBase):
     def test_browser_upgrades_four_teams_only_once(self):
         saved = self.run_demo("""
         var state = JSON.parse(JSON.stringify(window.MOCK_STATE));
-        state.teams = state.teams.filter(t => t.id !== 'review');
+        state.teams = state.teams.filter(t => !['review', 'meta'].includes(t.id));
         state.teams[1].shift = '직접 지정';
         state.teams[2].shift = '70%에서 총괄(클로드)로 교대 · 매일 00:00 리셋';
         state.teams[3].who = '피클';
@@ -193,8 +209,8 @@ class FiveTeamTest(UnitBase):
         self.assertEqual([q["who"] for q in saved["queue"]], ["피클 · 레몬", "피클", "피클", "직접 지정", "피클"])
         self.assertEqual([t["id"] for t in teams], self.ids)
         self.assertEqual((teams[3]["who"], teams[3]["usage"]), ("코덱스3", 13))
-        self.assertEqual(teams[4]["who"], "피클 · 레몬")
-        self.assertIn("레몬 AI", teams[4]["desc"])
+        self.assertEqual(teams[5]["who"], "피클 · 레몬")
+        self.assertIn("레몬 AI", teams[5]["desc"])
 
     @unittest.skipUnless(NODE, "node 필요")
     def test_demo_limit_handoff_to_field(self):
@@ -221,6 +237,7 @@ class FiveTeamTest(UnitBase):
         """)
         label = "09:00~18:00 교차 검토 · 사본 시험"
         fallback = "고정 시간 없음 · 요청 시 검토"
+        self.assertIn("고정 시간 없음 · 요청 시</span>", current)
         self.assertIn(label, current)
         self.assertNotIn(fallback, current)
         self.assertNotIn(label, old)

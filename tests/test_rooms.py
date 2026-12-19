@@ -222,7 +222,7 @@ class RoomsApiTest(unittest.TestCase):
     def test_room_api_flow(self):
         s, doc = self.srv.json("/api/rooms")
         self.assertEqual(s, 200)
-        self.assertEqual(len(doc["agents"]), 11)
+        self.assertEqual(len(doc["agents"]), 12)
         self.assertEqual({a["id"] for a in doc["agents"]} & {"dots1", "dots2", "dots3",
                                                              "pickle1", "pickle2", "pickle3", "pickle4"},
                          {"dots1", "dots2", "dots3", "pickle1", "pickle2", "pickle3", "pickle4"})

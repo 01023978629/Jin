@@ -28,7 +28,7 @@ DEFAULT_PROTOCOL = "2025-06-18"
 TOOLS = [
     {
         "name": "rooms_requests",
-        "description": "Jin 작업방에서 지금 답을 기다리는 요청 목록. agent 를 주면 그 에이전트 몫만 (claude · codex · codex2 · codex3 · dots1~3 · pickle1~4).",
+        "description": "Jin 작업방에서 지금 답을 기다리는 요청 목록. agent 를 주면 그 에이전트 몫만 (claude · codex · codex2 · codex3 · muse · dots1~3 · pickle1~4).",
         "inputSchema": {"type": "object", "properties": {"agent": {"type": "string", "enum": AGENT_IDS}}},
     },
     {

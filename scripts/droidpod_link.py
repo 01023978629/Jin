@@ -39,7 +39,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from rooms import AGENT_NAME, CLI_AGENTS, KST, MAX_TITLE, RoomError, now_iso
+from rooms import AGENT_NAME, KST, MAX_TITLE, RoomError, now_iso
 
 # 검사 전용 — True 면 이 PC(127.0.0.1 · localhost · ::1)의 http:// 주소도 받습니다(가짜 DroidPod 으로 시험할 때만).
 # 실제로는 늘 False 라 https 주소만 받습니다.
@@ -74,7 +74,7 @@ SLOW_DOWN = 5                 # slow_down 을 받으면 늘리는 초
 NET_RETRY_MAX = 60            # 연결을 기다리는 중 닿지 못하면 간격을 두 배씩 — 이만큼까지
 IDLE_WAIT = 5.0
 FAIL_WAIT_MAX = 900
-DRAFT_AGENTS = tuple(CLI_AGENTS) + ("pickle1",)   # 답장 초안은 이 PC 의 에이전트에게만 — 피클2~4 는 텔레그램으로만 닿습니다
+DRAFT_AGENTS = ("claude", "codex", "codex2", "codex3", "pickle1")   # 답장 초안은 이 PC 의 에이전트에게만 — 피클2~4 는 텔레그램으로만 닿습니다
 PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+(?:\.\*)?$")
 ITEM_RE = re.compile(r"^n[0-9a-f]{12}$")
 NOT_CODE = re.compile(r"[^a-z0-9_.-]")

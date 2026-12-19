@@ -152,6 +152,8 @@ class CopyRequestTest(DriveBase):
         path = self.req_dir() / ("%s-1.request.md" % room["id"])
         self.assertTrue(path.is_file())
         text = path.read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[0],
+                         "피클 AI 와 레몬 AI 가 협업 중이니, 이 일은 피클과 레몬 둘 다 함께 하세요(피클이 나누고 레몬도 실제로 맡아 하기).")
         self.assertIn("이번 주 날씨를 정리해 주세요", text)
         inbox = (self.store.inbox / path.name).read_text(encoding="utf-8")
         for request in (inbox, text):

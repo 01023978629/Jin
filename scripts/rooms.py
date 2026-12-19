@@ -71,6 +71,7 @@ AGENTS = [
     {"id": "codex", "name": "코덱스1", "short": "코1", "where": "코덱스 앱 · 첫째 GPT 계정", "cli": True},
     {"id": "codex2", "name": "코덱스2", "short": "코2", "where": "코덱스 앱 · 둘째 GPT 계정", "cli": True},
     {"id": "codex3", "name": "코덱스3", "short": "코3", "where": "코덱스 앱 · 셋째 GPT 계정", "cli": True},
+    {"id": "muse", "name": "뮤즈", "short": "뮤", "where": "메타 뮤즈 코드 · 이 PC", "cli": True},
     {"id": "dots1", "name": "다츠1", "short": "다1", "where": "코덱스1 앱 '다츠'"},
     {"id": "dots2", "name": "다츠2", "short": "다2", "where": "코덱스2 앱 '다츠'"},
     {"id": "dots3", "name": "다츠3", "short": "다3", "where": "코덱스3 앱 '다츠'"},

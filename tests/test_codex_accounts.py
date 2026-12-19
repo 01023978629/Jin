@@ -20,7 +20,7 @@ import ai_runner  # noqa: E402
 import server  # noqa: E402
 from test_api import ServerProcess, make_copy  # noqa: E402
 
-DEFAULT_ACCOUNTS = {"lead": "claude", "promo": "codex", "field": "codex2", "review": "codex3", "publish": "none"}
+DEFAULT_ACCOUNTS = {"lead": "claude", "promo": "codex", "field": "codex2", "review": "codex3", "meta": "muse", "publish": "none"}
 AGENT_SETTINGS = "/api/agent-settings"
 
 
@@ -272,6 +272,14 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
         self.srv.json("/api/runtime", "POST", {"settings": {"cliStallMin": 9}})
         self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["cliStallMin"], 4)
 
+    def test_muse_model_and_room_only_account(self):
+        for model in ("meta/example-1.0", ""):
+            status, doc = self.srv.json(AGENT_SETTINGS, "POST", {"museModel": model})
+            self.assertEqual((status, doc["museModel"]), (200, model))
+            self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["museModel"], model)
+        for bad in ({"museModel": "%bad%"}, {"agentAccounts": {"lead": "muse"}}):
+            self.assertEqual(self.srv.json(AGENT_SETTINGS, "POST", bad)[0], 400)
+
     def test_get_defaults_and_account_status(self):
         status, doc = self.srv.json(AGENT_SETTINGS)
         self.assertEqual(status, 200, doc)
@@ -282,6 +290,7 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
         self.assertEqual([(a["id"], a["label"], a["cli"], a["ready"]) for a in doc["accounts"]], [
             ("claude", "클로드", "claude", True), ("codex", "코덱스1", "codex", False),
             ("codex2", "코덱스2", "codex", True), ("codex3", "코덱스3", "codex", False),
+            ("muse", "뮤즈", "muse", False),
             ("dots1", "다츠1", "", True), ("dots2", "다츠2", "", True), ("dots3", "다츠3", "", True),
             ("pickle1", "피클1", "", True), ("pickle2", "피클2", "", True),
             ("pickle3", "피클3", "", True), ("pickle4", "피클4", "", True),

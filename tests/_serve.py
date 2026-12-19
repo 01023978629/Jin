@@ -49,6 +49,8 @@ if __name__ == "__main__":
     PHONE_TEST = sys.argv.pop(1) == "phone"
     server.ThreadingHTTPServer = IsolatedServer
     server.Handler = MainHandler
+    # 사본 서버에서 유료 계정의 실제 상태를 조회하지 않습니다.
+    server.ai_runner.muse_executable = lambda: ""
     # 가짜 CLI와 모의 명령이 시험 PC의 메모리 부족으로 대기하지 않게 합니다.
     # 메모리 임계값에 따른 대기는 test_heavy_queue.py에서 따로 검사합니다.
     server.HEAVY.memory = lambda: (50, 50)

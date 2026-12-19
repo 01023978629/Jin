@@ -1113,7 +1113,9 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 
 /* ── 조직도 · 파이프라인 ───────────────────────────────────────── */
 .org-card{padding-bottom:18px}
-.org-row.members{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.org-node.meta{background:#f1f7ff;border-color:#c7dcff}
+.dot.meta{background:#3375cc}
+.org-row.members{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
 .org-node{position:relative;text-align:left;align-items:flex-start;transition:transform .1s ease,box-shadow .15s ease,border-color .15s ease}
 .org-node.rep,.org-node.lead{align-items:center;text-align:center}
 .org-node:hover{transform:translateY(-1px);box-shadow:0 10px 22px -18px rgba(15,26,43,.6)}
@@ -1129,7 +1131,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .org-branches{position:relative;height:24px;display:flex;justify-content:space-around}
 .org-branches::before,.org-branches i{content:"";width:2px;height:12px;background:var(--line)}
 .org-branches::before{position:absolute;left:50%}
-.org-branches::after{content:"";position:absolute;left:12.5%;right:12.5%;top:12px;height:1px;background:var(--line)}
+.org-branches::after{content:"";position:absolute;left:10%;right:10%;top:12px;height:1px;background:var(--line)}
 .org-branches i{margin-top:12px}
 .org-row.members small{white-space:normal;overflow-wrap:anywhere}
 .org-node.publish{background:#fbf7f0;border-color:#efe3cf}
@@ -1168,7 +1170,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
   margin-top:8px;font-size:10.5px;font-weight:700;color:var(--ink-3);
 }
 .team-more svg{width:12px;height:12px;color:#c3ccd9}
-.team-grid{grid-template-columns:repeat(auto-fit,minmax(218px,1fr))}
+.team-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
 
 /* ── 승인함 ─────────────────────────────────────────────────────── */
 .bulk-bar{

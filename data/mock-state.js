@@ -79,6 +79,23 @@ window.MOCK_STATE = {
       note: '검토 요청 대기'
     },
     {
+      id: 'meta',
+      name: '메타 AI팀',
+      short: '메타팀',
+      who: '뮤즈',
+      area: '코딩 보조 · 교차 의견 · 글 다듬기',
+      desc: '메타의 뮤즈 코드(Muse Code)예요. Jin 이 코덱스처럼 직접 부르고, 코딩 보조와 다른 회사 AI 의 교차 의견, 홍보 글 다듬기를 맡아요. 바깥으로 게시하지는 않습니다.',
+      state: 'idle',
+      count: 0,
+      target: 0,
+      unit: '건',
+      usage: 0,
+      history: [0, 0, 0, 0, 0, 0, 0],
+      since: '',
+      shift: '작업방에서 선택할 때만 실행 · 자동 교대 제외',
+      note: '유료 계정 · 작업방 요청 대기'
+    },
+    {
       id: 'publish',
       name: '기록·마감팀',
       short: '마감팀',
@@ -316,6 +333,7 @@ window.MOCK_STATE = {
       { team: 'review', blocks: [
         { start: '09:00', end: '18:00', label: '교차 검토 · 사본 시험', tone: 'live' }
       ] },
+      { team: 'meta', blocks: [] },
       { team: 'publish', blocks: [
         { start: '00:00', end: '06:00', label: '실행 기록 모으기', tone: 'night' },
         { start: '21:00', end: '24:00', label: '마감 · 내일 예약', tone: 'live' }

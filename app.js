@@ -33,7 +33,7 @@
 
   var TAB_META = {
     loop: { title: '일별 루프', eyebrow: '하루 24시간 · 5단계 순환' },
-    team: { title: 'AI 팀 체계', eyebrow: '대표 결정 → 총괄 팀장 → 실무 4팀' },
+    team: { title: 'AI 팀 체계', eyebrow: '대표 결정 → 총괄 팀장 → 실무 팀' },
     outputs: { title: '팀 결과 · 승인함', eyebrow: '팀이 만들어 낸 결과와 대표님 결정' },
     rooms: { title: '작업방 · 칸반', eyebrow: '에이전트 단계 · 단계마다 승인 · 수신함(파일 · MCP)' },
     settings: { title: '루프 규칙 · 설정', eyebrow: '시간표 · 한도 · 연결 · 권한' }
@@ -123,10 +123,11 @@
     if (!defaults || !Array.isArray(state.teams)) return;
     var teams = state.teams;
     var publish = teams.find(function (t) { return t.id === 'publish'; });
-    if (!teams.some(function (t) { return t.id === 'review'; })) {
-      var review = defaults.find(function (t) { return t.id === 'review'; });
-      teams.splice(publish ? teams.indexOf(publish) : teams.length, 0, JSON.parse(JSON.stringify(review)));
-    }
+    ['review', 'meta'].forEach(function (id) {
+      if (teams.some(function (t) { return t.id === id; })) return;
+      var team = defaults.find(function (t) { return t.id === id; });
+      if (team) teams.splice(publish ? teams.indexOf(publish) : teams.length, 0, JSON.parse(JSON.stringify(team)));
+    });
     var oldShift = {
       lead: '한도 70%에서 코덱스1·2 사이를 오가며 남은 일을 인계받습니다',
       promo: '70%에서 총괄(클로드)로 교대 · 매일 00:00 리셋',
@@ -1072,8 +1073,8 @@
         return '<span class="shift-block ' + esc(b.tone || 'live') + (w < 7 ? ' tight' : '') + '" style="left:' + left.toFixed(2) + '%;width:' + w.toFixed(2) + '%" ' +
           'title="' + esc(b.start + '~' + b.end + ' ' + b.label) + '"><em>' + esc(b.label) + '</em><small>' + esc(b.start) + '</small></span>';
       }).join('');
-      if (!blocks && lane.team === 'review') {
-        blocks = '<span class="shift-unscheduled">고정 시간 없음 · 요청 시 검토</span>';
+      if (!blocks) {
+        blocks = '<span class="shift-unscheduled">고정 시간 없음 · 요청 시' + (lane.team === 'review' ? ' 검토' : '') + '</span>';
       }
       return '<div class="shift-lane">' +
         '<button class="shift-who" data-act="team-open" data-id="' + esc(lane.team) + '">' +
@@ -1200,10 +1201,12 @@
     return Number(t.usage) || 0;
   }
   function usageText(t) {
+    if (t.id === 'meta') return '요청 시';
     if (typeof t.count === 'number' && t.target) return '오늘 ' + t.count + ' / ' + t.target + (t.unit || '건');
     return (Number(t.usage) || 0) + '%';
   }
   function meter(w) {
+    if (w.id === 'meta') return '<p class="meter-note">' + esc(w.shift) + '</p>';
     var limit = teamLimitPct();
     var pct = usagePctOf(w);
     var real = (typeof w.count === 'number' && w.target);
@@ -1229,10 +1232,11 @@
         '<p class="team-area">' + esc(t.area) + '</p>' +
         meter(t) +
         '<p class="team-doing">' + icon('loop') + '<span>' + (task ? '<b>' + task.n + '단계</b> ' + esc(task.text) : esc(t.note)) + '</span></p>' +
+        (t.id === 'meta' ? '<div class="team-actions"><button class="btn btn-sm" data-act="go" data-tab="rooms">작업방에서 선택</button></div>' :
         '<div class="team-actions">' +
           '<button class="btn btn-sm btn-ghost" data-act="team-filter" data-id="' + esc(t.id) + '">' + icon('list') + '작업 큐</button>' +
           '<button class="btn btn-sm" data-act="order-for" data-id="' + esc(t.id) + '">' + icon('bolt') + '지시</button>' +
-        '</div>' +
+        '</div>') +
         '<span class="team-more">상세 보기' + icon('chevron') + '</span>' +
       '</article>';
   }
@@ -1271,7 +1275,7 @@
   }
 
   function orderCard() {
-    var opts = [['auto', '총괄 팀장 자동 배분']].concat(S.teams.map(function (t) { return [t.id, t.name]; }))
+    var opts = [['auto', '총괄 팀장 자동 배분']].concat(automaticTeams().map(function (t) { return [t.id, t.name]; }))
       .map(function (p) { return '<option value="' + esc(p[0]) + '">' + esc(p[1]) + '</option>'; }).join('');
     var chips = QUICK_ORDERS.map(function (q) {
       return '<button type="button" class="quick" data-act="order-chip" data-text="' + esc(q) + '">' + icon('plus') + esc(q) + '</button>';
@@ -1587,7 +1591,7 @@
     return '<section class="card" id="pickle-drive-card">' +
       '<div class="card-head"><h2>' + icon('cloud') + '피클 드라이브</h2><span class="sub">' + esc(driveStatusText(d)) + '</span></div>' +
       '<div class="rule-row"><span class="rule-ico">' + icon('cloud') + '</span>' +
-        '<span class="set-body"><strong>피클1 요청 · 답을 구글 드라이브로</strong><small>피클1 몫으로 답을 기다리는 단계의 요청 글만 드라이브 폴더로 복사하고, 답 폴더에 같은 이름(rN-k.answer.md)으로 올라온 답을 수신함으로 넘깁니다. 복사본의 전화번호 · 계좌번호 · 동·호수는 가립니다. 다른 방(클로드 · 코덱스 · 다츠 · 피클2~4)은 보내지 않고, 20KB를 넘는 답은 앞부분과 안내를 표시하고 원본은 _처리함에 보관합니다.</small></span>' +
+        '<span class="set-body"><strong>피클1 요청 · 답을 구글 드라이브로</strong><small>피클1 몫으로 답을 기다리는 단계의 요청 글만 드라이브 폴더로 복사하고, 답 폴더에 같은 이름(rN-k.answer.md)으로 올라온 답을 수신함으로 넘깁니다. 복사본의 전화번호 · 계좌번호 · 동·호수는 가립니다. 다른 방(클로드 · 코덱스 · 뮤즈 · 다츠 · 피클2~4)은 보내지 않고, 20KB를 넘는 답은 앞부분과 안내를 표시하고 원본은 _처리함에 보관합니다.</small></span>' +
         '<button class="switch" role="switch" aria-label="피클1 요청 · 답을 구글 드라이브로" aria-checked="' + on + '"' +
           (off ? ' disabled' : '') + ' data-act="drive-toggle"></button></div>' +
       body +
@@ -2019,6 +2023,7 @@
     var accounts = ai.accounts && ai.accounts.length ? ai.accounts : [
       { id: 'claude', label: '클로드' }, { id: 'codex', label: '코덱스1' },
       { id: 'codex2', label: '코덱스2' }, { id: 'codex3', label: '코덱스3' },
+      { id: 'muse', label: '뮤즈' },
       { id: 'dots1', label: '다츠1' }, { id: 'dots2', label: '다츠2' }, { id: 'dots3', label: '다츠3' },
       { id: 'pickle1', label: '피클1' }, { id: 'pickle2', label: '피클2' },
       { id: 'pickle3', label: '피클3' }, { id: 'pickle4', label: '피클4' },
@@ -2032,7 +2037,7 @@
         ? accounts.filter(function (a) { return a.id === assignments[id]; })[0]
         : accounts.filter(function (a) { return a.label === team.who; })[0];
       selected = selected || accounts[accounts.length - 1];
-      var options = accounts.map(function (a) {
+      var options = accounts.filter(function (a) { return a.id !== 'muse' || id === 'meta'; }).map(function (a) {
         return '<option value="' + esc(a.id) + '"' + (a === selected ? ' selected' : '') + '>' + esc(a.label) + '</option>';
       }).join('');
       return '<div class="rule-row"><span class="set-body"><strong>' + esc(name) +
@@ -2060,6 +2065,8 @@
         '<input class="sb-select" type="number" required data-act="heavy-setting" data-key="' + row[0] +
         '" min="' + row[3] + '" max="' + row[4] + '" value="' + esc(value) + '"' + disabled + '></label>';
     }).join('');
+    rows += '<label class="rule-row"><span class="set-body"><strong>뮤즈 모델</strong><small>작업방 전용 · 비우면 뮤즈 기본값</small></span>' +
+      '<input class="sb-select" data-act="muse-model" maxlength="128" placeholder="기본값" value="' + esc(ai.museModel || '') + '"' + disabled + '></label>';
     return rows + limits + '<label class="rule-row"><span class="set-body"><strong>CLI 제한 시간</strong></span>' +
       '<select class="sb-select" data-act="cli-timeout" aria-label="CLI 제한 시간"' + disabled + '>' + timeOptions + '</select></label>';
   }
@@ -2271,7 +2278,7 @@
             '<div class="rule-row"><span class="rule-ico">' + icon('shield') + '</span>' +
               '<span class="set-body"><strong>실제 AI 실행 허용</strong><small>켜야 코딩 지시의 만들기 단계가 팀에 배정된 AI 계정(클로드 · 코덱스1·2·3)의 CLI 를 실제로 부릅니다. 다츠1~3 · 피클1~4 는 CLI 없이 앱에서 답을 받아 옵니다(자동 실행 아님). 꺼져 있으면 로컬 점검만 하고 구독 사용량을 쓰지 않습니다. ' +
                 'AI 는 돌고 있는 폴더가 아니라 따로 꺼낸 작업 폴더(jin-ai/… 브랜치)에서 고치고, 바뀐 게 있으면 그 폴더를 남겨 둡니다. ' +
-                '자동 실행을 켠 작업방의 클로드 · 코덱스 단계도 이 스위치가 켜져 있을 때만 실행합니다.</small></span>' +
+                '자동 실행을 켠 작업방의 클로드 · 코덱스 · 뮤즈 단계도 이 스위치가 켜져 있을 때만 실행합니다.</small></span>' +
               '<button class="switch" role="switch" aria-label="실제 AI 실행 허용" aria-checked="' + (!!(BK.health && BK.health.ai && BK.health.ai.allowLiveCli)) + '"' +
                 (BK.state !== 'server' ? ' disabled' : '') + ' data-act="live-ai-toggle"></button></div>' +
             agentSettingsRows() +
@@ -2343,6 +2350,7 @@
     el('page-title').textContent = TAB_META[tab].title;
     el('eyebrow').textContent = tab === 'loop'
       ? mdLabel(ui.date) + ' ' + dayLabel(ui.date) + staleDayNote() + ' · ' + TAB_META.loop.eyebrow
+      : tab === 'team' ? '대표 결정 → 총괄 팀장 → 실무 ' + S.teams.filter(function (t) { return t.id !== 'lead'; }).length + '팀'
       : TAB_META[tab].eyebrow;
 
     var working = S.teams.filter(function (t) { return t.state === 'working'; }).length;
@@ -2555,6 +2563,7 @@
       '<div class="ts-block"><p class="ts-label">' + icon('loop') + '지금 하는 일</p>' +
         '<p class="ts-text">' + (task ? '<b>' + task.n + '단계</b> ' + esc(task.text) : esc(t.note)) + '</p></div>' +
       '' +
+      (t.id === 'meta' ? '<p class="ts-text">' + esc(t.shift) + '</p>' :
       '<div class="ts-block"><p class="ts-label">' + icon('list') + '오늘 처리 내역 <em>' + today.length + '건</em></p>' +
         (today.length
           ? '<ul class="ts-today">' + today.map(function (x) {
@@ -2573,7 +2582,7 @@
           esc((S.settings.limit && S.settings.limit.reset) || '매일 00:00') + ' 리셋</p>' +
       '</div>' +
       '<div class="ts-block"><p class="ts-label">' + icon('shift') + '교대 규칙</p><p class="ts-text">' + esc(t.shift || '') + '</p>' +
-        '<p class="ts-sub">가동 시작 ' + esc(t.since || '—') + ' · 오늘 처리 ' + teamDoneCount(ANCHOR, t.id) + '건</p></div>';
+        '<p class="ts-sub">가동 시작 ' + esc(t.since || '—') + ' · 오늘 처리 ' + teamDoneCount(ANCHOR, t.id) + '건</p></div>');
 
     var foot = '' +
       '<button class="btn" data-act="sheet-close">닫기</button>' +
@@ -2582,6 +2591,7 @@
         'title="' + esc(teamPaused(t.id) ? '다시 맡기면 새 지시를 이 팀도 받습니다' : '일시정지하면 새 지시는 다음 팀이 맡습니다 · 이미 도는 일은 그대로 끝납니다') + '">' +
         icon(teamPaused(t.id) ? 'play' : 'pause') + (teamPaused(t.id) ? '다시 맡기기' : '일시정지') + '</button>';
 
+    if (t.id === 'meta') foot = '<button class="btn btn-primary" data-act="go-close" data-tab="rooms">작업방에서 선택</button>';
     openSheet(t.name + ' 상세', body, foot, { kicker: 'AI 팀 체계 · ' + t.who });
   }
 
@@ -2797,13 +2807,17 @@
     S.shifts = S.shifts.slice(0, 14);
   }
 
+  function automaticTeams() {
+    return S.teams.filter(function (t) { return t.id !== 'meta'; });
+  }
+
   function pickTeam(pref) {
     if (pref && pref !== 'auto') {
       var named = teamById(pref);
-      if (named && named.id) return named;
+      if (named && named.id && named.id !== 'meta') return named;
     }
-    var live = S.teams.filter(function (t) { return t.state !== 'limit' && t.id !== 'lead' && !teamPaused(t.id); });
-    if (!live.length) live = S.teams.slice();
+    var live = automaticTeams().filter(function (t) { return t.state !== 'limit' && t.id !== 'lead' && !teamPaused(t.id); });
+    if (!live.length) live = automaticTeams();
     live.sort(function (a, b) { return a.usage - b.usage; });
     return live[0] || teamById('lead');
   }
@@ -2938,7 +2952,7 @@
 
   /* 24시 AI 지시 모달 — 모바일 빠른 지시(＋)와 팀 화면에서 엽니다. */
   function openAiOrderSheet() {
-    var opts = [['auto', '총괄 팀장 자동 배분']].concat(S.teams.map(function (t) { return [t.id, t.name]; }))
+    var opts = [['auto', '총괄 팀장 자동 배분']].concat(automaticTeams().map(function (t) { return [t.id, t.name]; }))
       .map(function (p) { return '<option value="' + esc(p[0]) + '">' + esc(p[1]) + '</option>'; }).join('');
     var body = '' +
       '<div class="ai-order">' +
@@ -3506,7 +3520,7 @@
         if (!team.id) break;
         var paused = pausedTeams().slice();
         var wasPaused = paused.indexOf(tid) >= 0;
-        if (!wasPaused && paused.length + 1 >= S.teams.length) {
+        if (!wasPaused && paused.length + 1 >= automaticTeams().length) {
           toast('적어도 한 팀은 지시를 맡아야 해서 일시정지할 수 없어요', 'alert');
           break;
         }
@@ -3743,11 +3757,13 @@
       return;
     }
 
-    if (act === 'agent-account' || act === 'cli-timeout' || act === 'heavy-setting') {
+    if (act === 'muse-model' || act === 'agent-account' || act === 'cli-timeout' || act === 'heavy-setting') {
       var patch = {};
       if (act === 'agent-account') {
         patch.agentAccounts = Object.create(null);
         patch.agentAccounts[t.getAttribute('data-team')] = t.value;
+      } else if (act === 'muse-model') {
+        patch.museModel = t.value.trim();
       } else if (act === 'heavy-setting') {
         if (!t.reportValidity()) return;
         patch[t.getAttribute('data-key')] = Number(t.value);
@@ -3916,6 +3932,7 @@
         ai[key] = doc[key];
       });
       ai.cliTimeoutSec = doc.cliTimeoutSec;
+      ai.museModel = doc.museModel;
       ai.agentAccounts = doc.agentAccounts;
       ai.accounts = doc.accounts;
       toast('AI 계정 설정을 저장했어요');
@@ -4415,6 +4432,7 @@
   function bkSchedStage() { return (BK.sched && BK.sched.stage) || {}; }
 
   function accountUsageLabel(account) {
+    if (account.provider === 'muse') return account.status;
     if (account.limitReached) return '한도 도달' + (account.usedPct != null ? ' ' + account.usedPct + '%' : '');
     if (account.usedPct != null) return (account.provider === 'claudeAgent' ? '사용 ' : '') + account.usedPct + '%';
     if (account.windows.length) return '새 기록 대기';
@@ -4458,6 +4476,7 @@
           (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
       }).join('');
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
+      if (account.provider === 'muse') resets = '<div class="sb-reset">유료 · 작업방 전용</div>';
       var source = accountUsageSource(account);
       return '<div class="sb-team' + (accountUsageAtLimit(account) ? ' hot' : '') + '">' +
         '<div class="sb-account"><em>' + esc(label) + '</em><b>' + esc(accountUsageLabel(account)) + '</b></div>' +
@@ -4667,7 +4686,7 @@
         '<ul>' + (account.windows.length ? account.windows.map(function (window) {
           return accountUsageWindow(window, isClaude);
         }).join('') :
-          '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
+          account.provider === 'muse' ? '<li>작업방에서 선택할 때만 실행합니다.</li>' : '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
     }).join('');
     host.innerHTML = '<p class="meter-note">한국시간 ' + esc(accountUsageTime(doc.checkedAt)) + ' 확인' +
       (doc.liveTtlSec ? ' · 코덱스는 ' + Math.round(doc.liveTtlSec / 60) + '분마다 실시간으로 묻고, [새로 확인]은 바로 물어요' : '') +
@@ -5816,9 +5835,9 @@
       '<div class="rm-lab">승인 방식</div><label class="rm-radio"><input type="radio" name="rm-appr" value="each" checked> 단계마다 승인 (권장)</label>' +
       '<label class="rm-radio"><input type="radio" name="rm-appr" value="auto"> 자동 진행 — 답이 오면 바로 다음 단계</label>' +
       '<div class="rm-lab">자동 실행</div><label class="rm-radio"><input type="checkbox" id="rm-new-auto"' + (autoOk ? ' checked' : '') + '> ' +
-      '클로드 · 코덱스 단계는 Jin 이 직접 실행 — 구독 사용량을 써요</label>' +
+      '클로드 · 코덱스 · 뮤즈 단계를 직접 실행 — 뮤즈는 요금이 발생할 수 있어요</label>' +
       '<p class="rm-help">' + (autoOk
-        ? '이 PC 에 로그인된 claude · codex 를 Jin 이 한 번에 하나씩 불러서 답을 받아 와요. 피클 · 다츠 단계는 지금처럼 답을 받아 등록해요.'
+        ? '이 PC 에 로그인된 claude · codex · muse 를 Jin 이 한 번에 하나씩 불러서 답을 받아 와요. 피클 · 다츠 단계는 지금처럼 답을 받아 등록해요.'
         : '지금은 설정의 「실제 AI 실행 허용」 이 꺼져 있어요. 여기서 켜 두어도 그 스위치를 켜기 전에는 실행하지 않고 기다려요.') + '</p>' +
       (card ? '' : '<label class="rm-radio"><input type="checkbox" id="rm-new-card" checked> 칸반 카드도 만들기</label>'),
       '<button class="btn btn-ghost" data-ract="sheet-close">닫기</button>' +

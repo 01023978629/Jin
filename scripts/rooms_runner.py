@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""작업방 자동 실행 — 클로드 · 코덱스 단계를 Jin 이 CLI 로 직접 부르고, 나온 글을 그 단계의 답으로 등록합니다.
+"""작업방 자동 실행 — 클로드 · 코덱스 · 뮤즈 단계를 Jin 이 CLI 로 직접 부르고, 나온 글을 그 단계의 답으로 등록합니다.
 
 표준 라이브러리만 씁니다. 순서 · 기록은 scripts/rooms.py 가, CLI 찾기 · 로그인 확인은 scripts/ai_runner.py 가 맡습니다.
 
 언제 부르나 (셋 다 맞을 때만)
   · 설정의 '실제 AI 실행 허용' 이 켜져 있고 (기본 꺼짐 — 꺼져 있으면 구독 사용량을 쓰지 않습니다)
   · 그 작업방의 '자동 실행' 이 켜져 있고
-  · 지금 답을 기다리는 단계의 담당이 CLI 가 있는 에이전트(클로드 · 코덱스1~3)일 때.
+  · 지금 답을 기다리는 단계의 담당이 CLI 가 있는 에이전트(클로드 · 코덱스1~3 · 뮤즈)일 때.
   피클처럼 CLI 가 없는 에이전트 단계는 전과 같이 파일 · MCP · 화면 · 텔레그램으로 답을 받습니다.
 
 지키는 선
@@ -22,6 +22,7 @@
 from contextlib import nullcontext
 
 import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -64,21 +65,22 @@ def build_prompt(request_text):
 
 
 def cli_args(agent, workdir, answer_file):
-    """글만 받는 실행 인자. 프롬프트는 표준 입력으로 넘깁니다."""
+    """글만 받는 실행 인자. 뮤즈는 임시 파일, 나머지는 표준 입력으로 넘깁니다."""
     exe = agent["exe"]
-    if agent["cli"] == "claude":
+    if agent["cli"] == "muse":
+        args = [exe, "exec", "--prompt-file", str(answer_file), "--workspace", str(workdir),
+                "--disable-write", "--disable-shell", "--disable-web-tools", "--disable-request-user-input",
+                "--disable-reminders", "--no-foreign-personal-context", "--approval-mode", "never",
+                "--max-model-steps", "2", "--no-session-log"]
+        if agent.get("model"):
+            args.extend(["--model", agent["model"]])
+    elif agent["cli"] == "claude":
         model = os.getenv("JIN_ROOMS_CLAUDE_MODEL", "").strip() or DEFAULT_CLAUDE_MODEL
         args = [exe, "-p", "--model", model, "--tools", "", "--disallowedTools", "mcp__*"]
     else:
         args = [exe, "exec", "--cd", str(workdir), "--sandbox", "read-only", "--skip-git-repo-check",
                 "--color", "never", "--output-last-message", str(answer_file), "-"]
-    if os.name == "nt" and str(exe).lower().endswith((".cmd", ".bat")):
-        # /s /c가 바깥 한 쌍만 벗기도록 완성한 명령줄을 Popen에 그대로 넘깁니다.
-        if any(any(c in str(arg) for c in '"\r\n%') for arg in args):
-            raise ValueError("배치 파일 인자에 지원하지 않는 문자가 있습니다")
-        command = " ".join(f'"{arg}"' for arg in args)
-        return f'cmd /d /s /c "{command}"'
-    return args
+    return ai_runner.batch_args(args)
 
 
 def _read(path):
@@ -95,7 +97,7 @@ def _remove(path):
         pass
 
 
-def execute(account, prompt, timeout, workdir):
+def execute(account, prompt, timeout, workdir, model=""):
     """CLI 를 한 번 부릅니다. {"ok", "text", "reason", "ms", "label"} 를 돌려줍니다."""
     agent = ai_runner.resolve_agent(account)
     label = agent["label"]
@@ -103,18 +105,31 @@ def execute(account, prompt, timeout, workdir):
         return {"ok": False, "text": "", "reason": agent["reason"], "ms": 0, "label": label}
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    answer = workdir / ANSWER_FILE
-    _remove(answer)                                     # 지난 실행의 답을 이번 답으로 읽지 않게
-    rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, answer), workdir, timeout=timeout,
-                                         env={"CI": "1", "NO_COLOR": "1", **agent["env"]}, input_text=prompt,
-                                         answer_limit=rooms.MAX_TEXT)
-    text = "" if agent["cli"] == "claude" else _read(answer).strip()
-    _remove(answer)
+    env = {"CI": "1", "NO_COLOR": "1", **agent["env"]}
+    text = ""
+    if agent["cli"] == "muse":
+        agent = dict(agent, model=model)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "prompt.txt"
+            path.write_bytes(prompt.encode("utf-8"))
+            # 빈 stdin으로 기존 CLI 제한 시간과 자식 프로세스 정리를 유지합니다.
+            rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, path), workdir, timeout=timeout,
+                                                 env=env, input_text="", answer_limit=rooms.MAX_TEXT)
+    else:
+        answer = workdir / ANSWER_FILE
+        _remove(answer)
+        rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, answer), workdir, timeout=timeout,
+                                             env=env, input_text=prompt, answer_limit=rooms.MAX_TEXT)
+        if agent["cli"] == "codex":
+            text = _read(answer).strip()
+        _remove(answer)
     text = text or (out or "").strip()
     if rc != 0:
         tail = ai_runner.mask_text(" ".join((err or out or "").split()))[-ERR_KEEP:]
         if ai_runner.is_stall(rc, err):
             reason = err
+        elif agent["cli"] == "muse" and rc in (1, 2, 130, 143):
+            reason = "뮤즈 %s (종료코드 %d)" % ({1: "실행 실패", 2: "인자 오류", 130: "실행 취소", 143: "실행 중단"}[rc], rc)
         elif rc == 124:
             reason = "%s %d초 안에 답하지 못했습니다 (설정의 CLI 제한 시간)" % (rooms.josa(label, "이", "가"), timeout)
         elif rc == 127:
@@ -151,7 +166,7 @@ class RoomRunner:
         self._wake.set()
 
     def agents(self):
-        """에이전트별 준비 상태 — 실행 파일과 로그인 파일이 있는지만 봅니다(경로는 내보내지 않음)."""
+        """에이전트별 준비 상태 — 경로와 계정 원문은 내보내지 않습니다."""
         now = time.monotonic()
         if not self._ready["agents"] or now - self._ready["at"] > READY_CACHE_SEC:
             found = {}
@@ -214,8 +229,9 @@ class RoomRunner:
                 pass
         try:
             with ai_runner.cli_stall_limit(cfg.get("stall")):
+                options = {"model": cfg["museModel"]} if job["agent"] == "muse" and cfg.get("museModel") else {}
                 result = self.run(ACCOUNT[job["agent"]], build_prompt(request),
-                                  ai_runner.normalize_cli_timeout(cfg.get("timeout")), self.workdir)
+                                  ai_runner.normalize_cli_timeout(cfg.get("timeout")), self.workdir, **options)
         except Exception as e:                       # noqa: BLE001
             result = {"ok": False, "text": "", "reason": "실행 중 오류: %s" % type(e).__name__, "ms": 0}
         text = str(result.get("text") or "").strip()
