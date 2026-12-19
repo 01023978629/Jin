@@ -162,6 +162,7 @@ import keepawake
 import heavy_queue
 import keeper
 import routines
+import kakaobot_notify as jin_kakao_notice   # 카톡 알림 하루 장부 · 하루 한도
 from account_usage import LiveCodexUsage, account_usage, read_live_limits, LiveError
 from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
 from server_helpers import MAX_BODY, ResponseMixin
@@ -280,7 +281,9 @@ DENY_NAMES = {"worker.lock", ".live-deny.txt", "server-logs.json", "runtime-stat
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
               "watchdog.json", "watchdog-state.json",                     # 감시 설정 · 마지막 점검 기록
-              "briefing.json", "briefing-state.json", "routines.local.json", "routine-state.local.json"}                    # 브리핑 설정 · 보낸 기록 · 미리보기
+              "briefing.json", "briefing-state.json", "routines.local.json", "routine-state.local.json",
+              "kakao-notice-ledger.local.json", "kakao-notice-ledger.local.json.tmp",
+              "kakao-notice-ledger.local.lock"}                    # 브리핑 설정 · 보낸 기록 · 카톡 알림 장부 · 잠금
 
 
 def static_blocked(parts):
@@ -602,6 +605,15 @@ def load_runtime():
 
 
 HEAVY = heavy_queue.HeavyQueue(lambda: heavy_queue.normalize(load_runtime()["settings"]), STOP.is_set)
+
+
+def kakao_notice_summary():
+    """오늘 카톡 알림 장부 요약 — {today, byKind, held, dailyMax}. 장부가 깨져도 서버는 멈추지 않습니다."""
+    try:
+        return jin_kakao_notice.summary(DATA)
+    except Exception as e:                           # noqa: BLE001 — 장부를 못 읽어도 /api/health 는 내려갑니다
+        record_swallowed_error("health.kakao_notice", e)
+        return {"today": 0, "byKind": {}, "held": 0, "dailyMax": jin_kakao_notice.DAILY_MAX_DEFAULT}
 
 
 def queue_doc():
@@ -2411,6 +2423,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._api_watchdog(method)
         if path == "/api/briefing":
             return self._api_briefing(method)
+        if path == "/api/kakao-notice":
+            return self._api_kakao_notice(method)
         if path == "/api/rooms" or path.startswith("/api/rooms/") or path == "/api/cards" or path.startswith("/api/cards/"):
             return self._api_rooms(method, path)
         if path.startswith("/api/"):
@@ -2511,6 +2525,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             "pickleDrive": (PICKLE_DRIVE.status(show_folder=this_pc) if PICKLE_DRIVE is not None else None),
             "watchdog": (WATCHDOG.status() if WATCHDOG is not None else None),
             "briefing": (BRIEFING.status() if BRIEFING is not None else None),
+            "kakaoNotice": kakao_notice_summary(),
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
                        "current": WORKER.current or ("routine" if ROUTINES.busy.is_set() else ""), "pollSec": WORKER_POLL},
             "scheduler": {"enabled": bool((rt.get("scheduler") or {}).get("enabled")),
@@ -2637,6 +2652,26 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                                                 "보냄" if st["sendKakao"] else "미리보기만",
                                                 st["times"]["morning"], st["times"]["evening"]))
         return self._json({"ok": True, "briefing": st})
+
+    def _api_kakao_notice(self, method):
+        """카톡 알림 하루 한도 — 보기는 어디서나, 설정 저장은 이 PC 화면에서만."""
+        if method in ("GET", "HEAD"):
+            return self._json({"ok": True, "kakaoNotice": kakao_notice_summary()})
+        this_pc = getattr(self, "_this_pc", True)
+        if not this_pc:
+            return self._err(403, "local_only", "카톡 알림 한도 설정은 이 PC 의 Jin 화면에서만 바꿀 수 있습니다")
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "bad_json", "본문을 JSON 으로 보내 주세요")
+        try:
+            doc = jin_kakao_notice.set_daily_max(DATA, body.get("dailyMax"))
+        except ValueError as e:
+            return self._err(400, "bad_daily_max", str(e))
+        except OSError:
+            return self._err(500, "write_failed", "카톡 알림 장부를 저장하지 못했습니다")
+        add_log("settings", "대표 설정 · 카톡 알림 하루 한도 %d건" % doc.get("dailyMax", 0))
+        return self._json({"ok": True, "kakaoNotice": doc})
 
     def _api_telegram(self, method):
         """작업방 텔레그램 중계 설정 — 토큰은 받기만 하고 돌려주지 않습니다."""

@@ -697,6 +697,9 @@ class Watchdog:
                 token = "%s-%d" % (have.get("firstAt") or res["at"], have["count"])
                 until = until or now_iso(now + cooldown)
                 sent = self._notify(issue, token, until=until)
+                if sent.get("why") == "daily_limit" or sent.get("skipped") == "daily_limit":
+                    # 하루 한도에 걸려 못 넣었으면 차례를 되돌립니다 — 60초 뒤 같은 열쇠로 다시 보고, 장부에는 한 번만 남깁니다
+                    have["count"] = max(0, int(have.get("count") or 1) - 1)
                 self._record_send(doc, have, sent, res, now, "watchdog:%s:%s" % (key, token), until=until)
 
             resolved = []
@@ -811,6 +814,12 @@ class Watchdog:
         elif sent.get("skipped") == "stale":
             self._record_stale(have, now, sent.get("until") or until or have.get("until"))
             res["pending"] += int(have["pending"])
+        elif sent.get("skipped") == "daily_limit":
+            # 하루 한도에 걸린 알림 — 같은 열쇠로 60초마다 적지 않고, 다음 점검(또는 다음 날)에 다시 시도합니다.
+            have["pending"] = True
+            if have.get("delivery") != "retry_stale":
+                have["delivery"] = "pending"
+            res["pending"] += 1
         elif sent.get("skipped"):
             # 이미 넣은 알림 — 다시 넣지 않습니다(보냄 기록은 그대로 둡니다).
             have["queuedAt"] = have.get("queuedAt") or res["at"]
@@ -825,7 +834,10 @@ class Watchdog:
             if have.get("delivery") != "retry_stale":
                 have["delivery"] = "pending"
             res["pending"] += 1
-            self._log_once("카톡 알림을 넣지 못했어요 (%s: %s)" % (have.get("label") or "?", sent.get("why", "")))
+            if sent.get("why") == "daily_limit":
+                self._log_once("카톡 알림 하루 한도에 걸려 보류했어요 (%s)" % (have.get("label") or "?"))
+            else:
+                self._log_once("카톡 알림을 넣지 못했어요 (%s: %s)" % (have.get("label") or "?", sent.get("why", "")))
 
     def _bump_hour(self, doc, now):
         """한 시간에 알린 건수를 셉니다 — 시간이 바뀌면 새 칸으로."""
@@ -867,6 +879,7 @@ class Watchdog:
         keep = dict((k, v) for k, v in held.items() if k in by_key)
         doc["quietHeld"] = {}
         if not keep:
+            doc.pop("quietDigestKey", None)         # 남은 문제가 없으면 묶어 두었던 열쇠도 지웁니다
             self._log("자동 감시 — 밤사이 보류한 알림은 모두 풀렸어요")
             return
         if not self._cap_left(doc, st, now):
@@ -877,10 +890,12 @@ class Watchdog:
         if not text:
             return
         stamp = now_iso(now)
-        digest_key = "watchdog:quiet:%s-%s" % (hour_key(now), len(keep))
+        # 같은 미발송 요약은 시간이 바뀌거나 건수가 바뀌어도 같은 열쇠로 다시 봅니다(장부에 보류가 쌓이지 않게).
+        digest_key = doc.get("quietDigestKey") or ("watchdog:quiet:%s-%s" % (hour_key(now), len(keep)))
         until = now_iso(now + st["cooldownMin"] * 60)
         sent = self._send_text(text, digest_key, until=until)
         if sent.get("skipped") == "stale":
+            doc.pop("quietDigestKey", None)
             for key in keep:
                 rec = doc["alerts"].get(key)
                 if isinstance(rec, dict):
@@ -889,8 +904,13 @@ class Watchdog:
             return
         if not sent.get("ok"):
             doc["quietHeld"] = keep                  # 못 넣었으면 다음 점검에 다시
-            self._log_once("밤사이 알림을 넣지 못했어요 (%s)" % sent.get("why", ""))
+            if sent.get("why") == "daily_limit" or sent.get("skipped") == "daily_limit":
+                doc["quietDigestKey"] = digest_key   # 다음 점검에도 같은 열쇠로 봅니다
+                self._log_once("밤사이 알림을 하루 한도에 걸려 보류했어요")
+            else:
+                self._log_once("밤사이 알림을 넣지 못했어요 (%s)" % sent.get("why", ""))
             return
+        doc.pop("quietDigestKey", None)
         delivered = self._bot_ready()
         digest_file = (Path(sent["file"]).name if sent.get("file")
                        else self._notice_file(digest_key))
@@ -921,7 +941,8 @@ class Watchdog:
             return {"ok": False, "why": "no_module"}
         try:
             return kakaobot_notify.send_notice(self.data, text, key,
-                                               dirs=self.notify_dirs, log=self._log_once, until=until)
+                                               dirs=self.notify_dirs, log=self._log_once, until=until,
+                                               kind="watchdog")
         except Exception as e:                 # noqa: BLE001 — 알림 때문에 감시가 멈추지 않게
             record_swallowed_error("watchdog.notify", e)
             self._log_once("카톡 알림을 넣지 못했어요 (%s)" % type(e).__name__)

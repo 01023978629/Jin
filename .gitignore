@@ -52,6 +52,10 @@ data/rooms-kakao-notify.json
 # 아침·저녁 자동 브리핑(계획 3차) — 설정 · 보낸 기록 · 최근 미리보기
 data/briefing.json
 data/briefing-state.json
+# 카톡 알림 하루 장부(r14) — 날짜 · 출처 · 열쇠 · 보냄/보류, 14일치만 남습니다 (정적 차단 · 잠금)
+data/kakao-notice-ledger.local.json
+data/kakao-notice-ledger.local.lock
+data/.kakao-notice-ledger.local.json.tmp
 # 런타임 상태 자동 백업(계획 12차) — 백업 사본에는 토큰 · 경로가 들어갈 수 있어 Git 제외 · 정적 차단
 data/backups/
 data/pickle-drive.json

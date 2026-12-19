@@ -1821,6 +1821,63 @@
     render();
   }
 
+  /* 카톡 알림 하루 장부 · 한도 (r14) — 오늘 보낸 수 · 출처별 · 보류, 하루 한도 숫자 하나 */
+  function kakaoNoticeState() { return (BK.health && BK.health.kakaoNotice) || null; }
+
+  function kakaoNoticeText(n) {
+    if (!n) return BK.state === 'server' ? '장부를 읽지 못했어요' : 'server.py 를 켜면 쓸 수 있어요';
+    var today = Number(n.today) || 0;
+    var max = Number(n.dailyMax) || 8;
+    var held = Number(n.held) || 0;
+    var bits = ['오늘 ' + today + ' / ' + max + '건'];
+    var k = n.byKind || {};
+    var names = [['watchdog', '감시'], ['install', '설치'], ['room', '방'], ['briefing', '브리핑']];
+    var parts = [];
+    names.forEach(function (p) { if (Number(k[p[0]]) > 0) parts.push(p[1] + ' ' + Number(k[p[0]])); });
+    if (parts.length) bits.push(parts.join(' · '));
+    if (held) bits.push('보류 ' + held + '건');
+    return bits.join(' · ');
+  }
+
+  function kakaoNoticeCard() {
+    if (viewOnly()) return '';
+    var n = kakaoNoticeState() || {};
+    var max = Number(n.dailyMax) || 8;
+    var held = Number(n.held) || 0;
+    var off = BK.state !== 'server' || BK.kakaoNoticeBusy === true;
+    var body = BK.state !== 'server'
+      ? '<p class="order-hint">server.py 를 켜면 카톡 알림 장부와 한도를 볼 수 있어요.</p>'
+      : '<p class="order-hint">오늘 보낸 알림 <b>' + (Number(n.today) || 0) + '건</b> / 한도 <b>' + max + '건</b>' +
+          (held ? ' · 한도에 걸려 보류 <b>' + held + '건</b>' : '') + '</p>' +
+        '<div class="rule-row"><span class="rule-ico">' + icon('bell') + '</span>' +
+          '<span class="set-body"><strong>하루 한도</strong>' +
+            '<small>브리핑을 뺀 알림(감시 · 설치 · 작업방 답)이 이 수에 닿으면 보내지 않고 보류로 남깁니다. 브리핑은 한도와 상관없이 보냅니다.</small></span>' +
+          '<input class="input num-input" type="number" min="1" max="30" step="1" id="kakao-daily-max" value="' + max + '" data-act="kakao-daily-max" aria-label="카톡 알림 하루 한도"' + (off ? ' disabled' : '') + ' />' +
+        '</div>';
+    return '<section class="card" id="kakao-notice-card">' +
+      '<div class="card-head"><h2>' + icon('bell') + '카톡 알림</h2><span class="sub">' + esc(kakaoNoticeText(kakaoNoticeState())) + '</span></div>' +
+      body +
+    '</section>';
+  }
+
+  function bkKakaoNoticeSave(value) {
+    if (BK.state !== 'server' || viewOnly() || BK.kakaoNoticeBusy) return;
+    var n = Number(value);
+    if (!n || n < 1 || n > 30) { toast('하루 한도는 1~30 사이로 정해 주세요', 'alert'); render(); return; }
+    BK.kakaoNoticeBusy = true;
+    render();
+    bkJson('/api/kakao-notice', { method: 'POST', body: JSON.stringify({ dailyMax: n }), timeout: 8000 }).then(function (doc) {
+      if (doc && doc.kakaoNotice) { BK.health = BK.health || {}; BK.health.kakaoNotice = doc.kakaoNotice; }
+      if (!doc || !doc.ok) { toast((doc && doc.message) || '카톡 알림 한도를 저장하지 못했어요', 'alert'); return; }
+      toast('카톡 알림 하루 한도를 ' + n + '건으로 바꿨어요');
+    }).catch(function () {
+      toast('카톡 알림 한도를 저장하지 못했어요 — 서버 연결을 확인해 주세요', 'alert');
+    }).then(function () {
+      BK.kakaoNoticeBusy = false;
+      render();
+    });
+  }
+
   /* 아침·저녁 자동 브리핑 (scripts/daily_briefing.py) */
   function briefingState() { return (BK.health && BK.health.briefing) || null; }
 
@@ -2244,6 +2301,7 @@
           phoneViewCard() +
           pickleDriveCard() +
           watchdogCard() +
+          kakaoNoticeCard() +
           '<section class="card auto-card">' +
             '<div class="card-head"><h2>' + icon('bolt') + '자율 권한 매트릭스</h2><span class="sub">자동 <b>' + autoN + '</b> · 승인 <b>' + (autonomy.length - autoN) + '</b></span></div>' +
             '<p class="auto-lead">AI 팀이 어디까지 스스로 하고, 어디서 대표님을 부를지 정합니다. <b>되돌리기 힘든 일</b>은 승인을 권장합니다.</p>' +
@@ -3737,6 +3795,11 @@
       sc.start = hh + ':' + m[2];
       persist(); render();
       toast(n2 + '단계 시작을 ' + sc.start + '로 바꿨어요');
+      return;
+    }
+
+    if (act === 'kakao-daily-max') {
+      bkKakaoNoticeSave(t.value);
       return;
     }
 

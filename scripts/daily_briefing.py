@@ -397,8 +397,21 @@ def merged_line(prs):
     return "오늘 머지 %d건" % prs["mergedToday"]
 
 
-def briefing_lines(slot, prs, rooms, wd, drive=None, ref=None):
-    """브리핑 본문 줄 — 슬롯마다 순서만 조금 다릅니다(저녁은 머지를 앞에)."""
+def held_notice_line(held):
+    """하루 한도에 걸려 보류한 카톡 알림 한 줄 — 보류 0건이면 없음(빈 글)."""
+    try:
+        n = max(0, int(held or 0))
+    except (TypeError, ValueError):
+        n = 0
+    if not n:
+        return ""
+    return clean_line("오늘 보류한 알림 %d건 — Jin 화면에서" % n, 120)
+
+
+def briefing_lines(slot, prs, rooms, wd, drive=None, ref=None, held=0):
+    """브리핑 본문 줄 — 슬롯마다 순서만 조금 다릅니다(저녁은 머지를 앞에).
+
+    보류한 카톡 알림이 있으면 맨 앞에 한 줄 넣습니다 — 뒤에서 TEXT_MAX 로 잘려도 이 줄은 남습니다."""
     out = pr_lines(prs, ref)
     merged = merged_line(prs)
     if merged:
@@ -410,16 +423,19 @@ def briefing_lines(slot, prs, rooms, wd, drive=None, ref=None):
     if drive_ln:
         out.append(drive_ln)
     out.append(wd_line(wd))
+    held_ln = held_notice_line(held)
+    if held_ln:
+        out.insert(0, held_ln)
     return [clean_line(line) for line in out if line]
 
 
-def briefing_text(slot, when, prs, rooms, wd, time_label="", drive=None, ref=None):
+def briefing_text(slot, when, prs, rooms, wd, time_label="", drive=None, ref=None, held=0):
     """카톡 한 장 · 화면 미리보기에 쓰는 글 (머리 + 본문 + 안내 한 줄)."""
     label = SLOT_LABEL.get(slot, "브리핑")
     stamp = "%d/%d(%s) %s" % (when.month, when.day, DOW[when.weekday()],
                               time_label or when.strftime("%H:%M"))
     head = clean_line("Jin %s · %s" % (label, stamp), 120)
-    lines = briefing_lines(slot, prs, rooms, wd, drive, ref)
+    lines = briefing_lines(slot, prs, rooms, wd, drive, ref, held)
     if lines:
         lines.append("자세한 건 Jin 화면에서")
     return "\n".join([head] + lines)[:TEXT_MAX]
@@ -747,6 +763,16 @@ class Briefing:
         return live, {"at": now_iso(now.timestamp()), "ok": not reason, "elapsedMs": ms,
                       "reason": reason}
 
+    def _held_notices(self, day):
+        """그 날 하루 한도에 걸려 보류한 카톡 알림 수 — 장부 파일을 직접 읽습니다(독립 실행도 반영)."""
+        if kakaobot_notify is None or not hasattr(kakaobot_notify, "summary"):
+            return 0
+        try:
+            return max(0, int(kakaobot_notify.summary(self.data, day=day).get("held") or 0))
+        except Exception as e:                 # noqa: BLE001 — 장부를 못 읽어도 브리핑은 돕니다
+            record_swallowed_error("briefing.held_notices", e)
+            return 0
+
     def build(self, slot, now=None, save_preview=True):
         """브리핑 한 장을 만듭니다 — 카톡은 보내지 않습니다."""
         if slot not in SLOTS:
@@ -756,7 +782,8 @@ class Briefing:
         prs, rooms, wd, ref, _has_data = self.collect_all(now, live)
         drive = self._drive_snapshot()
         times, _source, off = self.times(now)
-        text = briefing_text(slot, now, prs, rooms, wd, times.get(slot, ""), drive, ref)
+        held = self._held_notices(day_key(now))
+        text = briefing_text(slot, now, prs, rooms, wd, times.get(slot, ""), drive, ref, held=held)
         doc = {"slot": slot, "date": day_key(now), "at": now_iso(now.timestamp()),
                "title": SLOT_LABEL[slot], "step": SLOT_STEP[slot], "time": times.get(slot, ""),
                "stepOff": slot in off, "text": text, "lines": text.split("\n")[1:],
@@ -820,7 +847,8 @@ class Briefing:
         else:
             try:
                 res = kakaobot_notify.send_notice(self.data, doc["text"], key,
-                                                  dirs=self.notify_dirs, log=self._log_once, until=until)
+                                                  dirs=self.notify_dirs, log=self._log_once, until=until,
+                                                  kind="briefing")
             except Exception as e:             # noqa: BLE001 — 알림 때문에 브리핑이 멈추지 않게
                 record_swallowed_error("briefing.notify", e)
                 self._log_once("브리핑 카톡을 넣지 못했어요 (%s)" % type(e).__name__)

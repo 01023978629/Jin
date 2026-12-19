@@ -52,6 +52,7 @@ LIVE_LOCAL = DATA / "live-state.local.json"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kakaobot_status                                    # noqa: E402
+import kakaobot_notify                                    # noqa: E402 — 카톡 알림 하루 장부(읽기만)
 import keepawake
 from console import fits, safe_console                     # noqa: E402
 
@@ -68,6 +69,7 @@ WATCHDOG_SETTINGS = "watchdog.json"
 WATCHDOG_STATE = "watchdog-state.json"
 BRIEFING_SETTINGS = "briefing.json"
 BRIEFING_STATE = "briefing-state.json"
+KAKAO_LEDGER = kakaobot_notify.LEDGER_NAME      # 카톡 알림 하루 장부 (읽기만)
 
 # 이보다 오래 점검 기록이 없으면 '돌고 있나?' 로 봅니다 (감시 · 브리핑은 60초마다 한 번씩 봅니다)
 STALE_TICK_MIN = 15
@@ -385,6 +387,45 @@ def check_briefing(health=None):
     return _row("briefing", "아침·저녁 브리핑", OK, detail + " · 점검 " + at, "")
 
 
+def check_kakao_notice(health=None):
+    """카톡 알림 하루 장부 — 오늘 보낸 수 · 출처별 · 보류 · 한도 (읽기만 합니다).
+
+    서버가 켜져 있으면 /api/health 의 kakaoNotice 를 그대로 쓰고, 꺼져 있으면 장부 파일을 읽습니다.
+    한도에 닿았거나 보류가 있으면 warn — 한도는 Jin 화면 설정에서 바꿀 수 있습니다."""
+    live = _health_part(health, "kakaoNotice")
+    info = None
+    if live is not None and type(live.get("dailyMax")) is int:
+        info = live
+    else:
+        try:
+            info = kakaobot_notify.summary(DATA)
+        except Exception:                               # noqa: BLE001 — 장부를 못 읽어도 진단은 계속
+            info = None
+    if not isinstance(info, dict):
+        return _row("kakaoNotice", "카톡 알림", WARN, "오늘 장부를 읽지 못함",
+                    "data/kakao-notice-ledger.local.json 을 확인해 주세요")
+    today = int(info.get("today") or 0)
+    held = int(info.get("held") or 0)
+    daily_max = int(info.get("dailyMax") or kakaobot_notify.DAILY_MAX_DEFAULT)
+    by_kind = info.get("byKind") if isinstance(info.get("byKind"), dict) else {}
+    bits = []
+    for kind, label in (("watchdog", "감시"), ("install", "설치"), ("room", "방"), ("briefing", "브리핑")):
+        n = int(by_kind.get(kind) or 0)
+        if n:
+            bits.append("%s %d" % (label, n))
+    detail = "한도 %d / %d건" % (today, daily_max)
+    if bits:
+        detail += " (" + " · ".join(bits) + ")"
+    detail += " · 보류 %d건" % held
+    if held > 0:
+        return _row("kakaoNotice", "카톡 알림", WARN, detail,
+                    "하루 한도를 넘어 보류된 알림이 %d건 있습니다 — Jin 화면 설정에서 한도를 조절하세요" % held)
+    if today >= daily_max:
+        return _row("kakaoNotice", "카톡 알림", WARN, detail,
+                    "하루 한도에 닿았습니다 — 넘는 알림은 보내지 않고 보류합니다")
+    return _row("kakaoNotice", "카톡 알림", OK, detail, "")
+
+
 def check_backup():
     """상태 백업 — 마지막 백업 시각 및 보존 건수 (읽기만 합니다)."""
     bdir = DATA / "backups"
@@ -572,6 +613,7 @@ def run_checks(port=8765, skip_cli=False):
         check_live(),
         check_sources(),
         check_kakaobot(),
+        check_kakao_notice(health),
         check_pickle_drive(health),
         check_watchdog(health),
         check_keeper(),
