@@ -163,6 +163,167 @@ class RoutineTest(unittest.TestCase):
         self.assertEqual(self.record("bad")["status"], "failed")
         self.assertNotIn("SECRET-BODY", str(self.errors))
 
+    def queued(self):
+        runner = unittest.mock.Mock(return_value=("done", 0, b""))
+        scheduler = self.scheduler(runner=runner)
+        scheduler.stop.set()
+        scheduler.tick()
+        scheduler.wait_for_worker()
+        scheduler.stop.clear()
+        return scheduler, scheduler.jobs.get_nowait()
+
+    def test_launch_after_preparation(self):
+        for change, expected in (("disable", "실제 AI 실행 꺼짐"), ("pause", "일시정지"),
+                                 ("toggle", "예약 변경"), ("late", "missed")):
+            with self.subTest(change=change):
+                self.settings = {"allowLiveCli": True}
+                self.write(self.claude(change))
+                scheduler, job = self.queued()
+
+                def prepare(_):
+                    if change == "disable":
+                        self.settings["allowLiveCli"] = False
+                    elif change == "pause":
+                        self.settings["pausedTeams"] = ["lead"]
+                    elif change == "toggle":
+                        scheduler.toggle(change, False)
+                    else:
+                        self.now += timedelta(hours=3)
+                    return "claude"
+
+                scheduler.which = prepare
+                scheduler._run_job(*job)
+                scheduler.runner.assert_not_called()
+                record = self.record(change)
+                self.assertEqual(record["reason"] or record["status"], expected)
+
+    def test_spawn_serializes_toggle_but_wait_does_not(self):
+        self.write(self.claude())
+        owner = self.scheduler(which=lambda _: sys.executable)
+        entered = threading.Event()
+        toggle_done = threading.Event()
+        during_spawn = []
+
+        def toggle():
+            entered.wait(5)
+            owner.toggle("demo", False)
+            toggle_done.set()
+
+        real_popen = subprocess.Popen
+
+        def spawn(*args, **kwargs):
+            entered.set()
+            during_spawn.append(toggle_done.wait(0.2))
+            proc = real_popen(*args, **kwargs)
+            wait = proc.wait
+
+            def wait_after_toggle(*args, **kwargs):
+                if not toggle_done.wait(5):
+                    raise RuntimeError("설정 잠금 미해제")
+                return wait(*args, **kwargs)
+
+            proc.wait = wait_after_toggle
+            return proc
+
+        thread = threading.Thread(target=toggle)
+        thread.start()
+        with patch.object(routines, "claude_command", return_value=[sys.executable, "-c", "print(123)"]), \
+                patch.object(subprocess, "Popen", spawn):
+            owner.tick()
+            owner.jobs.join()
+        thread.join(6)
+        self.assertEqual(during_spawn, [False])
+        self.assertTrue(toggle_done.is_set())
+        self.assertEqual(self.record()["status"], "done")
+
+    def test_valid_empty_config_cancels_pending(self):
+        self.write(self.claude())
+        self.queued()
+        self.write()
+        self.scheduler().tick()
+        self.assertEqual(self.record()["reason"], "예약 변경")
+
+    def test_prompt_changed_before_launch(self):
+        path = self.data / "routine-prompts" / "a.md"
+        path.parent.mkdir()
+        for name in ("edited", "removed"):
+            with self.subTest(name=name):
+                path.write_bytes(b"OLD")
+                self.write(self.claude(name, promptFile="a.md"))
+                scheduler, job = self.queued()
+                if name == "edited":
+                    path.write_bytes(b"NEW")
+                else:
+                    path.unlink()
+                scheduler._run_job(*job)
+                scheduler.runner.assert_not_called()
+                self.assertEqual(self.record(name)["reason"], "예약 변경")
+
+    def test_config_failure_keeps_recovery(self):
+        self.write(self.claude())
+        self.queued()
+        before = self.state.read_bytes()
+        runner = unittest.mock.Mock(return_value=("done", 0, b""))
+        owner = self.scheduler(runner=runner)
+        with patch.object(Path, "read_bytes", side_effect=PermissionError):
+            owner.tick()
+        self.assertEqual(self.state.read_bytes(), before)
+        self.config.write_bytes(b"{")
+        owner.tick()
+        self.assertEqual(self.state.read_bytes(), before)
+        self.write(self.claude())
+        owner.tick()
+        owner.jobs.join()
+        runner.assert_called_once()
+
+    def test_backup_restored_delivery(self):
+        import rooms
+        import state_backup
+        self.write(item(team="pickle1", text="sample"))
+        with patch.object(rooms, "now_iso", return_value=self.now.isoformat()):
+            self.scheduler(create_room=rooms.RoomStore(self.data).create_room).tick()
+        backup = state_backup.run_backup(self.data, now=self.now)
+        for legacy in (True, False):
+            with self.subTest(legacy=legacy):
+                dest = self.data / str(legacy)
+                shutil.copytree(self.data / "backups", dest / "backups")
+                shutil.copy2(self.config, dest)
+                saved = dest / "backups" / backup["name"] / self.state.name
+                if legacy:
+                    saved.unlink(missing_ok=True)
+                else:
+                    self.assertTrue(saved.exists())
+                with patch.object(state_backup, "_now_kst", return_value=self.now):
+                    self.assertTrue(state_backup.restore_backup("latest", dest)["ok"])
+                store = rooms.RoomStore(dest)
+                owner = self.scheduler(create_room=store.create_room)
+                owner.config_path, owner.state_path = dest / self.config.name, dest / self.state.name
+                owner.tick()
+                self.assertEqual(len(store.overview()["rooms"]), 1)
+
+    def test_phone_hides_quoted_answer(self):
+        import rooms
+        import http_rooms
+        store = rooms.RoomStore(self.data)
+        self.write(item(team="pickle1", text="SECRET-BODY"))
+        self.scheduler(create_room=store.create_room).tick()
+        rid = self.record()["roomId"]
+        store.submit_answer(rid, "quote SECRET-BODY", 1, "manual")
+        ctx = unittest.mock.Mock(rooms=store, drive=None, with_pr_ci=lambda room: room)
+        handler = unittest.mock.Mock(_this_pc=False, _json=lambda doc: doc)
+        doc = http_rooms.api_rooms(handler, "GET", "/api/rooms/" + rid, ctx)
+        self.assertNotIn("SECRET-BODY", json.dumps(doc))
+        self.assertIn("SECRET-BODY", store.detail(rid)["outputs"][0]["text"])
+
+    def test_partial_quote_not_saved(self):
+        self.write(self.claude(text="SECRET-PART\nsecond line"))
+        owner = self.scheduler(runner=lambda *a, **kw: ("done", 0, b"SECRET-PART"))
+        owner.tick()
+        owner.jobs.join()
+        run = ai_runner.load_run(self.record()["runId"])
+        self.assertNotIn("SECRET-PART", json.dumps(run))
+        self.assertNotIn("outputTail", run)
+
     def test_waiting_job_rechecks_age_and_toggle(self):
         self.write(self.claude(), self.claude("other"))
         runner = unittest.mock.Mock()
@@ -303,11 +464,8 @@ class RoutineTest(unittest.TestCase):
         self.assertEqual((run["kind"], run["status"], run["routineId"]), ("routine", "done", "first"))
         self.assertNotIn("cwd", run)
         self.assertNotIn("파일 예시", json.dumps(run, ensure_ascii=False))
-        self.assertLessEqual(len(run["outputTail"].encode()), 4096)
-        self.assertIn("한", run["outputTail"])
-        self.assertIn("****", run["outputTail"])
-        for marker in (phone, location, "FAKE-PATH", "old-marker", "\ufffd"):
-            self.assertNotIn(marker, run["outputTail"])
+        self.assertNotIn("outputTail", run)
+        self.assertEqual(run["outputBytes"], len(output))
         self.assertEqual(routines.claude_command("claude.cmd", "example", True)[:3], ["cmd", "/c", "claude.cmd"])
 
     def test_claude_skip_conditions(self):
@@ -420,13 +578,13 @@ class RoutineTest(unittest.TestCase):
                         "time.sleep(float(sys.argv[1]))\n", encoding="utf-8")
         for wait, timeout, expected in (("0", 6, "done"), ("10", 0.5, "timeout")):
             with self.subTest(expected=expected):
-                status, code, tail = routines.run_claude([sys.executable, "-X", "utf8", str(fake), wait],
+                status, code, length = routines.run_claude([sys.executable, "-X", "utf8", str(fake), wait],
                     cwd=self.data, prompt="입력 예시", timeout=timeout, stop=threading.Event(),
                     kill_windows=ai_runner.kill_tree)
                 self.assertEqual(status, expected)
                 if status == "done":
                     self.assertEqual(code, 0)
-                    self.assertIn("입력 예시", tail.decode())
+                    self.assertEqual(length, len("입력 예시".encode()) + len(os.linesep))
 
 
 class RoutineHttpTest(unittest.TestCase):

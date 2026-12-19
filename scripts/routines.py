@@ -109,7 +109,7 @@ def parse_config(source, report, error):
             raise ValueError("반복 예약 설정 형식 오류")
     except (ValueError, RecursionError) as exc:
         report("config", exc)
-        items = []
+        return None
     for index, raw in enumerate(items, 1):
         rid = raw.get("id") if isinstance(raw, dict) else None
         key = rid if isinstance(rid, str) and ID.fullmatch(rid) else "#%d" % index
@@ -164,7 +164,7 @@ def read_snapshot(data_dir, anchor, now):
         source = (data_dir / "routines.local.json").read_bytes()
     except OSError:
         source = b"[]"
-    _, valid = parse_config(source, ignore_error, ignore_error)
+    _, valid = parse_config(source, ignore_error, ignore_error) or ([], {})
     items = sorted((item for _, item in valid.values()), key=lambda item: item["time"])
     try:
         state = json.loads((data_dir / "routine-state.local.json").read_bytes())
@@ -262,7 +262,7 @@ def claude_command(executable, model, windows):
     return args
 
 
-def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows, stall_sec=1200):
+def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows, stall_sec=1200, launch=None):
     env = dict(os.environ, CI="1", NO_COLOR="1", PYTHONDONTWRITEBYTECODE="1",
                PYTHONIOENCODING="utf-8")
     options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
@@ -270,10 +270,20 @@ def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows, stall_sec=1200
     with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as output:
         stdin.write(prompt.encode("utf-8"))
         stdin.seek(0)
-        deadline = time.monotonic() + timeout
-        last_output, size = time.monotonic(), 0
-        with subprocess.Popen(args, cwd=cwd, stdin=stdin, stdout=output,
-                              stderr=subprocess.STDOUT, env=env, **options) as proc:
+
+        def spawn():
+            return subprocess.Popen(args, cwd=cwd, stdin=stdin, stdout=output,
+                                    stderr=subprocess.STDOUT, env=env, **options)
+
+        if launch is None:
+            proc = spawn()
+        else:
+            proc, stall_sec = launch(spawn)
+            if proc is None:
+                return None
+        with proc:
+            deadline = time.monotonic() + timeout
+            last_output, size = time.monotonic(), 0
             status = "failed"
             try:
                 while not stop.is_set():
@@ -303,8 +313,8 @@ def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows, stall_sec=1200
                         except ProcessLookupError:
                             pass
                     proc.wait()
-            output.seek(max(0, output.seek(0, os.SEEK_END) - 4096))
-            return status, None if status == "timeout" or stop.is_set() else proc.returncode, output.read()
+            length = os.fstat(output.fileno()).st_size
+            return status, None if status == "timeout" or stop.is_set() else proc.returncode, length
 
 
 class DisplayOnly(Exception):
@@ -321,7 +331,7 @@ class UnknownRoutine(Exception):
 
 class Routines:
     def __init__(self, config_path, state_path, *, settings, create_room, room_status, wake_rooms,
-                 save_run, mask, kill_windows, error, log, stop=None, now=None,
+                 save_run, kill_windows, error, log, stop=None, now=None, mask=None,
                  runner=run_claude, which=shutil.which, wake_pc=lambda: None):
         self.config_path = Path(config_path)
         self.state_path = Path(state_path)
@@ -330,7 +340,6 @@ class Routines:
         self.room_status = room_status
         self.wake_rooms = wake_rooms
         self.save_run = save_run
-        self.mask = mask
         self.kill_windows = kill_windows
         self.error = error
         self.log = log
@@ -365,16 +374,15 @@ class Routines:
         try:
             source = self.config_path.read_bytes()
         except FileNotFoundError:
-            source = b'[]'
+            return None
         except OSError as exc:
             self._report("config", exc)
-            self.config_source = None
-            return [], {}
+            return None
         if source == self.config_source:
             return self.config_cache
-        items, valid = parse_config(source, self._report, self.error)
+        parsed = parse_config(source, self._report, self.error)
         self.config_source = source
-        self.config_cache = items, valid
+        self.config_cache = parsed
         return self.config_cache
 
     @staticmethod
@@ -503,13 +511,16 @@ class Routines:
     def _active(self, rid):
         return any(r["id"] == rid and r["status"] in ACTIVE for r in self._records())
 
-    def _claude_target(self, item):
-        settings = self.settings()
+    @staticmethod
+    def _blocked(settings):
         if settings.get("allowLiveCli") is not True:
-            return None, "실제 AI 실행 꺼짐"
+            return "실제 AI 실행 꺼짐"
         paused = settings.get("pausedTeams")
         if isinstance(paused, list) and "lead" in paused:
-            return None, "일시정지"
+            return "일시정지"
+        return ""
+
+    def _claude_target(self, item):
         if not Path(item["cwd"]).is_dir():
             return None, "작업 폴더 없음"
         executable = self.which("claude")
@@ -534,17 +545,17 @@ class Routines:
             record = dict(resume)
         try:
             if item["team"] == "claude":
-                _, reason = self._claude_target(item)
+                reason = self._blocked(self.settings())
                 if reason:
                     return self._put(self._set_status(record, "skipped", now, reason), now)
             try:
                 prompt = self._prompt(item)
             except (OSError, ValueError, RuntimeError):
-                return self._put(self._set_status(record, "skipped", now, "프롬프트 파일 없음"), now)
+                return self._put(self._set_status(record, "skipped", now, "예약 변경" if resume else "프롬프트 파일 없음"), now)
             if item["team"] == "claude":
                 run_id = "routine-%s-%s-%s" % (now.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:12], item["id"][:27])
                 digest = job_digest(item, prompt)
-                if resume and resume.get("jobDigest", digest) != digest:
+                if resume and resume.get("jobDigest") != digest:
                     return self._put(self._set_status(record, "skipped", now, "예약 변경"), now)
                 claimed = resume or self._put(self._set_status(dict(record), "pending", now,
                                                                claimedAt=stamp, runId=run_id, jobDigest=digest), now)
@@ -596,40 +607,78 @@ class Routines:
                 self.jobs.task_done()
                 self.wake_pc()
 
-    def _run_job(self, item, prompt, claimed):
-        record = dict(claimed)
+    def _confirm_start(self, item, record, reason):
+        # 호출자는 설정 저장·toggle과 같은 잠금을 Popen 반환까지 잡습니다.
+        config = self._config()
+        if config is None and not record["manual"]:
+            self.recover.append(record)
+            return None
+        current = config and config[1].get(item["id"])
+        try:
+            unchanged = (current and current[1] == item and
+                         job_digest(item, self._prompt(item)) == record["jobDigest"])
+        except (OSError, ValueError, RuntimeError):
+            unchanged = False
+        settings = self.settings()
+        reason = (self._blocked(settings) or reason) if unchanged else "예약 변경"
         now = self._now()
+        if reason:
+            self._put(self._set_status(record, "skipped", now, reason), now)
+            return None
         if not record["manual"]:
             due = datetime.fromisoformat(record["date"] + "T" + record["time"]).replace(tzinfo=KST)
-            with self.lock:
-                current = self._config()[1].get(item["id"])
-                if not current or current[1] != item:
-                    self._put(self._set_status(record, "skipped", now, "예약 변경"), now)
-                    return
-                if now - due > LATE:
-                    self._put(self._set_status(record, "missed", now), now)
-                    return
-        executable, reason = self._claude_target(item)
-        if reason:
-            with self.lock:
-                self._put(self._set_status(record, "skipped", now, reason), now)
-            return
-
-        args = claude_command(executable, item["model"], os.name == "nt")
-        stall = self.settings().get("cliStallMin", 20)
+            if now - due > LATE:
+                self._put(self._set_status(record, "missed", now), now)
+                return None
+        if self.stop.is_set():
+            return None
+        stall = settings.get("cliStallMin", 20)
         if type(stall) is not int or stall <= 0:
             stall = 20
-        with self.lock:
-            if self.stop.is_set():
-                return
+        started = now.isoformat(timespec="seconds")
+        self._put(self._set_status(dict(record), "running", now, startedAt=started), now)
+        # 상태 파일 교체가 오래 걸린 경우에도 기한을 넘겨 시작하지 않습니다.
+        if not record["manual"]:
             now = self._now()
-            started = now.isoformat(timespec="seconds")
-            self._put(self._set_status(dict(record), "running", now, startedAt=started), now)
+            if now - due > LATE:
+                self._put(self._set_status(record, "missed", now), now)
+                return None
+        return started, stall
+
+    def _run_job(self, item, prompt, claimed):
+        record = dict(claimed)
+        executable, reason = self._claude_target(item)
+        args = claude_command(executable, item["model"], os.name == "nt") if executable else []
+        started = None
+        stall = 20
+
+        def launch(spawn):
+            nonlocal started, stall
+            with self.lock:
+                confirmed = self._confirm_start(item, record, reason)
+                if not confirmed:
+                    return None, None
+                started, stall = confirmed
+                return spawn(), stall * 60
+
         t0 = time.monotonic()
         try:
-            status, code, output = self.runner(args, cwd=item["cwd"], prompt=prompt,
-                                                timeout=item["timeoutMin"] * 60,
-                                                stop=self.stop, kill_windows=self.kill_windows, stall_sec=stall * 60)
+            options = dict(cwd=item["cwd"], prompt=prompt, timeout=item["timeoutMin"] * 60,
+                           stop=self.stop, kill_windows=self.kill_windows)
+            if self.runner is run_claude:
+                result = self.runner(args, **options, launch=launch)
+                if result is None:
+                    return
+                status, code, length = result
+            else:
+                # 시험 실행기는 별도 프로세스 없이 완료까지 모의합니다.
+                with self.lock:
+                    confirmed = self._confirm_start(item, record, reason)
+                    if not confirmed:
+                        return
+                    started, stall = confirmed
+                status, code, output = self.runner(args, **options, stall_sec=stall * 60)
+                length = len(output) if isinstance(output, bytes) else output
             reason = "종료코드 %d" % code if status == "failed" and code is not None else ""
             if status == "stalled":
                 status, code, reason = "failed", None, "멈춤 — %d분 동안 출력 없음" % stall
@@ -637,24 +686,19 @@ class Routines:
             if status == "failed" and self.stop.is_set():
                 reason = "서버 종료"
         except subprocess.TimeoutExpired as exc:
-            status, code, output = "timeout", None, exc.output or b""
+            status, code, length = "timeout", None, len(exc.output or b"")
         except Exception as exc:
             self._report("claude", exc)
-            status, code, output, reason = "failed", None, b"", "실행 오류"
+            status, code, length, reason = "failed", None, 0, "실행 오류"
         duration = round((time.monotonic() - t0) * 1000)
         now = self._now()
         finished = now.isoformat(timespec="seconds")
         try:
-            tail = output[-4096:].decode("utf-8", "ignore")
-            if prompt:
-                prompt_tail = prompt.encode("utf-8")[-4096:].decode("utf-8", "ignore")
-                tail = tail.replace(prompt_tail, "[프롬프트 가림]")
-            tail = self.mask(tail, item["cwd"])
             self.save_run(dict(id=record["runId"], kind="routine", routineId=item["id"],
                                title=item["title"], team=item["team"], model=item["model"],
                                status=status, reason=reason, ok=status == "done", exitCode=code, durationMs=duration, startedAt=started,
                                finishedAt=finished, timeoutMin=item["timeoutMin"], manual=record["manual"],
-                               outputTail=tail.encode("utf-8")[-4096:].decode("utf-8", "ignore")))
+                               outputBytes=length))
         except Exception as exc:
             self._report("save_run", exc)
         with self.lock:
@@ -669,7 +713,10 @@ class Routines:
             pruned = self._pruned_state(self.state, now)
             if pruned != self.state:
                 self._save_state(pruned, now)
-            _, valid = self._config()
+            config = self._config()
+            if config is None:
+                return
+            _, valid = config
             self._recover_pending(valid, now)
             today = now.date()
             enabled = sorted(item["id"] for _, item in valid.values() if item["enabled"])
@@ -693,6 +740,8 @@ class Routines:
                         continue
                     if age > LATE:
                         self._dispatch(item, key, now, status="missed")
+                    elif item["team"] == "pickle1" and key in self.state.get("restoredRoomDays", ()):
+                        self._dispatch(item, key, now, status="skipped", reason="복원한 방 전달 확인 필요")
                     elif self._active(item["id"]):
                         self._dispatch(item, key, now, status="skipped", reason="앞 실행 중")
                     else:
@@ -715,7 +764,7 @@ class Routines:
 
     def toggle(self, rid, enabled):
         with self.lock:
-            items, valid = self._config()
+            items, valid = self._config() or ([], {})
             if rid not in valid:
                 raise UnknownRoutine
             index, item = valid[rid]
@@ -728,7 +777,7 @@ class Routines:
     def run_now(self, rid):
         with self.lock:
             now = self._now()
-            _, valid = self._config()
+            _, valid = self._config() or ([], {})
             if rid not in valid:
                 raise UnknownRoutine
             _, item = valid[rid]
@@ -744,7 +793,7 @@ class Routines:
     def view(self, *, read_only=False):
         with self.lock:
             now = self._now()
-            _, valid = self._config()
+            _, valid = self._config() or ([], {})
             try:
                 if read_only:
                     self.state = None  # 다른 허브가 기록을 갱신합니다.

@@ -35,9 +35,10 @@ BACKUPS_DIR = DATA / "backups"
 BACKUP_NAME_RE = re.compile(r"^\d{8}-\d{4}$")
 DEFAULT_KEEP_DAYS = 7
 
-# 백업 대상 상태 JSON 12종 (data/ 바로 아래)
+# 백업 대상 상태 JSON 13종 (data/ 바로 아래)
 STATE_FILES = (
     "rooms.json",
+    "routine-state.local.json",
     "runtime-state.json",
     "command-queue.json",
     "watchdog.json",
@@ -175,6 +176,33 @@ def run_backup(data_dir=None, keep_days=DEFAULT_KEEP_DAYS, now=None):
     return {"ok": True, "name": name, "files": backed, "skipped": skipped, "removed": removed}
 
 
+def _legacy_routine_guard(data_dir, rooms_data):
+    # 구버전 방에는 예약 id가 없어 같은 날의 자동 재전달 여부를 확정할 수 없습니다.
+    doc = json.loads(rooms_data)
+    rooms = doc.get("rooms") if isinstance(doc, dict) else None
+    if not isinstance(rooms, list):
+        return None
+    days = set()
+    for room in rooms:
+        if not isinstance(room, dict) or room.get("origin") != "반복 예약":
+            continue
+        try:
+            created = _as_aware(datetime.fromisoformat(room["createdAt"])).astimezone(KST)
+        except (KeyError, TypeError, ValueError):
+            created = _now_kst()
+        days.add(created.date().isoformat())
+        days.add((created - timedelta(hours=2)).date().isoformat())
+    if not days:
+        return None
+    dst = data_dir / "routine-state.local.json"
+    state = (json.loads(_read_valid_json_bytes(dst)) if dst.exists()
+             else {"schema": "jin-routine-state/1", "runs": {}, "manual": {}})
+    if not isinstance(state, dict) or state.get("schema") != "jin-routine-state/1":
+        raise ValueError("반복 예약 상태 형식 오류")
+    state["restoredRoomDays"] = sorted(days.union(state.get("restoredRoomDays", [])))
+    return dst, json.dumps(state).encode("utf-8")
+
+
 def restore_backup(target_name=None, data_dir=None, dry_run=False):
     """지정 백업(또는 최신 백업)을 검증 후 data/ 로 원자적 복구."""
     data_dir = Path(data_dir) if data_dir is not None else DATA
@@ -212,8 +240,16 @@ def restore_backup(target_name=None, data_dir=None, dry_run=False):
     # 모든 파일을 임시 파일에 먼저 다 쓴 뒤에야 원본을 바꿉니다 (중간 실패 시 원본 유지).
     prepared = []
     try:
-        for src, dst, _ in to_restore:
+        has_state = any(name == "routine-state.local.json" for _, _, name in to_restore)
+        for src, dst, name in to_restore:
             data = _read_valid_json_bytes(src)
+            if name == "rooms.json" and not has_state:
+                guard = _legacy_routine_guard(data_dir, data)
+                if guard:
+                    state_path, state_data = guard
+                    tmp = state_path.with_name(state_path.name + ".tmp")
+                    tmp.write_bytes(state_data)
+                    prepared.append((tmp, state_path))
             dst.parent.mkdir(parents=True, exist_ok=True)
             tmp = dst.with_name(dst.name + ".tmp")
             tmp.write_bytes(data)

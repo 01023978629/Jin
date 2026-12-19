@@ -1542,7 +1542,8 @@ def automatic_backup(only_if_due=False):
     try:
         if only_if_due and not jin_backup.backup_due(data):
             return None
-        doc = jin_backup.run_backup(data)
+        with ROUTINES.lock:
+            doc = jin_backup.run_backup(data)
         if not doc.get("ok"):
             raise RuntimeError("backup failed")
         marker.unlink(missing_ok=True)
@@ -1790,16 +1791,12 @@ def routine_room_status(room_id):
         raise
 
 
-def routine_mask(text, cwd):
-    return ai_runner.mask_text(ai_runner.mask_repo_paths(text, cwd))
-
-
 ROUTINES = routines.Routines(
     DATA / "routines.local.json", DATA / "routine-state.local.json",
     settings=lambda: load_runtime()["settings"], wake_pc=lambda: PC.wake(),
     create_room=lambda *args, **kwargs: ROOMS.create_room(*args, **kwargs),
     room_status=routine_room_status, wake_rooms=lambda: rooms_wake(),
-    save_run=lambda doc: ai_runner.save_run(doc), mask=routine_mask,
+    save_run=lambda doc: ai_runner.save_run(doc),
     kill_windows=lambda proc: ai_runner.kill_tree(proc) if ai_runner is not None else proc.kill(),
     error=record_swallowed_error, log=lambda msg: add_log("routines", msg, ok=False), stop=STOP,
 )
@@ -2482,7 +2479,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         enabled = self._body().get("allowLiveCli")
         if type(enabled) is not bool:
             return self._err(400, "bad_setting", "allowLiveCli 값은 true 또는 false 여야 합니다")
-        with STATE_LOCK:
+        with ROUTINES.lock, STATE_LOCK:
             rt = load_runtime()
             rt["settings"]["allowLiveCli"] = enabled
             write_json(RUNTIME_FILE, rt)
