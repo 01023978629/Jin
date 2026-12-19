@@ -234,22 +234,24 @@ def allowed_contact():
     return contact
 
 
-def mask_text(text):
+def mask_text(text, *, mask_numbers=True):
     """실행 기록에 남기기 전에 민감 경로 · 토큰 · 개인정보를 가립니다."""
     if not text:
         return ""
     t = str(text)
-    allowed = digits(allowed_contact())
+    allowed = digits(allowed_contact()) if mask_numbers else ""
 
     def phone_sub(m):
         hit = m.group(0)
         return hit if allowed and digits(hit) == allowed else "010-****-****"
 
     t = TOKEN_RE.sub("[토큰 가림]", t)
-    t = JUMIN_RE.sub("######-#######", t)
+    if mask_numbers:
+        t = JUMIN_RE.sub("######-#######", t)
     t = DONGHO_RE.sub("OO동 OO호", t)
     t = EMAIL_RE.sub("***@***", t)
-    t = PHONE_RE.sub(phone_sub, t)
+    if mask_numbers:
+        t = PHONE_RE.sub(phone_sub, t)
     t = ABS_RE.sub("<home>", t)
     t = WS_RE.sub("<path>", t)
     try:
