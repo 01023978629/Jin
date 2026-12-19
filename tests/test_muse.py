@@ -1,5 +1,6 @@
 """뮤즈 작업방 · 코딩 루프 실행. 실제 계정이나 CLI는 쓰지 않습니다."""
 import os
+from contextlib import nullcontext
 from pathlib import Path
 import sys
 import tempfile
@@ -7,10 +8,12 @@ import time
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ai_runner
 import droidpod_link
 import rooms_runner
+import server
 
 
 class MuseTest(unittest.TestCase):
@@ -157,6 +160,11 @@ class MuseTest(unittest.TestCase):
         self.assertEqual(ai_runner.normalize_agent_accounts(saved), saved)
         self.assertEqual(ai_runner.account_for("promo", "코덱스1", saved), "muse")
 
+    def test_team_account_settings_marks_muse_as_paid(self):
+        app = (Path(__file__).resolve().parents[1] / "app.js").read_text(encoding="utf-8")
+        self.assertIn("a.id === 'muse' && a.label.indexOf('유료') < 0 ? a.label + ' (유료)' : a.label", app)
+        self.assertIn("뮤즈는 유료 요금제를 씁니다", app)
+
     def test_make_pass_runs_muse_cli_with_prompt_file_and_model(self):
         agent = dict(account="muse", cli="muse", exe="fake-muse", ready=True, label="뮤즈", env={}, reason="")
         seen = {}
@@ -166,7 +174,7 @@ class MuseTest(unittest.TestCase):
             prompt_path = Path(args[args.index("--prompt-file") + 1])
             seen["prompt"] = prompt_path.read_bytes()
             seen["promptPath"] = prompt_path
-            return 0, "뮤즈 작업 완료", "", 1500
+            return 0, "뮤즈 작업 완료", "경고: " + str(prompt_path), 1500
 
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(ai_runner, "resolve_agent", return_value=agent), \
@@ -196,6 +204,9 @@ class MuseTest(unittest.TestCase):
         self.assertIn("뮤즈(muse)", make["summary"])
         self.assertIn("성공", make["summary"])
         self.assertIn("뮤즈 작업 완료", make["stdout"])
+        # CLI 오류 출력에 임시 프롬프트 경로가 찍혀도 실행 기록에는 마스킹합니다.
+        self.assertIn("<prompt>", make["stderr"])
+        self.assertNotIn(str(seen["promptPath"].parent), make["stderr"])
 
     def test_make_pass_muse_default_model_and_off_switch(self):
         agent = dict(account="muse", cli="muse", exe="fake-muse", ready=True, label="뮤즈", env={}, reason="")
@@ -276,3 +287,18 @@ class MuseTest(unittest.TestCase):
         self.assertEqual((doc["account"], doc["mode"]), ("muse", "t3-loop"))
         self.assertEqual(doc["loop"]["roundsRun"], 1)
         self.assertTrue(doc["ok"], doc["summary"])
+
+    def test_command_action_passes_saved_muse_model(self):
+        item = {"id": "fake-command", "text": "점검", "executor": "promo", "executor_who": "코덱스1"}
+        cases = (({}, "codex", ""),
+                 ({"agentAccounts": {"promo": "muse"}, "museModel": "meta/example-1.0"},
+                  "muse", "meta/example-1.0"),
+                 ({"agentAccounts": {"promo": "muse"}}, "muse", ""))
+        for settings, account, model in cases:
+            with self.subTest(settings=settings), \
+                    patch.object(server, "load_runtime", return_value={"settings": settings}), \
+                    patch.object(server.ai_runner, "run", return_value={"ok": True}) as run:
+                server._command_action(item, nullcontext)
+            run.assert_called_once()
+            self.assertEqual((run.call_args.kwargs.get("account"),
+                              run.call_args.kwargs.get("muse_model")), (account, model))

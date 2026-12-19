@@ -293,13 +293,13 @@ def repo_path(name):
     return None
 
 
-def mask_repo_paths(text, path):
+def mask_repo_paths(text, path, label="<repo>"):
     if not text or not path:
         return text or ""
     if os.name == "nt":
         pattern = r"[\\/]+".join(map(re.escape, re.split(r"[\\/]+", str(path))))
-        return re.sub(pattern, "<repo>", str(text), flags=re.IGNORECASE)
-    return str(text).replace(str(path), "<repo>")
+        return re.sub(pattern, label, str(text), flags=re.IGNORECASE)
+    return str(text).replace(str(path), label)
 
 
 # ── 실행 도우미 ─────────────────────────────────────────────────────────────
@@ -986,6 +986,10 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
                     shutil.rmtree(prompt_tmp)
                 except OSError as exc:
                     record_swallowed_error("ai_runner.prompt_cleanup", exc)
+        if prompt_tmp:
+            # CLI 오류 출력에 임시 프롬프트 파일 경로가 찍혀도 실행 기록에는 남기지 않습니다.
+            out = mask_repo_paths(out, prompt_tmp, "<prompt>")
+            err = mask_repo_paths(err, prompt_tmp, "<prompt>")
         # CLI 출력에 로그인 경로가 있어도 실행 기록에는 남기지 않습니다.
         home = agent["env"].get("CODEX_HOME")
         if home:

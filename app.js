@@ -2096,7 +2096,8 @@
         : accounts.filter(function (a) { return a.label === team.who; })[0];
       selected = selected || accounts[accounts.length - 1];
       var options = accounts.map(function (a) {
-        return '<option value="' + esc(a.id) + '"' + (a === selected ? ' selected' : '') + '>' + esc(a.label) + '</option>';
+        var choice = a.id === 'muse' && a.label.indexOf('유료') < 0 ? a.label + ' (유료)' : a.label;
+        return '<option value="' + esc(a.id) + '"' + (a === selected ? ' selected' : '') + '>' + esc(choice) + '</option>';
       }).join('');
       return '<div class="rule-row"><span class="set-body"><strong>' + esc(name) +
         (team.who ? ' · ' + esc(team.who) : '') + '</strong>' +
@@ -2104,6 +2105,7 @@
         '</span><select class="sb-select" data-act="agent-account" data-team="' + esc(id) +
         '" aria-label="' + esc(name) + ' AI 계정"' + disabled + '>' + options + '</select></div>';
     }).join('');
+    rows += '<p class="order-hint">뮤즈는 유료 요금제를 씁니다 — 팀에 배정해 자동 루프 · 코딩 루프에서 부르면 요금제 사용량이 빠르게 닳을 수 있어요.</p>';
     var timeout = ai.cliTimeoutSec || 600;
     var times = [60, 300, 600, 1200, 1800, 3600];
     var timeOptions = times.map(function (sec) {
