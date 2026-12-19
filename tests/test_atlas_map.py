@@ -1,6 +1,7 @@
 """가짜 저장소와 요청으로 PC 전용 지도 확인."""
 from email.message import Message
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,6 +42,7 @@ class AtlasTest(unittest.TestCase):
                  "commit", "-qm", "first")
         info = atlas_map.rebuild(self.root)
         self.assertTrue(info["ready"], info)
+        self.assertTrue(info["unplacedKnown"])
         self.assertEqual(info, atlas_map.status(self.root))
         self.assertEqual(info["head"], self.git("rev-parse", "HEAD"))
         self.assertEqual(self.git("status", "--porcelain"), "")
@@ -91,7 +93,7 @@ class AtlasTest(unittest.TestCase):
     @patch.object(atlas_map.error_log, "record_swallowed_error")
     def test_process_failure_details(self, log, which):
         self.model.write_text('{"root":{}}')
-        stderr = b"ignored\nfatal: D:\\Private Folder\\demo\n/home/private/file\nlast line"
+        stderr = b"ignored\nfatal: D:\\Private Folder\\demo\n/home/private/file\nEACCES token=FakeToken"
         for stage in ("Git", "Node.js"):
             failure = subprocess.CalledProcessError(7, ["tool"], stderr=stderr)
             with patch.object(subprocess, "check_output", return_value="head",
@@ -104,10 +106,85 @@ class AtlasTest(unittest.TestCase):
             self.assertIn("7", info["reason"])
             self.assertNotIn("fatal", info["reason"])
             message = log.call_args.args[1]
-            self.assertIn("last line", message)
-            self.assertIn("fatal", message)
-            for value in ("ignored", "private", "folder", "demo"):
+            self.assertIn("EACCES", message)
+            for value in ("ignored", "private", "folder", "demo", "fatal", "faketoken"):
                 self.assertNotIn(value, message.lower())
+
+    def test_git_config_value_not_in_recent_errors(self):
+        self.git("init", "-q")
+        env = dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.bare",
+                   GIT_CONFIG_VALUE_0="DemoSecret123")
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root,
+                                    env=env, stderr=subprocess.PIPE)
+        self.assertIn(b"DemoSecret123", caught.exception.stderr)
+        reason, _ = atlas_map._failure("Git HEAD 확인", caught.exception)
+        recent = atlas_map.error_log.swallowed_errors_summary()["recent"][0]
+        self.assertIn(reason, recent["message"])
+        self.assertNotIn("DemoSecret123", str(recent))
+
+    @patch.object(shutil, "which", return_value="node")
+    def test_status_replace_failure_rolls_back(self, which):
+        self.model.write_text('{"root":{}}')
+        page = self.folder / "atlas.html"
+        record = self.folder / "status.json"
+        original = Path.replace
+
+        def replace(path, target):
+            if target == record:
+                raise PermissionError
+            return original(path, target)
+
+        def build(cmd, **kwargs):
+            Path(cmd[-1]).write_bytes(b"new")
+            return Mock(stdout=b"3 unplaced")
+
+        for existing in (False, True):
+            if existing:
+                page.write_bytes(b"old")
+                record.write_text('{"head":"old","unplaced":2}')
+            before = atlas_map.status(self.root)
+            with self.subTest(existing=existing), patch.object(Path, "replace", replace), \
+                    patch.object(atlas_map.time, "sleep") as sleep, \
+                    patch.object(subprocess, "check_output", return_value="new"), \
+                    patch.object(subprocess, "run", side_effect=build):
+                info = atlas_map.rebuild(self.root)
+                sleep.assert_called_once()
+                self.assertIn("상태 파일 교체", info["reason"])
+                self.assertEqual(info, dict(before, reason=info["reason"]))
+                self.assertEqual(atlas_map.status(self.root), before)
+                self.assertEqual(self.request("/atlas/")[0], 200 if existing else 404)
+                if existing:
+                    self.assertEqual(page.read_bytes(), b"old")
+
+    @patch.object(shutil, "which", return_value="node")
+    def test_refresh_after_lock(self, which):
+        self.model.write_text('{"root":{}}')
+        lock = atlas_map.file_lock
+
+        def acquire(path):
+            (self.folder / "atlas.html").write_bytes(b"new")
+            (self.folder / "status.json").write_text('{"head":"new","unplaced":3}')
+            return lock(path)
+
+        with patch.object(atlas_map, "file_lock", acquire), patch.object(atlas_map.time, "sleep"), \
+                patch.object(subprocess, "check_output", side_effect=PermissionError) as git:
+            info = atlas_map.rebuild(self.root)
+        self.assertEqual(git.call_count, 2)
+        self.assertEqual(info, atlas_map.status(self.root))
+        self.assertTrue(info["ready"] and info["unplacedKnown"])
+        self.assertEqual((info["head"], info["unplaced"]), ("new", 3))
+
+    def test_legacy_unknown_count_survives_failure(self):
+        (self.folder / "atlas.html").write_bytes(b"old")
+        (self.folder / "status.json").write_text('{"head":"old"}')
+        self.assertFalse(atlas_map.status(self.root)["unplacedKnown"])
+        info = atlas_map.rebuild(self.root)
+        self.assertTrue(info["ready"])
+        self.assertIn("모델", info["reason"])
+        self.assertEqual(info["unplaced"], 0)
+        self.assertFalse(info["unplacedKnown"])
+        self.assertFalse(json.loads(self.request("/api/atlas/status")[1])["unplacedKnown"])
 
     @patch.object(shutil, "which", return_value="node")
     @patch.object(atlas_map.error_log, "record_swallowed_error")

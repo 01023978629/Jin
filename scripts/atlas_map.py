@@ -28,7 +28,7 @@ def _missing_input(root):
 
 def status(root):
     folder = root / "data/atlas"
-    info = dict(ready=False, builtAt="", head="", reason="", unplaced=0)
+    info = dict(ready=False, builtAt="", head="", reason="", unplaced=0, unplacedKnown=False)
     try:
         saved = json.loads((folder / "status.json").read_text(encoding="utf-8"))
         if isinstance(saved, dict):
@@ -36,7 +36,7 @@ def status(root):
                          if isinstance(saved.get(k), str)})
             count = saved.get("unplaced")
             if type(count) is int and count >= 0:
-                info["unplaced"] = count
+                info.update(unplaced=count, unplacedKnown=saved.get("unplacedKnown", True) is True)
     except (OSError, ValueError):
         pass
     info["ready"] = bool(info["head"] and (folder / "atlas.html").is_file())
@@ -50,22 +50,27 @@ class _BuildError(Exception):
     """화면에 보여 줄 경로 없는 오류."""
 
 
-def _stderr_tail(exc):
+def _stderr_kind(exc):
     data = getattr(exc, "stderr", None) or ""
     if isinstance(data, bytes):
         data = data.decode("utf-8", "replace")
-    # 공백이 든 경로도 뒤쪽이 남지 않게 줄 단위로 가린다.
-    lines = [re.sub(r"(?:[A-Za-z]:[\\/]|[\\/]).*", "(경로 가림)", line.strip())
-             for line in data.splitlines() if line.strip()]
-    return " | ".join(lines[-3:])[:80]
+    # 원문에는 경로 외에도 설정값이나 인증 정보가 들어갈 수 있다.
+    for code in ("EBUSY", "EAGAIN", "EPERM", "ETXTBSY", "ENOENT", "EACCES", "ENOSPC"):
+        if re.search(rf"\b{code}\b", data, re.I):
+            return code
+    if "resource temporarily unavailable" in data.lower():
+        return "EAGAIN"
+    if "bad boolean config value" in data.lower():
+        return "Git 설정 형식 오류"
+    return ""
 
 
 def _failure(stage, exc):
     retry = False
+    kind = _stderr_kind(exc)
     if isinstance(exc, subprocess.CalledProcessError):
         detail = f"종료 코드 {exc.returncode}"
-        retry = bool(re.search(r"EBUSY|EAGAIN|EPERM|ETXTBSY|resource temporarily unavailable",
-                               str(exc.stderr), re.I))
+        retry = kind in ("EBUSY", "EAGAIN", "EPERM", "ETXTBSY")
     elif isinstance(exc, subprocess.TimeoutExpired):
         detail = "시간 초과"
     elif isinstance(exc, OSError):
@@ -78,7 +83,7 @@ def _failure(stage, exc):
     else:
         detail = "형식 오류"
     reason = f"{stage} 실패 ({detail})"
-    error_log.record_swallowed_error("atlas_map.rebuild", f"{reason} {_stderr_tail(exc)}")
+    error_log.record_swallowed_error("atlas_map.rebuild", f"{reason} {kind}".strip())
     return reason, retry
 
 
@@ -101,7 +106,7 @@ def _prepare_model(root, config):
     config.write_text(json.dumps(model, ensure_ascii=False), encoding="utf-8")
 
 
-def _build(root, folder, work):
+def _build(root, work):
     missing = _missing_input(root)
     if missing:
         error_log.record_swallowed_error("atlas_map.rebuild", missing)
@@ -121,34 +126,60 @@ def _build(root, folder, work):
     count = re.search(rb"\b(\d+) unplaced\b", result.stdout)
     if not count:
         raise _BuildError(_failure("Node.js 배치 결과 확인", ValueError())[0])
-    _step("지도 파일 교체", page.replace, folder / "atlas.html")
     return dict(ready=True, builtAt=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                head=head, reason="", unplaced=int(count[1]))
+                head=head, reason="", unplaced=int(count[1]), unplacedKnown=True)
+
+
+def _publish(folder, work, previous, result):
+    record = work / "status.json"
+    page = folder / "atlas.html"
+    backup = work / "previous.html"
+    if result:
+        _step("지도 상태 저장", record.write_text, json.dumps(result), encoding="utf-8")
+        try:
+            had_page = page.exists()
+            if had_page:
+                _step("기존 지도 백업", shutil.copyfile, page, backup)
+            _step("지도 파일 교체", (work / "atlas.html").replace, page)
+        except _BuildError as exc:
+            previous["reason"] = str(exc)
+            result = None
+    if not result:
+        _step("지도 상태 저장", record.write_text, json.dumps(previous), encoding="utf-8")
+    try:
+        _step("지도 상태 파일 교체", record.replace, folder / "status.json")
+    except _BuildError:
+        if result:
+            if had_page:
+                _step("기존 지도 복원", backup.replace, page)
+            else:
+                _step("새 지도 회수", page.unlink)
+        raise
+    return result or previous
 
 
 def rebuild(root):
     folder = root / "data/atlas"
-    info = status(root)
     stage = "지도 폴더 준비"
     try:
         folder.mkdir(parents=True, exist_ok=True)
         stage = "지도 잠금"
         with file_lock(folder / "build.lock") as acquired:
+            info = status(root)
             if not acquired:
                 return dict(info, reason="이미 지도를 만들고 있습니다.")
             stage = "지도 임시 폴더 준비"
             with TemporaryDirectory(dir=folder) as tmp:
                 work = Path(tmp)
                 try:
-                    info = _build(root, folder, work)
+                    result = _build(root, work)
                 except _BuildError as exc:
                     info["reason"] = str(exc)
-                record = work / "status.json"
-                _step("지도 상태 저장", record.write_text, json.dumps(info), encoding="utf-8")
-                _step("지도 상태 파일 교체", record.replace, folder / "status.json")
+                    result = None
+                info = _publish(folder, work, info, result)
                 stage = "지도 임시 폴더 정리"
     except _BuildError as exc:
-        info["reason"] = str(exc)
+        return dict(status(root), reason=str(exc))
     except OSError as exc:
-        info["reason"] = _failure(stage, exc)[0]
+        return dict(status(root), reason=_failure(stage, exc)[0])
     return info
