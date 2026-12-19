@@ -861,7 +861,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 
   .tabbar{
     position:fixed;left:0;right:0;bottom:0;z-index:70;
-    display:grid;grid-template-columns:repeat(5,1fr);
+    display:grid;grid-template-columns:repeat(6,minmax(0,1fr));
     padding:7px 4px calc(6px + env(safe-area-inset-bottom));
     background:rgba(255,255,255,.94);backdrop-filter:blur(14px);
     border-top:1px solid var(--line);
@@ -3298,5 +3298,55 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
 .routine-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .routine-controls button:disabled{opacity:.55;cursor:default}
 
+/* 만물 업무 현황 */
+.mm-active #sched-bar,.mm-active #fab {display:none}
+.mm-board {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px;
+  color:var(--ink); line-height:1.55; word-break:keep-all; overflow-wrap:anywhere;
+}
+.mm-wide {grid-column:1/-1}
+.mm-panel,.mm-overview {
+  min-width:0; padding:clamp(16px,2vw,26px); background:var(--card);
+  border:1px solid var(--line); border-radius:18px; font-size:14px;
+}
+.mm-panel h2 {font-size:18px; letter-spacing:-.04em; margin:0 0 14px}
+.mm-panel p {color:var(--ink-2); margin:10px 0}
+.mm-panel small,.mm-overview small {display:block; color:var(--ink-2); font-size:12px}
+.mm-panel > small + p,.mm-panel > small + .mm-week {margin-top:16px; padding-top:14px; border-top:1px solid var(--line)}
+.mm-panel .btn {margin-top:12px}
+.mm-overview {background:linear-gradient(115deg,#10353c,#105844);color:white;border:0}
+.mm-overview small {color:#d2ebe6}
+.mm-heading,.mm-row,.mm-pager {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.mm-heading {font-size:13px; color:#d2ebe6}
+.mm-heading .btn {background:#fff;color:#13483e;flex-shrink:0;min-height:40px}
+.mm-numbers,.mm-week,.mm-channels {display:grid; grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:18px}
+.mm-numbers strong {font-size:clamp(26px,3vw,36px);line-height:1.3;font-variant-numeric:tabular-nums}
+.mm-week {grid-template-columns:repeat(7,1fr);text-align:center;gap:2px}
+.mm-week strong {font-size:18px}
+.mm-row {border-top:1px solid var(--line);padding:11px 0; font-size:13px}
+.mm-row .btn {margin:0;flex-shrink:0;min-height:44px}
+.mm-row > b {flex-shrink:0}
+.mm-row > div:last-child {text-align:right}
+.mm-board .mm-warn {color:#ac4a12}
+[data-theme="dark"] .mm-board .mm-warn {color:#ffbd7d}
+#mm-promo .mm-numbers {background:var(--bg);padding:14px;border-radius:12px;margin:0 0 10px}
+#mm-promo .mm-numbers strong {font-size:21px}
+#mm-promo .mm-row > b {max-width:42%}
+.mm-channels {margin:14px 0; gap:8px}
+.mm-channels button,.mm-pager button {
+  min-height:44px; padding:8px 12px; background:var(--card);color:var(--ink);
+  border:1px solid var(--line);border-radius:10px;font:inherit;cursor:pointer
+}
+.mm-channels button {display:flex;align-items:center;justify-content:space-between;gap:4px}
+.mm-channels button[aria-pressed=true] {background:var(--brand-soft);border-color:var(--brand);color:var(--brand-ink)}
+.mm-pager {justify-content:center;margin:12px 0}
+.mm-pager button:disabled {opacity:.5;cursor:default}
+@media(max-width:760px) {
+  .mm-board {grid-template-columns:minmax(0,1fr);gap:12px}
+  .mm-numbers,.mm-channels {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mm-panel h2 {font-size:17px}
+  .mm-heading {font-size:12px}
+  .tabbar .tab-item {min-width:0;padding-inline:0;font-size:11px;white-space:nowrap}
+}
 #muse-review summary { cursor: pointer; padding: 10px 0; font-size: 13px; font-weight: 600; }
 #muse-review pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; font: inherit; line-height: 1.65; }

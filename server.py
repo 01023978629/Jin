@@ -165,6 +165,7 @@ import muse_review
 from build_live_state import TEAMS
 import keeper
 import routines
+import manmul_board
 from account_usage import LiveCodexUsage, account_usage, read_live_limits, LiveError
 from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
 from server_helpers import MAX_BODY, ResponseMixin
@@ -2417,6 +2418,9 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                 report["accounts"].append({"provider": "muse", "label": "뮤즈", "status": status,
                                            "windows": [], "usedPct": None})
             return self._json(report)
+        if path == "/api/manmul" and method == "GET":
+            return self._json(manmul_board.snapshot(
+                DATA, rooms.AGENT_NAME if rooms else {}, local=self._this_pc))
         if path == "/api/health":
             return self._api_health()
         if path == "/api/keepawake" and method == "GET":
@@ -2510,7 +2514,12 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                 if "enabled" in body and type(body["enabled"]) is not bool:
                     return self._err(400, "invalid_body", "enabled는 true 또는 false여야 합니다")
                 return self._json(dict(ok=True, id=rid, enabled=ROUTINES.toggle(rid, body.get("enabled"))))
-            return self._json(dict(ok=True, id=rid, manual=True, record=ROUTINES.run_now(rid)))
+            if "retry" in body and not isinstance(body["retry"], dict):
+                return self._err(400, "invalid_body", "재실행할 기록을 확인해 주세요")
+            record = ROUTINES.run_now(rid, retry=body.get("retry"))
+            return self._json(dict(ok=True, id=rid, manual=True, record=record))
+        except routines.StaleRetry:
+            return self._err(409, "stale_retry", "실행 기록이나 설정이 바뀌었습니다. 최신 결과를 확인하세요")
         except routines.UnknownRoutine:
             return self._err(404, "not_found", "없는 반복 예약입니다")
         except routines.DisplayOnly:

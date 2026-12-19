@@ -149,6 +149,20 @@ class RoutineTest(unittest.TestCase):
         snapshot = routines.read_snapshot(self.data, self.now.date(), self.now)
         self.assertEqual(len(snapshot["recent"]), 2)
 
+    def test_board_retry_uses_latest_failure_once(self):
+        self.write(item(team="pickle1"))
+        scheduler = self.scheduler(create_room=unittest.mock.Mock(side_effect=OSError()))
+        scheduler.tick()
+        failed = scheduler.view()["lastById"]["demo"]
+        retry = dict(at=failed["at"], status="failed")
+        with self.assertRaises(routines.StaleRetry):
+            scheduler.run_now("demo", retry=dict(retry, at="old"))
+        scheduler.create_room = unittest.mock.Mock(return_value={"id": "r1"})
+        scheduler.run_now("demo", retry=retry)
+        with self.assertRaises((routines.StaleRetry, routines.AlreadyRunning)):
+            scheduler.run_now("demo", retry=retry)
+        self.assertEqual(scheduler.create_room.call_count, 1)
+
     def test_room_private_delivery_and_failure(self):
         import rooms
         store = rooms.RoomStore(self.data)
@@ -885,6 +899,8 @@ class RoutineHttpTest(unittest.TestCase):
                 url = "/api/routines/demo/"
                 self.assertEqual(srv.json(url + "toggle", "POST", {})[1]["enabled"], False)
                 self.assertFalse(json.loads(config.read_text(encoding="utf-8"))["items"][0]["enabled"])
+                retry = {"retry": {"at": stamp, "status": "missed"}}
+                self.assertEqual(srv.json(url + "run-now", "POST", retry)[0], 409)
                 code, result = srv.json(url + "run-now", "POST")
                 self.assertEqual(code, 200)
                 self.assertTrue(result["manual"] and result["record"]["manual"])
