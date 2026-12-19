@@ -15,6 +15,8 @@ Python 3 하나로 바로 뜹니다.
   · POST /api/sync            collect_live_sources.py → build_live_state.py 를 실제로 돌려
                               data/live-state.local.json(이 PC 전용, Git 제외)을 새로 만듭니다. 원천(sources/)이 없거나
                               빌드가 실패하면 기존 파일을 지우지 않고 안전하게 폴백합니다.
+  · GET  /api/routines        반복 예약 설정 요약 · 오늘 · 앞으로 7일 · 날짜별 예약 · 최근 결과
+  · POST /api/routines/{id}/toggle · /run-now   반복 예약 켜기/끄기 · 지금 한 번 (이 PC 화면만)
   · GET  /api/runtime         브라우저에서 내린 지시 큐 · 승인 결정 · 설정
   · POST /api/runtime         위 상태를 data/runtime-state.json 에 영속 저장 (병합)
   · GET/POST /api/agent-settings  팀별 AI 계정 · CLI 제한 시간 조회/저장
@@ -159,6 +161,7 @@ import http_rooms
 import keepawake
 import heavy_queue
 import keeper
+import routines
 from account_usage import LiveCodexUsage, account_usage, read_live_limits, LiveError
 from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
 from server_helpers import MAX_BODY, ResponseMixin
@@ -269,15 +272,15 @@ SOURCE_MARKERS = [
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
-             ("data", "rooms-work"), ("data", "backups"), ("data", "install-logs")}
+             ("data", "rooms-work"), ("data", "backups"), ("data", "install-logs"), ("data", "routine-prompts")}
 DENY_NAMES = {"worker.lock", ".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
               "keeper-hold.local.json", "keeper-state.local.json", "keeper.log", "keeper.lock",
-              "repo-paths.json", "rooms.json", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
+              "repo-paths.json", "rooms.json", "rooms.json.tmp", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
               "watchdog.json", "watchdog-state.json",                     # 감시 설정 · 마지막 점검 기록
-              "briefing.json", "briefing-state.json"}                    # 브리핑 설정 · 보낸 기록 · 미리보기
+              "briefing.json", "briefing-state.json", "routines.local.json", "routine-state.local.json"}                    # 브리핑 설정 · 보낸 기록 · 미리보기
 
 
 def static_blocked(parts):
@@ -293,7 +296,9 @@ def static_blocked(parts):
     if len(bare) >= 2 and (bare[0], bare[1]) in DENY_DIRS:
         if (bare[0], bare[1]) == ("data", "install-logs"):
             return 403, "forbidden", "설치 시험 기록은 정적 파일로 내보내지 않습니다"
-        if (bare[0], bare[1]) == ("data", "backups"):
+        if bare[1] == "routine-prompts":
+            return 403, "forbidden", "반복 예약 프롬프트는 정적 파일로 내보내지 않습니다"
+        if bare[1] == "backups":
             return 403, "forbidden", "상태 백업은 정적 파일로 내보내지 않습니다"
         return 403, "forbidden", "실행 상세는 API(/api/runs)로만 읽습니다"
     if bare and re.fullmatch(r"hub-\d+\.lock", bare[-1]):
@@ -1619,7 +1624,8 @@ def automatic_backup(only_if_due=False):
     try:
         if only_if_due and not jin_backup.backup_due(data):
             return None
-        doc = jin_backup.run_backup(data)
+        with ROUTINES.lock:
+            doc = jin_backup.run_backup(data)
         if not doc.get("ok"):
             raise RuntimeError("backup failed")
         marker.unlink(missing_ok=True)
@@ -1859,6 +1865,26 @@ def rooms_wake():
         RUNNER.wake()
 
 
+def routine_room_status(room_id):
+    try:
+        return ROOMS.detail(room_id)["status"]
+    except rooms.RoomError as e:
+        if e.code == "not_found":
+            return "stopped"
+        raise
+
+
+ROUTINES = routines.Routines(
+    DATA / "routines.local.json", DATA / "routine-state.local.json",
+    settings=lambda: load_runtime()["settings"], wake_pc=lambda: PC.wake(), heavy=HEAVY,
+    create_room=lambda *args, **kwargs: ROOMS.create_room(*args, **kwargs),
+    room_status=routine_room_status, wake_rooms=lambda: rooms_wake(),
+    save_run=lambda doc: ai_runner.save_run(doc),
+    kill_windows=lambda proc: ai_runner.kill_tree(proc) if ai_runner is not None else proc.kill(),
+    error=record_swallowed_error, log=lambda msg: add_log("routines", msg, ok=False), stop=STOP,
+)
+
+
 if TELEGRAM is not None:
     # 휴대폰에서 새 작업방을 만들 때 [자동 실행으로 만들기] 를 보여 줄지 — 지금 쓸 수 있을 때만 보여 줍니다.
     TELEGRAM.auto_state = rooms_auto_view
@@ -1866,7 +1892,7 @@ if TELEGRAM is not None:
 
 def pc_working():
     # 명령 AI는 finish_item 안에서, 작업방 AI는 busy가 설정된 동안 실행됩니다.
-    return bool(WORKER.current or (RUNNER and RUNNER.busy) or SYNC_STATE["running"])
+    return bool(WORKER.current or ROUTINES.busy.is_set() or (RUNNER and RUNNER.busy) or SYNC_STATE["running"])
 
 
 PC = keepawake.Monitor(DATA / "keepawake.local.json", pc_working, add_log)
@@ -2344,6 +2370,12 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._api_sync(query)
         if path == "/api/sync":
             return self._err(405, "method_not_allowed", "POST 로 불러 주세요")
+        if path == "/api/routines" and method == "GET":
+            return self._json(ROUTINES.view(read_only=_WORKER_LOCK is None))
+        if method == "POST":
+            routine_action = re.fullmatch(r"/api/routines/([^/]+)/(toggle|run-now)", path)
+            if routine_action:
+                return self._api_routine_action(*routine_action.groups())
         if path == "/api/runtime":
             return self._api_runtime(method)
         if path == "/api/live-agents" and method == "POST":
@@ -2390,6 +2422,29 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         return self._static(path)
 
     # ── API ──
+    def _api_routine_action(self, rid, action):
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "invalid_body", "JSON 객체를 보내 주세요")
+        if _WORKER_LOCK is None:
+            return self._err(409, "no_worker", "큐를 맡은 허브에서만 예약을 변경하거나 실행할 수 있습니다")
+        try:
+            if action == "toggle":
+                if "enabled" in body and type(body["enabled"]) is not bool:
+                    return self._err(400, "invalid_body", "enabled는 true 또는 false여야 합니다")
+                return self._json(dict(ok=True, id=rid, enabled=ROUTINES.toggle(rid, body.get("enabled"))))
+            return self._json(dict(ok=True, id=rid, manual=True, record=ROUTINES.run_now(rid)))
+        except routines.UnknownRoutine:
+            return self._err(404, "not_found", "없는 반복 예약입니다")
+        except routines.DisplayOnly:
+            return self._err(409, "display_only", "표시 전용 항목은 실행할 수 없습니다")
+        except routines.AlreadyRunning:
+            return self._err(409, "running", "앞 실행이 아직 돌고 있습니다")
+        except Exception as e:
+            record_swallowed_error("routines.api", RuntimeError(type(e).__name__))
+            return self._err(500, "server_error", "반복 예약을 처리하지 못했습니다")
+
     def _api_phone_view(self, method):
         """휴대폰 보기 스위치 — 보기도 바꾸기도 이 PC 의 Jin 화면에서만 됩니다."""
         if not self._this_pc:
@@ -2458,7 +2513,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             "watchdog": (WATCHDOG.status() if WATCHDOG is not None else None),
             "briefing": (BRIEFING.status() if BRIEFING is not None else None),
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
-                       "current": WORKER.current, "pollSec": WORKER_POLL},
+                       "current": WORKER.current or ("routine" if ROUTINES.busy.is_set() else ""), "pollSec": WORKER_POLL},
             "scheduler": {"enabled": bool((rt.get("scheduler") or {}).get("enabled")),
                           "nextAt": (rt.get("scheduler") or {}).get("nextAt", ""),
                           "running": SCHED_STATE["running"],
@@ -2508,7 +2563,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         enabled = self._body().get("allowLiveCli")
         if type(enabled) is not bool:
             return self._err(400, "bad_setting", "allowLiveCli 값은 true 또는 false 여야 합니다")
-        with STATE_LOCK:
+        with ROUTINES.lock, STATE_LOCK:
             rt = load_runtime()
             rt["settings"]["allowLiveCli"] = enabled
             write_json(RUNTIME_FILE, rt)
@@ -2756,7 +2811,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         except ValueError as e:
             return self._err(400, "invalid_body", str(e))
 
-        with STATE_LOCK:
+        with ROUTINES.lock, STATE_LOCK:
             rt = load_runtime()
             if isinstance(body.get("orders"), list):
                 rt["orders"] = body["orders"][:RUNTIME_KEEP]
@@ -2913,6 +2968,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         doc = ai_runner.load_run(rid)
         if not isinstance(doc, dict):
             return self._err(404, "not_found", "그 실행 기록을 찾지 못했습니다")
+        if doc.get("kind") == "routine":
+            doc.pop("outputTail", None)  # CLI가 지시문 일부를 그대로 출력할 수 있습니다.
         self._json({"ok": True, "run": doc})
 
     def _api_scheduler(self, method):
@@ -3238,6 +3295,10 @@ def run_hub(args):
         threading.Thread(target=jin_watchdog.run_forever, args=(WATCHDOG, STOP, _wd_log, _wd_info),
                          name="jin-watchdog", daemon=True).start()
 
+    if not args.no_worker and not os.environ.get("JIN_ROUTINES_OFF"):
+        threading.Thread(target=ROUTINES.run_forever, name="jin-routines", daemon=True).start()
+        add_log("routines", "반복 예약 시작", "%d초 주기" % routines.POLL_SEC)
+
     if BRIEFING is not None and not args.no_worker and not os.environ.get("JIN_BRIEFING_OFF"):
         # 아침 · 저녁 브리핑 — 60초마다 시각을 보고, 루프 2 · 4단계 시각이 되면 카톡으로 한 번 보냅니다.
         def _bf_log(msg):
@@ -3295,6 +3356,7 @@ def run_hub(args):
         WAKE.set()
         PC.wake()
         pc_thread.join()
+        ROUTINES.wait_for_worker()
         phone_door_close()
         httpd.server_close()
         add_log("server", "서버 종료", "Ctrl+C")

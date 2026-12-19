@@ -35,9 +35,10 @@ BACKUPS_DIR = DATA / "backups"
 BACKUP_NAME_RE = re.compile(r"^\d{8}-\d{4}$")
 DEFAULT_KEEP_DAYS = 7
 
-# 백업 대상 상태 JSON 12종 (data/ 바로 아래)
+# 백업 대상 상태 JSON 13종 (data/ 바로 아래)
 STATE_FILES = (
     "rooms.json",
+    "routine-state.local.json",
     "runtime-state.json",
     "command-queue.json",
     "watchdog.json",
@@ -76,14 +77,6 @@ def _read_valid_json_bytes(path):
     data = Path(path).read_bytes()
     json.loads(data.decode("utf-8"))
     return data
-
-
-def _is_valid_json(path):
-    try:
-        _read_valid_json_bytes(path)
-        return True
-    except (OSError, ValueError):
-        return False
 
 
 def list_backups(backups_dir=None):
@@ -175,6 +168,76 @@ def run_backup(data_dir=None, keep_days=DEFAULT_KEEP_DAYS, now=None):
     return {"ok": True, "name": name, "files": backed, "skipped": skipped, "removed": removed}
 
 
+ROUTINE_STATE = "routine-state.local.json"
+
+
+def _routine_state(data):
+    state = json.loads(data)
+    if not isinstance(state, dict) or state.get("schema") != "jin-routine-state/1":
+        raise ValueError("반복 예약 상태 형식 오류")
+    for group in ("runs", "manual"):
+        dates = state.setdefault(group, {})
+        if not isinstance(dates, dict) or any(
+                not isinstance(records, dict) or any(not isinstance(r, dict) for r in records.values())
+                for records in dates.values()):
+            raise ValueError("반복 예약 기록 형식 오류")
+    return state
+
+
+def _guard_claude_restore(dst, data):
+    # 백업 시점 이후의 실행은 되돌릴 수 없습니다. 일반 재시작과 달리 대기는 자동 재개하지 않습니다.
+    restored = _routine_state(data)
+    try:
+        current = _routine_state(dst.read_bytes())
+    except (FileNotFoundError, ValueError):
+        current = {}
+    for group in ("runs", "manual"):
+        for day, records in current.get(group, {}).items():
+            for key, record in records.items():
+                if record.get("team") != "claude" or not record.get("runId"):
+                    continue
+                if not record.get("startedAt") and record.get("status") not in ("running", "done"):
+                    continue
+                target = restored[group].setdefault(day, {})
+                old = target.get(key)
+                if old is None or (old.get("status") == "pending" and old.get("id") == record.get("id")
+                                   and old.get("runId") == record["runId"]):
+                    target[key] = record
+        for records in restored[group].values():
+            for record in records.values():
+                if record.get("team") == "claude" and record.get("status") == "pending":
+                    record.update(status="skipped", statusLabel="건너뜀", reason="복원 후 보류")
+    return json.dumps(restored).encode("utf-8")
+
+
+def _legacy_routine_guard(data_dir, rooms_data):
+    # 구버전 방에는 예약 id가 없어 같은 날의 자동 재전달 여부를 확정할 수 없습니다.
+    doc = json.loads(rooms_data)
+    rooms = doc.get("rooms") if isinstance(doc, dict) else None
+    if not isinstance(rooms, list):
+        return None
+    days = set()
+    for room in rooms:
+        if not isinstance(room, dict) or room.get("origin") != "반복 예약":
+            continue
+        try:
+            created = _as_aware(datetime.fromisoformat(room["createdAt"])).astimezone(KST)
+        except (KeyError, TypeError, ValueError):
+            created = _now_kst()
+        days.add(created.date().isoformat())
+        days.add((created - timedelta(hours=2)).date().isoformat())
+    if not days:
+        return None
+    dst = data_dir / ROUTINE_STATE
+    state = (_routine_state(dst.read_bytes()) if dst.exists()
+             else {"schema": "jin-routine-state/1", "runs": {}, "manual": {}})
+    previous = state.get("restoredRoomDays", [])
+    if not isinstance(previous, list) or not all(isinstance(day, str) for day in previous):
+        raise ValueError("반복 예약 보류 날짜 형식 오류")
+    state["restoredRoomDays"] = sorted(days.union(previous))
+    return state
+
+
 def restore_backup(target_name=None, data_dir=None, dry_run=False):
     """지정 백업(또는 최신 백업)을 검증 후 data/ 로 원자적 복구."""
     data_dir = Path(data_dir) if data_dir is not None else DATA
@@ -193,27 +256,39 @@ def restore_backup(target_name=None, data_dir=None, dry_run=False):
         if not src_dir.is_dir():
             return {"ok": False, "error": "not_found", "message": "해당 백업을 찾지 못했습니다"}
 
-    to_restore = []
+    to_restore = {}
     for fname in STATE_FILES:
         src = src_dir / fname
         if not src.is_file():
             continue
-        if not _is_valid_json(src):
+        try:
+            to_restore[fname] = _read_valid_json_bytes(src)
+        except (OSError, ValueError):
             return {"ok": False, "error": "corrupted_backup", "file": fname,
                     "message": "백업 파일이 손상되어 복구를 중단합니다: " + fname}
-        to_restore.append((src, data_dir / fname, fname))
 
     if not to_restore:
         return {"ok": False, "error": "empty_backup", "message": "복구할 상태 파일이 없습니다"}
-    if dry_run:
-        return {"ok": True, "dryRun": True, "from": src_dir.name,
-                "files": [x[2] for x in to_restore]}
-
-    # 모든 파일을 임시 파일에 먼저 다 쓴 뒤에야 원본을 바꿉니다 (중간 실패 시 원본 유지).
+    result = {"ok": True, "from": src_dir.name}
     prepared = []
     try:
-        for src, dst, _ in to_restore:
-            data = _read_valid_json_bytes(src)
+        dst = data_dir / ROUTINE_STATE
+        if ROUTINE_STATE in to_restore:
+            to_restore[ROUTINE_STATE] = _guard_claude_restore(dst, to_restore[ROUTINE_STATE])
+        elif "rooms.json" in to_restore:
+            guard = _legacy_routine_guard(data_dir, to_restore["rooms.json"])
+            if guard:
+                result["restoredRoomDays"] = guard["restoredRoomDays"]
+                to_restore[ROUTINE_STATE] = json.dumps(guard).encode("utf-8")
+        if ROUTINE_STATE in to_restore:
+            result["routineStateAction"] = "update" if dst.exists() else "create"
+        result["files"] = list(to_restore)
+        if dry_run:
+            return dict(result, dryRun=True)
+
+        # 미리 보기와 같은 복구 계획을 모두 준비한 뒤에만 원본을 교체합니다.
+        for name, data in to_restore.items():
+            dst = data_dir / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             tmp = dst.with_name(dst.name + ".tmp")
             tmp.write_bytes(data)
@@ -227,7 +302,7 @@ def restore_backup(target_name=None, data_dir=None, dry_run=False):
         return {"ok": False, "error": "write_failed", "message": "복구 파일을 준비하지 못했습니다"}
     for tmp, dst in prepared:
         os.replace(tmp, dst)
-    return {"ok": True, "from": src_dir.name, "files": [x[2] for x in to_restore]}
+    return result
 
 
 def _print_human(result):
@@ -246,6 +321,11 @@ def _print_human(result):
                 len(result.get("skipped") or []), len(result.get("removed") or [])))
             for item in result.get("skipped") or []:
                 print("  건너뜀: %s (%s)" % (item.get("file", ""), item.get("reason", "")))
+        if result.get("routineStateAction"):
+            action = "생성" if result["routineStateAction"] == "create" else "갱신"
+            print("  %s %s" % (ROUTINE_STATE, action))
+        if result.get("restoredRoomDays"):
+            print("  반복 방 자동 전달 보류 날짜: " + ", ".join(result["restoredRoomDays"]))
     else:
         print("실패: %s" % (result.get("message") or result.get("error") or "알 수 없는 오류"))
 

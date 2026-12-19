@@ -36,7 +36,11 @@ def api_rooms(handler, method, path, ctx):
                 if not handler._this_pc and store.pc_only(parts[1]):
                     # 이 PC 에서만 다루는 방(손님 글이 든 답장 초안)은 다른 기기에는 없는 방처럼 둡니다.
                     return handler._err(404, "not_found", "없는 작업방입니다: %s" % parts[1])
-                return handler._json({"ok": True, "room": _drive_wait(ctx.with_pr_ci(store.detail(parts[1])), ctx.drive)})
+                room = _drive_wait(ctx.with_pr_ci(store.detail(parts[1])), ctx.drive)
+                if not handler._this_pc and room.get("origin") == "반복 예약":
+                    for field in ("messages", "outputs"):
+                        room[field] = [dict(entry, text="") for entry in room[field]]
+                return handler._json({"ok": True, "room": room})
             return handler._err(405, "method_not_allowed", "POST 로 불러 주세요")
         if not handler._this_pc:
             return handler._err(403, "local_only", "작업방은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")

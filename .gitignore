@@ -56,3 +56,7 @@ data/briefing-state.json
 data/backups/
 data/pickle-drive.json
 data/install-logs/
+# 반복 예약 설정 · 상태 · 프롬프트는 이 PC에만 둡니다.
+data/routines.local.json
+data/routine-state.local.json
+data/routine-prompts/

@@ -33,10 +33,12 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kakaobot_status                                      # noqa: E402
+import routines                                             # noqa: E402
 from console import safe_console                            # noqa: E402
 
 KST = timezone(timedelta(hours=9))
@@ -258,7 +260,7 @@ LOOP_STEPS = [
 ]
 
 
-def build(sources, anchor, now, public=True):
+def build(sources, anchor, now, public=True, data_dir=None):
     """sources/ 를 화면 상태로 바꿉니다.
 
     public=True(기본)면 공개 저장소에 올릴 파일이라 비공개 저장소 PR 제목을 '비공개 저장소 PR' 로 가립니다.
@@ -509,7 +511,7 @@ def build(sources, anchor, now, public=True):
             "detail": short_text(mask(kakaobot_status.detail_text(bot), deny), 80),
             "at": (bot.get("updatedAt") or "")[11:16]})
 
-    return {
+    result = {
         "schema": 2,
         "demoDate": anchor,
         "weekStart": weeks[0],
@@ -527,20 +529,29 @@ def build(sources, anchor, now, public=True):
         "settings": settings,
     }
 
+    if not public:
+        folder = Path(data_dir) if data_dir is not None else Path("data")
+        local_now = now.astimezone(KST) if now.tzinfo is not None else now
+        result["routines"] = routines.read_snapshot(folder, date.fromisoformat(anchor), local_now)
+    return result
+
 
 def main():
     safe_console()
     ap = argparse.ArgumentParser()
     ap.add_argument("--sources", default="sources")
-    ap.add_argument("--out", default="data/live-state.json")
+    ap.add_argument("--out", help="출력 파일 (기본: 공개/로컬에 맞는 data/live-state 파일)")
     ap.add_argument("--anchor", help="기준일 (기본: 오늘, Asia/Seoul)")
     ap.add_argument("--now", help="동기화 시각 (ISO, 기본: 지금)")
     ap.add_argument("--check", action="store_true", help="이미 만든 파일만 개인정보 검사")
-    ap.add_argument("--public", action="store_true", default=True,
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--public", action="store_true",
                     help="(기본) 공개 저장소(GitHub)에 올릴 파일 — 비공개 저장소(mm-kakaobot)의 PR 제목을 가립니다")
-    ap.add_argument("--local", action="store_true",
+    mode.add_argument("--local", action="store_true",
                     help="이 PC 화면용 파일(live-state.local.json) — 비공개 저장소 PR 제목까지 그대로 둡니다")
     args = ap.parse_args()
+    if args.out is None:
+        args.out = "data/live-state.local.json" if args.local else "data/live-state.json"
 
     if args.check:
         text = read_text(args.out)
@@ -560,7 +571,7 @@ def main():
     anchor = args.anchor or iso(now)
     print("기준일", anchor, "· 동기화", now.isoformat(timespec="minutes"))
 
-    data = build(args.sources, anchor, now, public=not args.local)
+    data = build(args.sources, anchor, now, public=not args.local, data_dir=Path(args.out).parent)
     text = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
 
     issues = privacy_issues(text, load_deny(args.sources))

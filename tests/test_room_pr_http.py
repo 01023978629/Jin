@@ -74,10 +74,9 @@ class RoomPrBrowserTest(unittest.TestCase):
         self.addCleanup(self.page.close)
         self.page.set_default_timeout(7000)
         self.page.goto(self.api.url("/"))
+        # 유일한 작업방은 탭에서 자동 선택됩니다. 상세가 그려진 뒤에 입력을 시작합니다.
         self.page.locator('[data-tab="rooms"]:visible').first.click()
-        self.page.locator('[data-ract="room-open"]').filter(has_text="PR 확인").click()
-        # 방을 여는 강제 새로고침이 끝나기 전에 입력칸을 채우면 뒤따른 렌더가 값을 지울 수 있어 기다립니다.
-        self.page.wait_for_timeout(400)
+        expect(self.page.locator("#rm-pr-input")).to_be_visible()
 
     def toast(self, message):
         expect(self.page.locator(".toast").filter(has_text=message).last).to_be_visible()

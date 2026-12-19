@@ -3267,3 +3267,20 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
 .rm-pr-editor small{opacity:.8}
 .rm-pr-src{font-size:11px;font-weight:700;padding:1px 6px;border-radius:999px;background:var(--surface-3,#eef1f6);color:var(--ink-2)}
 .rm-pr-src.is-manual{background:var(--green-soft);color:var(--green)}
+
+/* 반복 예약 */
+.routine-list{display:grid;gap:6px;margin:8px 0}
+.routine-row{
+  display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;min-width:0;
+  padding:7px 10px;border:1px solid var(--line);border-radius:var(--r-sm);
+  color:var(--ink-2);font-size:13px;overflow-wrap:anywhere;
+}
+.routine-row strong{color:var(--ink)}
+.routine-row.off{opacity:.65}
+.routine-status{color:var(--brand-ink)}
+.routine-card .card-head{flex-wrap:wrap}
+.routine-card .routine-row{justify-content:space-between}
+.routine-info{flex:1 1 180px;min-width:0;display:grid;gap:3px}
+.routine-info small{font-size:12px}
+.routine-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.routine-controls button:disabled{opacity:.55;cursor:default}
