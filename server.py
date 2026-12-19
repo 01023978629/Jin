@@ -166,6 +166,7 @@ import routines
 from account_usage import LiveCodexUsage, account_usage, read_live_limits, LiveError
 from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
 from server_helpers import MAX_BODY, ResponseMixin
+import atlas_map
 
 # 코덱스 계정 실시간 한도(codex app-server) — 5분마다 한 번, 화면 [새로 확인] 은 바로. JIN_USAGE_LIVE=0 이면 끔
 def guarded_limits(home, now):
@@ -272,7 +273,7 @@ SOURCE_MARKERS = [
 
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
-DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
+DENY_DIRS = {("data", "atlas"), ("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
              ("data", "rooms-work"), ("data", "backups"), ("data", "install-logs"), ("data", "routine-prompts")}
 DENY_NAMES = {"worker.lock", ".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
@@ -295,6 +296,8 @@ def static_blocked(parts):
     if bare and bare[0] in DENY_TOP:
         return 403, "forbidden", "원천 자료(sources/)는 서버가 내보내지 않습니다"
     if len(bare) >= 2 and (bare[0], bare[1]) in DENY_DIRS:
+        if bare[1] == "atlas":
+            return 404, "not_found", "없는 파일입니다"
         if (bare[0], bare[1]) == ("data", "install-logs"):
             return 403, "forbidden", "설치 시험 기록은 정적 파일로 내보내지 않습니다"
         if bare[1] == "routine-prompts":
@@ -2367,6 +2370,23 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._err(403, "local_only",
                              "바꾸는 일은 이 PC의 Jin 화면에서만 할 수 있습니다. 다른 기기에서는 보기만 됩니다")
 
+        if path in ("/atlas/", "/api/atlas/status", "/api/atlas/rebuild"):
+            if not self._this_pc or self.client_address[0] != "127.0.0.1":
+                return self._err(403, "local_only", "코드 지도는 PC에서만 볼 수 있어요")
+            if path == "/api/atlas/status" and method == "GET":
+                return self._json(dict(ok=True, **atlas_map.status(ROOT)))
+            if path == "/api/atlas/rebuild" and method == "POST":
+                info = atlas_map.rebuild(ROOT)
+                return self._json(dict(ok=not info["reason"], **info))
+            if path == "/atlas/" and method == "GET":
+                try:
+                    page = (ROOT / "data/atlas/atlas.html").read_bytes()
+                except OSError:
+                    return self._err(404, "not_found", "코드 지도가 없습니다")
+                return self._send(200, page, "text/html; charset=utf-8", {
+                    "Content-Security-Policy": "sandbox allow-scripts; frame-ancestors 'none'; connect-src 'none'",
+                    "Referrer-Policy": "no-referrer"})
+            return self._err(405, "method", "허용되지 않은 요청입니다")
         if path == "/api/phone-view":
             return self._api_phone_view(method)
         if path == "/api/account-usage" and method == "GET":
