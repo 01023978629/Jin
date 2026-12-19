@@ -1,5 +1,6 @@
 """실제 gh·뮤즈를 호출하지 않는 검토 시험."""
 from datetime import datetime, timedelta
+import http.client
 import json
 from pathlib import Path
 import re
@@ -19,6 +20,29 @@ from test_api import make_copy, ServerProcess
 def write(path, doc):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+PHONE_HOST = "192.168.0.7"
+
+
+def phone_request(port, path, method="GET", body=None):
+    """휴대폰 보기 문(다른 기기)으로 직접 붙어 요청합니다."""
+    hdrs = {"Accept": "application/json", "Host": "%s:%d" % (PHONE_HOST, port)}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        hdrs["Content-Type"] = "application/json"
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request(method, path, body=data, headers=hdrs)
+        res = conn.getresponse()
+        payload = res.read()
+    finally:
+        conn.close()
+    try:
+        return res.status, json.loads(payload.decode("utf-8")), payload
+    except ValueError:
+        return res.status, {}, payload
 
 
 class ReviewTest(unittest.TestCase):
@@ -65,6 +89,9 @@ class ReviewTest(unittest.TestCase):
         self.agent.assert_not_called()
         self.github.assert_not_called()
         self.cli.assert_not_called()
+        doc = self.queue.view(True)
+        self.assertEqual(doc["status"], "확인 대기")
+        self.assertEqual(doc["notice"], "실제 AI 실행 허용 필요")
 
     def test_pass_once_private_prompt_and_install_summary(self):
         self.queue.update({"enabled": True})
@@ -116,6 +143,9 @@ class ReviewTest(unittest.TestCase):
         for patch_data in ({"dailyMax": 0}, {"dailyMax": True}, {"dailyMax": 6}, {"until": "x"}):
             with self.assertRaises(ValueError):
                 self.queue.update(patch_data)
+        for bad in ([], ["enabled"], "enabled", 1, None):
+            with self.assertRaises(ValueError):
+                self.queue.update(bad)
         self.queue.update({"enabled": True})
         self.assertEqual(self.queue.view(True)["daysLeft"], 7)
         self.clock += timedelta(days=6)
@@ -160,8 +190,12 @@ class ReviewTest(unittest.TestCase):
         self.queue.update({"enabled": True})
         self.tick()
         self.cli.assert_not_called()
-        self.assertEqual(self.queue.view(True)["today"], 0)
-        self.assertEqual(self.queue.view(True)["pending"][0]["status"], "대기")
+        view = self.queue.view(True)
+        self.assertEqual(view["today"], 0)
+        self.assertEqual(view["pending"][0]["status"], "대기")
+        # 취소로 되돌린 뒤에도 마지막 상태를 "대기" 로 덮지 않고 안내를 따로 보여 줍니다.
+        self.assertEqual(view["status"], "실행 대기")
+        self.assertEqual(view["notice"], "실제 AI 실행 허용 필요")
         self.assertNotIn("tries", json.loads(self.queue.path.read_text())["jobs"]["a" * 40])
 
     def during_final_probe(self, action):
@@ -302,6 +336,91 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.queue.view(True)["status"], ai_runner.MUSE_NO_PLAN)
         self.cli.assert_not_called()
 
+    def test_prompt_keeps_diff_when_body_is_long(self):
+        marker = "+def review_target(): return 1"
+        body = "아주 긴 설명 " * 5000
+        question = review.prompt(dict(self.pr, body=body), marker + "\n" + "+" * 1000)
+        self.assertIn(marker, question)
+        self.assertIn("본문 잘림", question)
+        self.assertNotIn("자료 잘림", question)
+        inner = question.split(">>>\n", 1)[1].rsplit("\n<<<END", 1)[0]
+        self.assertLessEqual(len(inner), review.PROMPT_LIMIT)
+        # 본문이 아주 길고 diff 도 길면 본문 상한 덕분에 diff 앞부분이 살아남습니다.
+        long_body = review.prompt(dict(self.pr, body="B" * 100000), marker + "\n" + "+" * 61000)
+        self.assertIn(marker, long_body)
+        self.assertIn("본문 잘림", long_body)
+        self.assertIn("자료 잘림", long_body)
+        # 본문이 없거나 None 이어도 'None' 글자가 들어가지 않고 diff 는 그대로 남습니다.
+        for pr in ({k: v for k, v in self.pr.items() if k != "body"}, dict(self.pr, body=None)):
+            question = review.prompt(pr, marker)
+            self.assertIn(marker, question)
+            self.assertNotIn("None", question)
+
+    def test_daily_cap_keeps_last_result_status(self):
+        self.queue.update({"enabled": True, "dailyMax": 1})
+        self.tick()
+        self.assertEqual(self.cli.call_count, 1)
+        doc = self.queue.view(True)
+        self.assertEqual(doc["status"], "완료")
+        self.assertEqual(doc["notice"], "오늘 상한 도달")
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.cli.call_count, 1)
+        stored = json.loads(self.queue.path.read_text(encoding="utf-8"))
+        self.assertEqual(stored["status"], "완료")
+        self.assertEqual(self.queue.view(True)["status"], "완료")
+        self.assertEqual(self.queue.view(True)["notice"], "오늘 상한 도달")
+        self.clock += timedelta(days=1)
+        self.tick()
+        self.assertEqual(self.queue.view(True)["notice"], "")
+        self.assertEqual(self.cli.call_count, 1)
+        self.pr["headRefOid"] = "b" * 40
+        self.tick()
+        self.assertEqual(self.cli.call_count, 2)
+        self.assertEqual(self.queue.view(True)["status"], "완료")
+        self.assertEqual(self.queue.view(True)["notice"], "오늘 상한 도달")
+
+    def test_old_jobs_are_pruned(self):
+        self.queue.update({"enabled": True})
+        stored = json.loads(self.queue.path.read_text(encoding="utf-8"))
+        active = self.pr["headRefOid"]
+        jobs = {
+            active: {"sha": active, "number": 9, "at": (self.clock - timedelta(days=5)).isoformat(),
+                     "status": "완료", "count": 0, "text": "오래 전 결과"},
+            "d" * 40: {"sha": "d" * 40, "number": 2, "at": (self.clock - timedelta(days=3)).isoformat(),
+                       "status": "보류", "tries": 1},
+            "e" * 40: {"sha": "e" * 40, "number": 3, "at": (self.clock - timedelta(hours=1)).isoformat(),
+                       "status": "보류", "tries": 1},
+            "f" * 40: {"sha": "f" * 40, "number": 4, "at": (self.clock - timedelta(hours=1)).isoformat(),
+                       "status": "보류", "lookupAfter": (self.clock + timedelta(minutes=10)).timestamp(),
+                       "lookupFailures": 1},
+            "9" * 40: {"sha": "9" * 40, "number": 5, "at": (self.clock - timedelta(days=3)).isoformat(),
+                       "status": "보류", "lookupAfter": (self.clock - timedelta(days=3)).timestamp(),
+                       "lookupFailures": 1},
+        }
+        old_done = [f"{0x100 + i:040x}" for i in range(12)]
+        for i, sha in enumerate(old_done):
+            jobs[sha] = {"sha": sha, "number": 20 + i,
+                         "at": (self.clock - timedelta(days=10) + timedelta(minutes=i)).isoformat(),
+                         "status": "완료", "count": 0, "text": "지난 결과"}
+        stored["jobs"] = jobs
+        write(self.queue.path, stored)
+        self.tick()
+        kept = json.loads(self.queue.path.read_text(encoding="utf-8"))["jobs"]
+        self.assertIn(active, kept)
+        self.assertEqual(kept[active]["status"], "완료")
+        self.assertNotIn("d" * 40, kept)
+        self.assertIn("e" * 40, kept)
+        self.assertEqual(kept["e" * 40]["status"], "보류")
+        self.assertIn("f" * 40, kept)
+        self.assertEqual(kept["f" * 40]["status"], "보류")
+        self.assertNotIn("9" * 40, kept)
+        self.assertNotIn(old_done[0], kept)
+        self.assertNotIn(old_done[1], kept)
+        for sha in old_done[2:]:
+            self.assertIn(sha, kept)
+        self.assertEqual(self.cli.call_count, 0)
+
     def test_http_settings_and_static_denial(self):
         base = make_copy(self.root)
         self.queue.update({"enabled": True})
@@ -311,7 +430,49 @@ class ReviewTest(unittest.TestCase):
         api = "/api/muse-review"
         self.assertEqual(srv.json(api)[1]["today"], 0)
         self.assertEqual(srv.json(api + "/settings", "POST", {"dailyMax": 5})[1]["museReview"]["dailyMax"], 5)
+        for bad in ([], ["enabled"], "enabled"):
+            status, doc = srv.json(api + "/settings", "POST", bad)
+            self.assertEqual((status, doc.get("error")), (400, "invalid_body"), doc)
+        self.assertEqual(srv.json(api)[1]["museReview"]["dailyMax"], 5)
         self.assertEqual(srv.json(api + "/settings", "POST", {"enabled": True},
                                   {"Origin": "https://example.invalid"})[0], 403)
         for name in ("state.json", "PR9-aaaaaaaaaaaa.md"):
             self.assertIn(srv.get("/data/muse-reviews/" + name)[0], (403, 404))
+
+    def test_phone_door_cannot_change_settings_and_hides_text(self):
+        base = make_copy(self.root)
+        self.queue.update({"enabled": True})
+        self.tick()
+        # 서버는 실제 시각으로 읽으므로 시험 시계도 실제 시각에 맞춰 만료 검사를 통과시킵니다.
+        self.clock = datetime.now(review.KST)
+        stored = json.loads(self.queue.path.read_text(encoding="utf-8"))
+        stored["museReview"]["until"] = (self.clock + timedelta(days=3)).isoformat()
+        write(self.queue.path, stored)
+        srv = ServerProcess(base, worker=False, phone_test=True)
+        self.addCleanup(srv.stop)
+        api = "/api/muse-review"
+        expected_text = self.queue.view(True)["recent"][0]["text"]
+        status, pc = srv.json(api)
+        self.assertEqual(status, 200, pc)
+        self.assertIn("text", pc["recent"][0])
+        self.assertEqual(pc["recent"][0]["text"], expected_text)
+        status, opened = srv.json("/api/phone-view", "POST", {"on": True})
+        self.assertEqual(status, 200, opened)
+        port = opened["port"]
+        try:
+            status, phone, raw = phone_request(port, api)
+            self.assertEqual(status, 200, raw[:200])
+            self.assertTrue(phone.get("ok"), phone)
+            self.assertEqual(phone["recent"][0]["number"], 9)
+            self.assertNotIn("text", phone["recent"][0])
+            self.assertNotIn("시험 누락", raw.decode("utf-8"))
+            for patch_body in ({"enabled": False}, {"dailyMax": 5}):
+                status, doc, _ = phone_request(port, api + "/settings", "POST", patch_body)
+                self.assertEqual(status, 403, doc)
+                self.assertEqual(doc.get("error"), "local_only", doc)
+            status, after = srv.json(api)
+            self.assertEqual(status, 200, after)
+            self.assertIs(after["museReview"]["enabled"], True)
+            self.assertEqual(after["museReview"]["dailyMax"], 3)
+        finally:
+            srv.json("/api/phone-view", "POST", {"on": False})
