@@ -722,6 +722,11 @@ def agent_settings_view(settings):
         agent = ai_runner.resolve_agent(account)
         accounts.append({"id": account, "label": agent["label"], "cli": agent["cli"],
                          "ready": agent["ready"], "reason": agent["reason"]})
+    # 레몬 — CLI 없이 앱 수신함으로만 주고받는 자리입니다. 팀 배정 · 팀 사용률 · 70% 자동 교대에는 넣지 않습니다.
+    lemon = {"id": "lemon", "label": "레몬", "cli": "", "ready": True,
+             "reason": getattr(ai_runner, "APP_ACCOUNT_REASON", "앱에서 답을 받아 옵니다 · 자동 실행 아님")}
+    at = len(accounts) - 1 if accounts and accounts[-1].get("id") == "none" else len(accounts)
+    accounts.insert(at, lemon)
     return {**heavy_queue.normalize(settings), "cliTimeoutSec": settings["cliTimeoutSec"], "cliStallMin": settings.get("cliStallMin", 20),
             "agentAccounts": assignments, "accounts": accounts}
 
@@ -1874,10 +1879,17 @@ def routine_room_status(room_id):
         raise
 
 
+def routine_create_room(title, request="", steps=None, approval="each", card_id=None, new_card=False,
+                        auto_run=False, origin="", pc_only=False, subtasks=False, parent=""):
+    """반복 예약이 작업방을 만들 때 — RoomStore.create_room 과 같은 인자를 그대로 넘깁니다(subtasks 포함)."""
+    return ROOMS.create_room(title, request, steps, approval=approval, card_id=card_id, new_card=new_card,
+                             auto_run=auto_run, origin=origin, pc_only=pc_only, subtasks=subtasks, parent=parent)
+
+
 ROUTINES = routines.Routines(
     DATA / "routines.local.json", DATA / "routine-state.local.json",
     settings=lambda: load_runtime()["settings"], wake_pc=lambda: PC.wake(), heavy=HEAVY,
-    create_room=lambda *args, **kwargs: ROOMS.create_room(*args, **kwargs),
+    create_room=routine_create_room,
     room_status=routine_room_status, wake_rooms=lambda: rooms_wake(),
     save_run=lambda doc: ai_runner.save_run(doc),
     error=record_swallowed_error, log=lambda msg: add_log("routines", msg, ok=False), stop=STOP,

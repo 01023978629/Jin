@@ -40,6 +40,12 @@ except Exception as e:  # noqa: BLE001 — 알림 모듈이 없어도 작업방�
     record_swallowed_error("rooms.import_notify", e)
     kakaobot_notify = None
 
+try:
+    import rooms_subtasks                                     # 피클1 답의 jin-subtasks → 담당별 하위 작업방
+except Exception as e:  # noqa: BLE001 — 없어도 작업방은 그대로 돕니다
+    record_swallowed_error("rooms.import_subtasks", e)
+    rooms_subtasks = None
+
 KST = timezone(timedelta(hours=9))
 
 MAX_TEXT = 200_000          # 요청 · 답 한 건 글자 수 상한
@@ -70,6 +76,8 @@ AGENTS = [
     {"id": "codex", "name": "코덱스1", "short": "코1", "where": "코덱스 앱 · 첫째 GPT 계정", "cli": True},
     {"id": "codex2", "name": "코덱스2", "short": "코2", "where": "코덱스 앱 · 둘째 GPT 계정", "cli": True},
     {"id": "codex3", "name": "코덱스3", "short": "코3", "where": "코덱스 앱 · 셋째 GPT 계정", "cli": True},
+    # 레몬 — 다른 어시스턴트. CLI 없이 수신함으로만 주고받는 자리입니다(자동 실행 없음).
+    {"id": "lemon", "name": "레몬", "short": "레", "where": "확인 전 · 수신함으로 주고받기"},
     {"id": "dots1", "name": "다츠1", "short": "다1", "where": "코덱스1 앱 '다츠'"},
     {"id": "dots2", "name": "다츠2", "short": "다2", "where": "코덱스2 앱 '다츠'"},
     {"id": "dots3", "name": "다츠3", "short": "다3", "where": "코덱스3 앱 '다츠'"},
@@ -386,7 +394,7 @@ class RoomStore:
     def _close_request(self, room, step):
         self._move_aside(self.request_path(room, step), "_지난요청")
 
-    def _complete_step(self, room, step, how):
+    def _complete_step(self, room, step, how, doc=None):
         step["status"] = "done"
         step["doneAt"] = now_iso()
         for o in room.get("outputs", []):
@@ -396,6 +404,13 @@ class RoomStore:
         if outs:
             outs[-1]["final"] = True
         self._activity(room, "%d단계 %s 완료 (%s)" % (step["no"], step["name"], how))
+        if doc is not None and rooms_subtasks is not None:
+            # 하위 작업은 승인 완료(또는 자동 진행 완료) 때 만듭니다 — 수정 요청으로 되돌린 답은 만들지 않습니다.
+            try:
+                rooms_subtasks.complete(self, doc, room, step)
+            except Exception as e:  # noqa: BLE001 — 하위 작업 때문에 단계 완료가 멈추지 않게
+                record_swallowed_error("rooms.subtasks", e)
+                self._activity(room, "건너뜀: 하위 작업을 만들지 못했어요 (%s)" % type(e).__name__)
         nxt = self.current(room)
         if nxt is None:
             room["status"] = "done"
@@ -435,11 +450,13 @@ class RoomStore:
         return title, request, self._steps_from(steps)
 
     def create_room(self, title, request="", steps=None, approval="each", card_id=None, new_card=False,
-                    auto_run=False, origin="", pc_only=False):
+                    auto_run=False, origin="", pc_only=False, subtasks=False, parent=""):
         """origin 은 화면이 아닌 곳에서 만들었을 때 활동 기록에 남길 짧은 글입니다(예: 텔레그램 휴대폰).
 
         pc_only 면 이 PC 에서만 다루는 방입니다 — 텔레그램 중계가 요청 · 승인 · 완료 알림 · 결과를 보내지 않습니다
-        (휴대폰 공기계 답장 초안처럼 손님이 보낸 글이 요청에 들어가는 방)."""
+        (휴대폰 공기계 답장 초안처럼 손님이 보낸 글이 요청에 들어가는 방).
+        subtasks 가 True 면 피클1 답의 jin-subtasks 블록을 하위 작업방으로 나눕니다(scripts/rooms_subtasks.py).
+        parent 는 하위 작업방이 가리키는 상위 작업방 id 입니다."""
         title, request, step_list = self.check_room(title, request, steps, approval)
         origin = _short(origin, MAX_SHORT, "만든 곳")
         with self.lock:
@@ -451,37 +468,52 @@ class RoomStore:
                 card = self._find(doc["cards"], card_id, "카드")
                 if card.get("roomId"):
                     raise RoomError("already_linked", "이미 작업방이 연결된 카드입니다", 409)
-            room = {
-                "id": self._new_id(doc, "r"), "title": title, "request": request or title,
-                "createdAt": now_iso(), "status": "running", "approval": approval, "delivery": "file",
-                "autoRun": auto_run is True,
-                "steps": step_list, "messages": [], "outputs": [], "activity": [], "linkedPrs": [],
-            }
-            if origin:
-                room["origin"] = origin        # 어디서 만들었나(화면·텔레그램·카톡 나와의 채팅) — 카톡 알림이 이 값을 봅니다
-            if pc_only is True:
-                room["pcOnly"] = True
-            if origin != "반복 예약":
-                note_pr_refs(room, room["request"])         # 요청 글에 PR 주소 · PR #번호가 있으면 같이 남깁니다
-            self._message(room, "관리자", step_list[0]["agent"], room["request"], "request")
-            self._activity(room, "작업방을 만들었어요 (%s%s%s)%s" % (
-                "단계마다 승인" if approval == "each" else "자동 진행",
-                " · 클로드 · 코덱스 단계 자동 실행" if room["autoRun"] else "",
-                " · 이 PC 에서만 — 텔레그램으로 보내지 않음" if room.get("pcOnly") else "",
-                " — %s 에서" % origin if origin else ""))
+            if new_card and card is None and len(doc["cards"]) >= MAX_CARDS:
+                raise RoomError("too_many", "카드가 너무 많습니다 (%d개까지)" % MAX_CARDS, 409)
+            room = self._add_room(doc, title, request, step_list, approval, origin=origin, auto_run=auto_run,
+                                  pc_only=pc_only, subtasks=subtasks, parent=parent)
             if new_card and card is None:
-                if len(doc["cards"]) >= MAX_CARDS:
-                    raise RoomError("too_many", "카드가 너무 많습니다 (%d개까지)" % MAX_CARDS, 409)
                 card = {"id": self._new_id(doc, "c"), "title": title, "desc": request[:300], "priority": "normal",
                         "column": "doing", "channel": "", "due": "", "external": False, "createdAt": now_iso()}
                 doc["cards"].append(card)
             if card is not None:
                 card["roomId"] = room["id"]
                 room["cardId"] = card["id"]
-            self._start_step(room, step_list[0])
-            doc["rooms"].append(room)
             self._save(doc)
             return self.room_view(room)
+
+    def _add_room(self, doc, title, request, step_list, approval, origin="", auto_run=False,
+                  pc_only=False, subtasks=False, parent=""):
+        """이미 불러온 doc 안에 작업방 하나를 만들어 넣습니다 — 저장은 호출자 몫입니다.
+
+        하위 작업방(scripts/rooms_subtasks.py)도 같은 길로 만들어 집니다."""
+        if len(doc["rooms"]) >= MAX_ROOMS:
+            raise RoomError("too_many", "작업방이 너무 많습니다 (%d개까지)" % MAX_ROOMS, 409)
+        room = {
+            "id": self._new_id(doc, "r"), "title": title, "request": request or title,
+            "createdAt": now_iso(), "status": "running", "approval": approval, "delivery": "file",
+            "autoRun": auto_run is True,
+            "steps": step_list, "messages": [], "outputs": [], "activity": [], "linkedPrs": [],
+        }
+        if origin:
+            room["origin"] = origin        # 어디서 만들었나(화면·텔레그램·카톡 나와의 채팅) — 카톡 알림이 이 값을 봅니다
+        if isinstance(parent, str) and parent and ID_RE.match(parent):
+            room["parent"] = parent        # 상위 작업방 id (하위 작업방)
+        if subtasks is True:
+            room["subtasks"] = True        # 이 방의 피클1 답에서 jin-subtasks 를 읽습니다
+        if pc_only is True:
+            room["pcOnly"] = True
+        if origin != "반복 예약":
+            note_pr_refs(room, room["request"])         # 요청 글에 PR 주소 · PR #번호가 있으면 같이 남깁니다
+        self._message(room, "관리자", step_list[0]["agent"], room["request"], "request")
+        self._activity(room, "작업방을 만들었어요 (%s%s%s)%s" % (
+            "단계마다 승인" if approval == "each" else "자동 진행",
+            " · 클로드 · 코덱스 단계 자동 실행" if room["autoRun"] else "",
+            " · 이 PC 에서만 — 텔레그램으로 보내지 않음" if room.get("pcOnly") else "",
+            " — %s 에서" % origin if origin else ""))
+        self._start_step(room, step_list[0])
+        doc["rooms"].append(room)
+        return room
 
     def _room(self, doc, room_id):
         return self._find(doc["rooms"], room_id, "작업방")
@@ -583,7 +615,7 @@ class RoomStore:
         with self.lock:
             doc = self._load()
             room = self._room(doc, room_id)
-            accepted = self._accept(room, text, step_no, via)
+            accepted = self._accept(room, text, step_no, via, doc=doc)
             self._save(doc)
             view = self.room_view(room)
         self._kakao_notify(room, accepted)     # 카톡에서 만든 방 + 피클1 답일 때만(한 번)
@@ -620,7 +652,7 @@ class RoomStore:
                 record_swallowed_error("rooms.log", e)
                 pass
 
-    def _accept(self, room, text, step_no, via):
+    def _accept(self, room, text, step_no, via, doc=None):
         if room.get("status") not in ("running", "paused"):
             raise RoomError("room_closed", "끝났거나 중단된 작업방입니다", 409)
         step = self.current(room)
@@ -640,7 +672,7 @@ class RoomStore:
         self._activity(room, "%d단계 %s — %s 답 받음 (%s)" % (step["no"], step["name"], AGENT_NAME.get(agent, agent),
                                                      VIA_LABEL.get(via, via)))
         if room.get("approval") == "auto":
-            self._complete_step(room, step, "자동 진행")
+            self._complete_step(room, step, "자동 진행", doc=doc)
         else:
             step["status"] = "review"
         return {"agent": agent, "step": step["no"], "stepName": step["name"], "text": text, "via": via}
@@ -652,7 +684,7 @@ class RoomStore:
             step = self.current(room)
             if room.get("status") == "stopped" or step is None or step.get("status") != "review":
                 raise RoomError("not_review", "승인을 기다리는 단계가 없습니다", 409)
-            self._complete_step(room, step, "대표 승인")
+            self._complete_step(room, step, "대표 승인", doc=doc)
             self._save(doc)
             return self.room_view(room)
 
@@ -796,7 +828,7 @@ class RoomStore:
                     step["no"], step["name"]))
                 self._save(doc)
                 return "held"
-            accepted = self._accept(room, text, None, "auto")
+            accepted = self._accept(room, text, None, "auto", doc=doc)
             self._save(doc)
         self._kakao_notify(room, accepted)
         return "accepted"
@@ -915,7 +947,7 @@ class RoomStore:
                 received.append(path)
                 if step.get("driveDeliveredRound") == step.get("driveRound", 1):
                     step["driveAppliedRound"] = step["driveDeliveredRound"]
-                got = self._accept(room, text, None, via)
+                got = self._accept(room, text, None, via, doc=doc)
                 if got:
                     accepted.append((room, got))
                 taken += 1
@@ -1029,6 +1061,15 @@ class RoomStore:
         view["statusLabel"] = self._room_label(room)
         view["autoRun"] = room.get("autoRun") is True
         view["pcOnly"] = room.get("pcOnly") is True
+        view["parent"] = room.get("parent") or ""
+        view["subtasks"] = room.get("subtasks") is True
+        children = []
+        for run in (room.get("subtaskRuns") or []):
+            if isinstance(run, dict):
+                for cid in (run.get("children") or []):
+                    if cid not in children:
+                        children.append(cid)
+        view["children"] = children
         view["steps"] = [dict(s, label=STEP_LABEL.get(s.get("status"), s.get("status")),
                               agentName=AGENT_NAME.get(s["agent"], s["agent"])) for s in room.get("steps", [])]
         view["current"] = st["no"] if st else None
@@ -1110,6 +1151,7 @@ class RoomStore:
                         "agentName": AGENT_NAME.get(st["agent"], st["agent"]), "title": room["title"],
                         "paused": room.get("status") == "paused", "startedAt": st.get("startedAt", ""),
                         "pcOnly": room.get("pcOnly") is True,
+                        "subtasks": room.get("subtasks") is True,
                         "rev": st.get("rev", 0), "driveRound": st.get("driveRound", 1),
                         "driveSentAt": st.get("driveSentAt", ""),
                         "requestFile": "data/rooms-inbox/%s.request.md" % self._base(room, st)})
