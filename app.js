@@ -2043,7 +2043,8 @@
       }).join('') + '</select></label>' +
       doc.pending.map(function (j) { return '<p class="order-hint">#' + j.number + ' · ' + esc(j.status) + '</p>'; }).join('') +
       (doc.recent.map(function (j) {
-        var label = '#' + j.number + ' · ' + esc(j.sha.slice(0, 12)) + ' · 지적 ' + j.count + '건';
+        var label = '#' + j.number + ' · ' + esc(j.sha.slice(0, 12)) +
+          (j.count == null ? ' · 원문 확인' : j.count === 0 ? ' · 지적 없음' : ' · 지적 ' + j.count + '건');
         return j.text ? '<details><summary>' + label + '</summary><pre>' + esc(j.text) + '</pre></details>' :
           '<p class="order-hint">' + label + '</p>';
       }).join('') || '<p class="order-hint">아직 검토 결과가 없습니다.</p>') + '</section>';

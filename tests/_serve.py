@@ -56,13 +56,13 @@ if __name__ == "__main__":
         import time
 
         def slow_usage(args, *a, **kw):
-            assert args == ["fake-muse", "usage"]
+            assert args == ["fake-muse", "usage", "--json"]
             with Path("probes").open("a") as calls:
                 calls.write("1")
             end = time.monotonic() + 7
             while not Path("release").exists() and time.monotonic() < end:
                 time.sleep(0.02)
-            return 0, "ready", "", 1
+            return 0, '{"allowance":{}}', "", 1
 
         server.ai_runner.muse_executable = lambda: "fake-muse"
         server.ai_runner.run_cmd = slow_usage

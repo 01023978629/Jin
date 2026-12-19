@@ -49,6 +49,24 @@ def now():
     return datetime.now(KST)
 
 
+def finding_count(answer):
+    lines = [re.sub(r"^\s*(?:[-*+•]|\d+[.)])\s*", "", line.replace("**", "").replace("__", "")).strip()
+             for line in answer.splitlines() if line.strip()]
+    count = sum(bool(re.match(r"^\[(높음|중간|낮음)\]", line)) for line in lines)
+    if count:
+        return count
+    return 0 if len(lines) == 1 and re.fullmatch(r"지적\s*없음[.!]?", lines[0]) else None
+
+
+def waiting_reason(agent):
+    import ai_runner
+    return ai_runner.MUSE_NO_PLAN if agent.get("reason") == ai_runner.MUSE_NO_PLAN else "로그인 필요"
+
+
+def exhausted(job, day):
+    return job.get("date") == day and job["tries"] >= (2 if job.get("first") == day else 1)
+
+
 class Reviews:
     def __init__(self, data, heavy, settings, write):
         self.folder = data / "muse-reviews"
@@ -57,17 +75,35 @@ class Reviews:
         self.lock = threading.RLock()
         self.busy = threading.Lock()
         self.next_poll = 0
+        self.deadline = None
 
-    def load(self):
+    def load(self, at):
         try:
             doc = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {"museReview": DEFAULT.copy(), "jobs": {}, "status": "꺼짐"}
         cfg = doc["museReview"]
-        if cfg["enabled"] and now() >= datetime.fromisoformat(cfg["until"]):
-            cfg["enabled"] = False
-            doc["status"] = "기간 끝"
-            self.write(self.path, doc)
+        if "dailyCalls" not in doc:
+            doc["dailyCalls"] = {doc.pop("date"): doc.pop("calls")} if doc.get("date") else {}
+        if cfg["enabled"]:
+            until = datetime.fromisoformat(cfg["until"])
+            stamp = at.timestamp()
+            last = max(doc.get("observed", 0), doc.get("checked", 0),
+                       (until - timedelta(days=7)).timestamp())
+            mono = time.monotonic()
+            remaining = (until - at).total_seconds()
+            if self.deadline is None:
+                self.deadline = mono + remaining
+            # 1분을 넘는 역행은 재시작 후에도 자동 복구하지 않는다.
+            if stamp < last - 60 or remaining > self.deadline - mono + 60:
+                cfg["enabled"] = False
+                doc["status"] = "시계 확인 필요"
+            elif remaining <= 0 or mono >= self.deadline:
+                cfg["enabled"] = False
+                doc["status"] = "기간 끝"
+            if not cfg["enabled"] or int(stamp) > int(doc.get("observed", 0)):
+                doc["observed"] = max(last, stamp)
+                self.write(self.path, doc)
         return doc
 
     def update(self, patch):
@@ -77,10 +113,13 @@ class Reviews:
                 or not 1 <= patch.get("dailyMax", 3) <= 5):
             raise ValueError("켜기 또는 하루 상한(1~5)을 확인하세요")
         with self.lock:
-            doc = self.load()
+            at = now()
+            doc = self.load(at)
             cfg = doc["museReview"]
             if patch.get("enabled", cfg["enabled"]) != cfg["enabled"]:
-                cfg["until"] = (now() + timedelta(days=7)).isoformat() if patch["enabled"] else ""
+                self.deadline = time.monotonic() + 7 * 86400 if patch["enabled"] else None
+                doc.update(observed=at.timestamp(), checked=0)
+                cfg["until"] = (at + timedelta(days=7)).isoformat() if patch["enabled"] else ""
                 doc["status"] = "확인 대기" if patch["enabled"] else "꺼짐"
                 self.next_poll = 0
             cfg.update(patch)
@@ -88,9 +127,10 @@ class Reviews:
 
     def view(self, pc):
         with self.lock:
-            doc = self.load()
+            at = now()
+            doc = self.load(at)
         cfg = doc["museReview"]
-        left = (datetime.fromisoformat(cfg["until"]) - now()).total_seconds() if cfg["enabled"] else 0
+        left = (datetime.fromisoformat(cfg["until"]) - at).total_seconds() if cfg["enabled"] else 0
         rows = sorted(doc["jobs"].values(), key=lambda j: j["at"], reverse=True)
         recent = []
         for job in rows:
@@ -102,20 +142,20 @@ class Reviews:
                 if len(recent) == 10:
                     break
         return dict(ok=True, museReview=cfg, daysLeft=max(0, math.ceil(left / 86400)),
-                    today=self.today(doc), login=doc.get("login", "미확인"), status=doc["status"],
+                    today=self.today(doc, at), login=doc.get("login", "미확인"), status=doc["status"],
                     recent=recent, pending=[{"number": j["number"], "status": j["status"]}
                                            for j in rows if j["status"] not in ("완료", "보류")][:10])
 
     @staticmethod
-    def today(doc):
-        return doc.get("calls", 0) if doc.get("date") == now().date().isoformat() else 0
+    def today(doc, at):
+        return doc.get("dailyCalls", {}).get(at.date().isoformat(), 0)
 
     def poll(self):
         if time.monotonic() < self.next_poll or not self.busy.acquire(False):
             return
         try:
             with self.lock:
-                if not self.load()["museReview"]["enabled"]:
+                if not self.load(now())["museReview"]["enabled"]:
                     self.next_poll = time.monotonic() + 30
                     self.busy.release()
                     return
@@ -137,26 +177,28 @@ class Reviews:
 
     def status(self, message):
         with self.lock:
-            doc = self.load()
+            at = now()
+            doc = self.load(at)
             if doc["museReview"]["enabled"]:
                 doc["status"] = message
                 self.write(self.path, doc)
 
     def canceled(self):
         with self.lock:
-            doc = self.load()
+            at = now()
+            doc = self.load(at)
             cfg = doc["museReview"]
-            return not cfg["enabled"] or self.today(doc) >= cfg["dailyMax"] or not self.settings()["allow"]
+            return not cfg["enabled"] or self.today(doc, at) >= cfg["dailyMax"] or not self.settings()["allow"]
 
     def check(self):
         import ai_runner
-        import rooms_runner
 
         with self.lock:
-            doc = self.load()
+            at = now()
+            doc = self.load(at)
             if not doc["museReview"]["enabled"]:
                 return
-            stamp = now().timestamp()
+            stamp = at.timestamp()
             if stamp - doc.get("checked", 0) < 600:
                 return
             doc["checked"] = stamp
@@ -166,12 +208,15 @@ class Reviews:
         if self.canceled():
             return self.status("오늘 상한 도달")
         prs = json.loads(gh("list", "--state", "open", "--limit", "100000", "--json", FIELDS))
-        ready = ai_runner.resolve_agent("muse")["ready"]
+        agent = ai_runner.resolve_agent("muse")
+        ready = agent["ready"]
         with self.lock:
-            doc = self.load()
+            at = now()
+            doc = self.load(at)
             if not doc["museReview"]["enabled"]:
                 return
-            doc["login"] = "로그인됨" if ready else "로그인 필요"
+            doc["login"] = "로그인됨" if ready else waiting_reason(agent)
+            day = at.date().isoformat()
             jobs = doc["jobs"]
             eligible = []
             active = set()
@@ -180,21 +225,23 @@ class Reviews:
                     continue
                 active.add(pr["headRefOid"])
                 sha = pr["headRefOid"]
-                job = jobs.setdefault(sha, {"sha": sha, "at": now().isoformat(), "status": "대기"})
+                job = jobs.setdefault(sha, {"sha": sha, "at": at.isoformat(), "status": "대기"})
                 if job["status"] == "완료":
                     continue
                 job["number"] = pr["number"]
-                limit = 2 if job.get("first") == now().date().isoformat() else 1
-                if job.get("date") == now().date().isoformat() and job["tries"] >= limit:
+                if at.timestamp() < job.get("lookupAfter", 0):
+                    job["status"] = "조회 재시도 대기"
+                    continue
+                if exhausted(job, day):
                     job["status"] = "내일 재시도"
                     continue
-                job["status"] = "대기" if ready else "로그인 필요"
+                job["status"] = "대기" if ready else doc["login"]
                 eligible.append(job)
-            doc["jobs"] = {k: j for k, j in jobs.items() if k in active or j.get("tries")}
+            doc["jobs"] = {k: j for k, j in jobs.items() if k in active or j.get("tries") or j.get("lookupAfter")}
             for k, j in doc["jobs"].items():
                 if k not in active and j["status"] != "완료":
                     j["status"] = "보류"
-            doc["status"] = ("로그인 필요" if not ready else
+            doc["status"] = (doc["login"] if not ready else
                              "실행 대기" if eligible else "검토 대기 없음")
             self.write(self.path, doc)
         if not ready or not eligible:
@@ -202,47 +249,132 @@ class Reviews:
         job = min(eligible, key=lambda j: j["at"])
         number, sha = str(job["number"]), job["sha"]
         with self.heavy.slot(self.canceled, lambda msg: self.status(msg or "실행 대기")):
-            diff = gh("diff", number, "--color", "never")
-            pr = json.loads(gh("view", number, "--json", FIELDS + ",title,body"))
-            if not passed(pr) or pr["headRefOid"] != sha or str(pr["number"]) != number:
-                return self.status("PR 변경 · 다음 확인 대기")
-            question = prompt(pr, diff)
-            if not ai_runner.resolve_agent("muse")["ready"]:
+            try:
+                diff = gh("diff", number, "--color", "never")
+                pr = json.loads(gh("view", number, "--json", FIELDS + ",title,body"))
+                if not passed(pr) or pr["headRefOid"] != sha or str(pr["number"]) != number:
+                    return self.status("PR 변경 · 다음 확인 대기")
+                question = prompt(pr, diff)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+                return self.lookup_failed(sha, exc)
+            agent = ai_runner.resolve_agent("muse")
+            if not agent["ready"]:
                 with self.lock:
-                    doc = self.load()
-                    doc["jobs"][sha]["status"] = doc["login"] = "로그인 필요"
-                    self.write(self.path, doc)
-                return self.status("로그인 필요")
-            with tempfile.TemporaryDirectory() as work:
-                with self.lock:
-                    if self.canceled():
-                        return
-                    doc = self.load()
-                    job = doc["jobs"][sha]
-                    day = now().date().isoformat()
-                    tries = job["tries"] if job.get("date") == day else 0
-                    job.setdefault("first", day)
-                    job.update(status="검토 중", date=day, tries=tries + 1, at=now().isoformat())
-                    doc.update(date=day, calls=self.today(doc) + 1, status="검토 중")
-                    self.write(self.path, doc)
-                opts = self.settings()
-                try:
-                    with ai_runner.cli_stall_limit(opts.get("stall")):
-                        result = rooms_runner.execute("muse", question,
-                            ai_runner.normalize_cli_timeout(opts.get("timeout")), work,
-                            model=opts.get("museModel") or "")
-                    answer = result["text"].strip() if result["ok"] else ""
-                except Exception:
-                    answer = ""
-                with self.lock:
-                    doc = self.load()
-                    job = doc["jobs"][sha]
-                    job.update(at=now().isoformat(), status="검토 실패")
-                    if answer:
-                        count = len(re.findall(r"(?m)^[ \t]*(?:[-*] )?\[(?:높음|중간|낮음)\]", answer))
-                        job.update(status="완료", count=count, text=answer)
+                    doc = self.load(now())
+                    doc["jobs"][sha]["status"] = doc["login"] = waiting_reason(agent)
                     if doc["museReview"]["enabled"]:
-                        doc["status"] = job["status"]
+                        doc["status"] = doc["login"]
                     self.write(self.path, doc)
+                return
+            with tempfile.TemporaryDirectory() as work:
+                self.execute(sha, number, question, work)
+
+    def lookup_failed(self, sha, exc):
+        with self.lock:
+            at = now()
+            doc = self.load(at)
+            job = doc["jobs"][sha]
+            day = at.date().isoformat()
+            failures = job["lookupFailures"] if job.get("lookupDate") == day else 0
+            midnight = (at + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            retry = midnight if failures else min(midnight, at + timedelta(minutes=20))
+            job.update(status="조회 실패", at=at.isoformat(), lookupDate=day,
+                       lookupFailures=failures + 1, lookupAfter=retry.timestamp(),
+                       lookupError=type(exc).__name__)
+            if doc["museReview"]["enabled"]:
+                doc["status"] = "조회 실패"
+            self.write(self.path, doc)
+
+    def reserve(self, doc, sha, at, opts):
+        cfg = doc["museReview"]
+        job = doc["jobs"][sha]
+        day = at.date().isoformat()
+        calls = self.today(doc, at)
+        if not cfg["enabled"]:
+            return None
+        if not opts["allow"] or calls >= cfg["dailyMax"] or exhausted(job, day):
+            doc["status"] = ("실제 AI 실행 허용 필요" if not opts["allow"] else
+                             "오늘 상한 도달" if calls >= cfg["dailyMax"] else "내일 재시도")
+            job["status"] = "대기"
+            self.write(self.path, doc)
+            return None
+        previous = job.copy()
+        tries = job["tries"] if job.get("date") == day else 0
+        job.setdefault("first", day)
+        job.update(status="검토 중", date=day, tries=tries + 1, at=at.isoformat())
+        doc["dailyCalls"][day] = calls + 1
+        doc["status"] = "검토 중"
+        self.write(self.path, doc)
+        return day, previous
+
+    @staticmethod
+    def refund(doc, sha, reservation):
+        day, previous = reservation
+        doc["dailyCalls"][day] -= 1
+        doc["jobs"][sha] = dict(previous, status="대기")
+
+    def execute(self, sha, number, question, work):
+        import ai_runner
+        import rooms_runner
+
+        with self.lock:
+            opts = self.settings()
+            at = now()
+            reservation = self.reserve(self.load(at), sha, at, opts)
+        if not reservation:
+            return
+        started = False
+
+        def on_call(account):
+            nonlocal started
+            started = True
+
+        def before_call():
+            nonlocal reservation
+            with self.lock:
+                # 마지막 준비 확인과 프롬프트 저장 도중 설정이나 날짜가 바뀔 수 있다.
+                for _ in range(2):
+                    current = self.settings()
+                    at = now()
+                    doc = self.load(at)
+                    cfg = doc["museReview"]
+                    if not cfg["enabled"] or not current["allow"]:
+                        return False
+                    if at.date().isoformat() == reservation[0]:
+                        return self.today(doc, at) <= cfg["dailyMax"]
+                    self.refund(doc, sha, reservation)
+                    reservation = self.reserve(doc, sha, at, current)
+                    if not reservation:
+                        return False
+                return False
+
+        answer = ""
+        unavailable = ""
+        try:
+            with ai_runner.cli_stall_limit(opts.get("stall")):
+                result = rooms_runner.execute("muse", question,
+                    ai_runner.normalize_cli_timeout(opts.get("timeout")), work,
+                    model=opts.get("museModel") or "", on_call=on_call, before_call=before_call)
+            if result.get("unavailable"):
+                unavailable = waiting_reason(result)
+            answer = result["text"].strip() if result["ok"] else ""
+        except Exception:
+            answer = ""
+        finally:
+            with self.lock:
+                at = now()
+                doc = self.load(at)
+                if not started and reservation:
+                    self.refund(doc, sha, reservation)
+                    if unavailable:
+                        doc["jobs"][sha]["status"] = doc["login"] = unavailable
+                if started:
+                    job = doc["jobs"][sha]
+                    job.update(at=at.isoformat(), status="검토 실패")
                     if answer:
-                        (self.folder / f"PR{number}-{sha[:12]}.md").write_text(answer, encoding="utf-8")
+                        job.update(status="완료", count=finding_count(answer), text=answer)
+                if reservation and doc["museReview"]["enabled"]:
+                    doc["status"] = doc["jobs"][sha]["status"]
+                self.write(self.path, doc)
+        if started and answer:
+            (self.folder / f"PR{number}-{sha[:12]}.md").write_text(answer, encoding="utf-8")
