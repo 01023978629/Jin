@@ -58,7 +58,7 @@ def _run(args, cwd, timeout):
         import ai_runner
     return ai_runner.run_cmd(ai_runner.batch_args(args), cwd, timeout=timeout,
                              env={"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
-                             input_text="", answer_limit=MAX_CHARS + 1)
+                             input_text="", answer_limit=MAX_CHARS + 1, preserve_stdout=True)
 
 
 def status():
@@ -98,7 +98,7 @@ def convert(path):
         cache = DATA / "convert-cache"
         cache.mkdir(parents=True, exist_ok=True)
         # 확장자에 따라 변환기가 달라집니다. 해시를 구한 바로 그 바이트만 넘깁니다.
-        target = cache / (hashlib.sha256(raw).hexdigest() + ext + ".txt")
+        target = cache / (hashlib.sha256(raw).hexdigest() + ext + ".raw.txt")
         try:
             text = target.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -117,7 +117,7 @@ def convert(path):
                 staged.write_bytes(text[:MAX_CHARS + 1].encode("utf-8"))
                 os.replace(staged, target)
         cut = len(text) > MAX_CHARS
-        text = text[:MAX_CHARS] + ("\n(뒤는 잘림)" if cut else "")
+        text = text[:MAX_CHARS].strip() + ("\n(뒤는 잘림)" if cut else "")
         result.update(ok=True, text=text, chars=len(text), truncated=cut)
     except ValueError as exc:
         result["reason"] = str(exc)

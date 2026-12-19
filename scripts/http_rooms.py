@@ -39,8 +39,6 @@ def api_rooms(handler, method, path, ctx):
                     # 이 PC 에서만 다루는 방(손님 글이 든 답장 초안)은 다른 기기에는 없는 방처럼 둡니다.
                     return handler._err(404, "not_found", "없는 작업방입니다: %s" % parts[1])
                 room = _drive_wait(ctx.with_pr_ci(store.detail(parts[1])), ctx.drive)
-                if not handler._this_pc and room.get("attachments"):
-                    room["currentRequest"] = ""
                 if not handler._this_pc and room.get("origin") == "반복 예약":
                     for field in ("messages", "outputs"):
                         room[field] = [dict(entry, text="") for entry in room[field]]

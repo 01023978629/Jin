@@ -290,6 +290,10 @@ class RoomStore:
         doc.setdefault("version", 1)
         doc.setdefault("seq", 0)
         doc.setdefault("rooms", [])
+        # 기존 첨부 방에는 pcOnly가 없을 수 있습니다.
+        for room in doc["rooms"]:
+            if room.get("attachments"):
+                room["pcOnly"] = True
         doc.setdefault("cards", [])
         return doc
 
@@ -492,7 +496,7 @@ class RoomStore:
             }
             if origin:
                 room["origin"] = origin        # 어디서 만들었나(화면·텔레그램·카톡 나와의 채팅) — 카톡 알림이 이 값을 봅니다
-            if pc_only is True:
+            if pc_only is True or attachments:
                 room["pcOnly"] = True
             if origin != "반복 예약":
                 note_pr_refs(room, room["request"])         # 요청 글에 PR 주소 · PR #번호가 있으면 같이 남깁니다
@@ -1161,8 +1165,17 @@ class RoomStore:
                         "pcOnly": room.get("pcOnly") is True,
                         "rev": st.get("rev", 0), "driveRound": st.get("driveRound", 1),
                         "driveSentAt": st.get("driveSentAt", ""),
+                        "hasAttachments": bool(room.get("attachments")),
                         "requestFile": "data/rooms-inbox/%s.request.md" % self._base(room, st)})
         return out
+
+    def drive_request_text(self, item):
+        """현재 회차의 저장 자료를 읽어 드라이브용 표식을 새로 만듭니다."""
+        with self.lock:
+            room = self._room(self._load(), item["room"])
+            if not self.drive_target(room, item):
+                raise RoomError("not_waiting", "요청 단계가 바뀌었습니다", 409)
+            return self._request_text(room, self.current(room))
 
     def mark_drive_sent(self, items):
         """드라이브에 실제로 복사한 요청만 기록합니다. 그 사이 바뀐 단계는 건너뜁니다."""

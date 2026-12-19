@@ -82,6 +82,19 @@ class ConvertTests(unittest.TestCase):
             dc.convert(str(self.source))
             self.assertEqual(run.call_count, 2)
 
+    def test_cli_whitespace_boundary_and_cache(self):
+        for tail in ("", " TAIL", "\nTAIL"):
+            with self.subTest(tail=tail):
+                self.source.write_bytes(tail.encode())
+                code = "import sys; sys.stdout.write('A'*60000 + %r)" % tail
+                with patch.object(dc, "_launcher", return_value=([sys.executable, "-c", code], "test")) as launch:
+                    result = dc.convert(str(self.source))
+                    self.assertTrue(result["ok"], result["reason"])
+                    self.assertEqual(bool(tail), result["truncated"])
+                    self.assertEqual("A" * 60000 + ("\n(뒤는 잘림)" if tail else ""), result["text"])
+                    self.assertEqual(result, dc.convert(str(self.source)))
+                    launch.assert_called_once()
+
     def test_real_cli(self):
         if not dc.status()["ready"]:
             self.skipTest("MarkItDown unavailable")
@@ -115,6 +128,7 @@ class ConvertTests(unittest.TestCase):
             args = (job["room"], job["step"], job["rev"])
             check(rooms_runner.build_prompt(store.auto_claim(*args)))
             self.assertEqual("accepted", store.auto_finish(*args, "검토 완료"))
+        check(store.detail(room["id"])["currentRequest"])
         drive = rooms_drive.PickleDrive(self.data, store)
         folder = self.root / "drive"
         folder.mkdir()
@@ -122,6 +136,14 @@ class ConvertTests(unittest.TestCase):
         drive.tick()
         file, = (folder / rooms_drive.REQUEST_DIR).glob("*.request.md")
         check(file.read_text(encoding="utf-8"), masked=True)
+        with patch.object(drive, "_write_text", wraps=drive._write_text) as write:
+            drive.tick()
+            write.assert_not_called()
+        store.revise(room["id"], "다시 검토")
+        check(store.detail(room["id"])["currentRequest"])
+        drive.tick()
+        revised, = (folder / rooms_drive.REQUEST_DIR).glob("*-r*.request.md")
+        check(revised.read_text(encoding="utf-8"), masked=True)
         self.assertIn(number, store.detail(room["id"])["currentRequest"])
 
 

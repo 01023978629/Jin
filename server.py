@@ -1864,7 +1864,9 @@ def rooms_for_others(doc):
 
     휴대폰 공기계 답장 초안 방은 요청 글에 손님이 보낸 글이 들어 있어서, 텔레그램에서와 마찬가지로 없는 방처럼 둡니다."""
     shown = [r for r in doc.get("rooms", []) if not r.get("pcOnly")]
+    hidden = {r["id"] for r in doc.get("rooms", []) if r.get("pcOnly")}
     return dict(doc, rooms=shown,
+                cards=[c for c in doc.get("cards", []) if c.get("roomId") not in hidden],
                 pendingApprovals=sum(1 for r in shown if r.get("needsApproval")),
                 waiting=sum(1 for r in shown if r.get("waiting")))
 

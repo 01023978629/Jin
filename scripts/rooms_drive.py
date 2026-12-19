@@ -413,15 +413,19 @@ class PickleDrive:
         copied = 0
         sent = []
         for base, item in waiting.items():
+            dest = req_dir / (base + ".request.md")
+            # base는 방·단계·수정 회차별로 다르고 새 회차는 driveSentAt이 초기화됩니다.
+            if item.get("hasAttachments") and item.get("driveSentAt") and dest.is_file():
+                continue
             try:
-                text = self._request_text(item)
+                text = (self.rooms.drive_request_text(item) if item.get("hasAttachments")
+                        else self._request_text(item))
             except Exception:                       # noqa: BLE001 — 사이에 답이 와서 단계가 넘어갔을 수 있습니다
                 continue
             text = rewrite_answer_hint(mask_copy(text), base)
             text = "피클 AI 와 레몬 AI 가 협업 중이니, 이 일은 피클과 레몬 둘 다 함께 하세요(피클이 나누고 레몬도 실제로 맡아 하기).\n" + text
             if not text.endswith("\n"):
                 text += "\n"
-            dest = req_dir / (base + ".request.md")
             if not self._same(dest, text):
                 self._write_text(dest, text)
                 copied += 1

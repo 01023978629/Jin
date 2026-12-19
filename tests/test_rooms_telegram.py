@@ -83,6 +83,26 @@ class TelegramRelayTest(unittest.TestCase):
     def texts(self, chat_id=PHONE):
         return [t for c, t, _ in self.tg.sent if c == chat_id]
 
+    def test_attachment_never_relayed(self):
+        self.pair()
+        docs = [dict(name="sample.txt", text="SAMPLE-ONLY", chars=11, truncated=False)]
+        room = self.store.create_room("자료", steps=[dict(name="검토", agent="pickle2")], attachments=docs)
+        rid = room["id"]
+        self.assertTrue(room["pcOnly"])
+        self.assertEqual(0, self.relay.sync_outbox())
+        with self.assertRaises(RoomError):
+            self.relay.store.request_text(rid, 1)
+        self.store.submit_answer(rid, "SAMPLE-ONLY")
+        self.assertEqual(0, self.relay.sync_outbox())
+        with self.assertRaises(RoomError):
+            self.relay.store.approve(rid)
+        self.store.approve(rid)
+        self.assertEqual(0, self.relay.sync_outbox())
+        self.assertEqual([], self.relay.store.answered_rooms())
+        with self.assertRaises(RoomError):
+            self.relay.store.answer(rid)
+        self.assertNotIn("SAMPLE-ONLY", str(self.tg.sent))
+
     def test_token_is_validated_and_never_shown(self):
         with self.assertRaises(RoomError):
             self.relay.set_token("not-a-token")
