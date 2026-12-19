@@ -65,6 +65,11 @@ class AccountSelectionTest(unittest.TestCase):
             "promo": "codex", "p": "none", "x" * 32: "codex3", "x" * 33: "claude",
             "": "codex", 42: "codex2", "lead": "unknown", "field": ["codex2"],
         }), {"promo": "codex", "p": "none", "x" * 32: "codex3"})
+        # 뮤즈는 메타 팀뿐 아니라 어느 팀에든 배정할 수 있습니다.
+        self.assertEqual(ai_runner.normalize_agent_accounts({
+            "lead": "muse", "promo": "muse", "meta": "muse", "field": "codex2",
+        }), {"lead": "muse", "promo": "muse", "meta": "muse", "field": "codex2"})
+        self.assertEqual(ai_runner.account_for("promo", "코덱스1", {"promo": "muse"}), "muse")
 
 
 class RunnerAccountTest(unittest.TestCase):
@@ -281,13 +286,21 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
             self.runtime.write_text(json.dumps({"settings": {"museModel": bad}}), encoding="utf-8")
             self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["museModel"], "")
 
-    def test_muse_model_and_room_only_account(self):
+    def test_muse_model_and_any_team_account(self):
         for model in ("meta/example-1.0", ""):
             status, doc = self.srv.json(AGENT_SETTINGS, "POST", {"museModel": model})
             self.assertEqual((status, doc["museModel"]), (200, model))
             self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["museModel"], model)
-        for bad in ({"museModel": "%bad%"}, {"agentAccounts": {"lead": "muse"}}):
-            self.assertEqual(self.srv.json(AGENT_SETTINGS, "POST", bad)[0], 400)
+        self.assertEqual(self.srv.json(AGENT_SETTINGS, "POST", {"museModel": "%bad%"})[0], 400)
+        # 뮤즈를 메타가 아닌 일반 팀에도 배정할 수 있습니다.
+        status, doc = self.srv.json(AGENT_SETTINGS, "POST", {"agentAccounts": {"lead": "muse"}})
+        self.assertEqual(status, 200, doc)
+        self.assertEqual(doc["agentAccounts"], dict(DEFAULT_ACCOUNTS, lead="muse"))
+        self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["agentAccounts"]["lead"], "muse")
+        self.assertEqual(
+            json.loads(self.runtime.read_text(encoding="utf-8"))["settings"]["agentAccounts"]["lead"], "muse")
+        self.assertEqual(self.srv.json(AGENT_SETTINGS, "POST", {"agentAccounts": {"lead": "codex"}})[0], 200)
+        self.assertEqual(self.srv.json(AGENT_SETTINGS)[1]["agentAccounts"]["lead"], "codex")
 
     def test_get_defaults_and_account_status(self):
         status, doc = self.srv.json(AGENT_SETTINGS)

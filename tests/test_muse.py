@@ -1,4 +1,4 @@
-"""뮤즈 작업방 전용 실행. 실제 계정이나 CLI는 쓰지 않습니다."""
+"""뮤즈 작업방 · 코딩 루프 실행. 실제 계정이나 CLI는 쓰지 않습니다."""
 import os
 from pathlib import Path
 import sys
@@ -147,9 +147,132 @@ class MuseTest(unittest.TestCase):
 
     def test_no_customer_drafts_or_automatic_assignments(self):
         self.assertNotIn("muse", droidpod_link.DRAFT_AGENTS)
-        self.assertEqual(ai_runner.account_for("lead", "클로드", {"lead": "muse"}), "claude")
+        self.assertEqual(ai_runner.account_for("lead", "클로드", {"lead": "muse"}), "muse")
+        self.assertEqual(ai_runner.account_for("lead", "클로드", {"lead": "codex"}), "codex")
         self.assertEqual(ai_runner.account_for("meta"), "muse")
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ai_runner, "resolve_agent") as resolve:
-            result = ai_runner._make_pass(Path(tmp), "Jin", "점검", account="muse", allow_live=True)
-            resolve.assert_not_called()
-            self.assertEqual(result["mode"], "local-check")
+
+    def test_any_team_can_be_assigned_muse(self):
+        saved = {"lead": "muse", "promo": "muse", "field": "codex2", "review": "codex3",
+                 "meta": "muse", "publish": "none"}
+        self.assertEqual(ai_runner.normalize_agent_accounts(saved), saved)
+        self.assertEqual(ai_runner.account_for("promo", "코덱스1", saved), "muse")
+
+    def test_make_pass_runs_muse_cli_with_prompt_file_and_model(self):
+        agent = dict(account="muse", cli="muse", exe="fake-muse", ready=True, label="뮤즈", env={}, reason="")
+        seen = {}
+
+        def fake(args, cwd, **kwargs):
+            seen["args"], seen["kwargs"] = args, kwargs
+            prompt_path = Path(args[args.index("--prompt-file") + 1])
+            seen["prompt"] = prompt_path.read_bytes()
+            seen["promptPath"] = prompt_path
+            return 0, "뮤즈 작업 완료", "", 1500
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ai_runner, "resolve_agent", return_value=agent), \
+                patch.object(ai_runner, "_git_snapshot", return_value={}), \
+                patch.object(ai_runner, "_python_files", return_value=[]), \
+                patch.object(ai_runner, "run_cmd", side_effect=fake):
+            make = ai_runner._make_pass(Path(tmp), "Jin", "점검 지시", allow_live=True,
+                                        account="muse", muse_model="meta/example-1.0")
+            self.assertFalse(seen["promptPath"].exists())
+        args, kwargs = seen["args"], seen["kwargs"]
+        self.assertEqual(args[:2], ["fake-muse", "exec"])
+        self.assertEqual(args[args.index("--workspace") + 1], tmp)
+        self.assertIn("점검 지시", seen["prompt"].decode("utf-8"))
+        self.assertEqual(kwargs["input_text"], "")
+        # 코딩 루프는 작업 폴더에 쓰고 명령을 돌릴 수 있게 두지만 웹 도구는 끈다.
+        self.assertNotIn("--disable-write", args)
+        self.assertNotIn("--disable-shell", args)
+        for option in ("--disable-web-tools", "--disable-request-user-input", "--disable-reminders",
+                       "--no-foreign-personal-context", "--no-session-log"):
+            self.assertIn(option, args)
+        self.assertEqual(args[args.index("--approval-mode") + 1], "never")
+        self.assertEqual(args[args.index("--max-model-steps") + 1], str(ai_runner.MUSE_CODE_MAX_STEPS))
+        self.assertGreater(ai_runner.MUSE_CODE_MAX_STEPS, ai_runner.MUSE_READ_MAX_STEPS)
+        self.assertEqual(args[-2:], ["--model", "meta/example-1.0"])
+        self.assertEqual((make["mode"], make["cli"], make["accountLabel"], make["exitCode"]),
+                         ("live-cli", "muse", "뮤즈", 0))
+        self.assertIn("뮤즈(muse)", make["summary"])
+        self.assertIn("성공", make["summary"])
+        self.assertIn("뮤즈 작업 완료", make["stdout"])
+
+    def test_make_pass_muse_default_model_and_off_switch(self):
+        agent = dict(account="muse", cli="muse", exe="fake-muse", ready=True, label="뮤즈", env={}, reason="")
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ai_runner, "resolve_agent", return_value=agent), \
+                patch.object(ai_runner, "_git_snapshot", return_value={}), \
+                patch.object(ai_runner, "_python_files", return_value=[]), \
+                patch.object(ai_runner, "run_cmd", return_value=(0, "ok", "", 5)) as run:
+            make = ai_runner._make_pass(Path(tmp), "Jin", "점검", allow_live=True, account="muse")
+        self.assertEqual(make["mode"], "live-cli")
+        args = run.call_args.args[0]
+        self.assertNotIn("--model", args)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ai_runner, "resolve_agent") as resolve, \
+                patch.object(ai_runner, "_git_snapshot", return_value={"changed": []}), \
+                patch.object(ai_runner, "_python_files", return_value=[]), \
+                patch.object(ai_runner, "run_cmd") as run:
+            make = ai_runner._make_pass(Path(tmp), "Jin", "점검", allow_live=False, account="muse")
+        resolve.assert_not_called()
+        run.assert_not_called()
+        self.assertEqual((make["mode"], make["cli"]), ("local-check", ""))
+        self.assertIn(ai_runner.CLI_DISABLED_MESSAGE, make["stdout"])
+
+    def test_make_pass_muse_unavailable_stays_local_check(self):
+        for reason in ("뮤즈 코드가 설치돼 있지 않아요", ai_runner.MUSE_LOGIN, ai_runner.MUSE_NO_PLAN):
+            agent = {"account": "muse", "label": "뮤즈", "cli": "muse", "exe": "", "env": {},
+                     "ready": False, "reason": reason}
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(ai_runner, "resolve_agent", return_value=agent) as resolve, \
+                    patch.object(ai_runner, "_git_snapshot", return_value={"changed": []}), \
+                    patch.object(ai_runner, "_python_files", return_value=[]), \
+                    patch.object(ai_runner, "run_cmd") as run:
+                make = ai_runner._make_pass(Path(tmp), "Jin", "점검", allow_live=True, account="muse")
+            resolve.assert_called_once_with("muse")
+            run.assert_not_called()
+            self.assertEqual((make["mode"], make["cli"]), ("local-check", ""))
+            self.assertIn(reason, make["stdout"])
+
+    def test_coding_loop_runs_muse_assigned_to_general_team(self):
+        agent = {"account": "muse", "label": "뮤즈", "cli": "muse", "exe": "fake-muse",
+                 "env": {}, "ready": True, "reason": ""}
+        calls = []
+
+        def fake(args, cwd, **kwargs):
+            calls.append((args, kwargs))
+            return 0, "고쳤습니다", "", 900
+
+        review = {"phase": "review", "label": "2 · 검토하기", "ok": True, "exitCode": 0,
+                  "durationMs": 5, "issues": [], "issues_found": 0, "tests_passed": 0,
+                  "tests_total": 0, "tests_ok": True, "checks": [], "stdout": "", "stderr": "",
+                  "diffStat": "", "gitStatus": "", "changed": [], "clean": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            base, repo = Path(tmp), Path(tmp) / "repo"
+            repo.mkdir()
+            account = ai_runner.account_for("promo", "코덱스1", {"promo": "muse"})
+            with patch.multiple(
+                    ai_runner, RUNS_DIR=base / "runs", repo_path=lambda name: repo,
+                    make_worktree=lambda path, r, rid: {"ok": True, "path": path, "branch": "b",
+                                                        "base": "x", "label": "l"},
+                    finish_worktree=lambda path, wt: {"used": True, "ok": True}), \
+                    patch.object(ai_runner, "resolve_agent", return_value=agent) as resolve, \
+                    patch.object(ai_runner, "_review_pass", return_value=dict(review)), \
+                    patch.object(ai_runner, "_git_snapshot", return_value={}), \
+                    patch.object(ai_runner, "_python_files", return_value=[]), \
+                    patch.object(ai_runner, "run_cmd", side_effect=fake):
+                doc = ai_runner.run(kind="coding", repo="Jin", text="점검 고치기", executor="promo",
+                                    executor_who="코덱스1", account=account, allow_live=True,
+                                    loop={"enabled": True, "maxRounds": 1}, muse_model="meta/example-1.0")
+        resolve.assert_called_once_with("muse")
+        self.assertEqual(len(calls), 1)
+        args, kwargs = calls[0]
+        self.assertEqual(args[:2], ["fake-muse", "exec"])
+        self.assertEqual(args[-2:], ["--model", "meta/example-1.0"])
+        self.assertEqual(kwargs["input_text"], "")
+        make = doc["loop"]["rounds"][0]["make"]
+        self.assertEqual((make["mode"], make["cli"], make["account"]), ("live-cli", "muse", "muse"))
+        self.assertEqual((doc["account"], doc["mode"]), ("muse", "t3-loop"))
+        self.assertEqual(doc["loop"]["roundsRun"], 1)
+        self.assertTrue(doc["ok"], doc["summary"])
