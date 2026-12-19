@@ -260,7 +260,7 @@ SOURCE_MARKERS = [
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
 DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
-             ("data", "rooms-work"), ("data", "backups")}                              # 실행 상세 · 상태 백업은 정적으로 내보내지 않음
+             ("data", "rooms-work"), ("data", "backups"), ("data", "install-logs")}
 DENY_NAMES = {".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
               "keeper-hold.local.json", "keeper-state.local.json", "keeper.log", "keeper.lock",
@@ -282,6 +282,8 @@ def static_blocked(parts):
     if bare and bare[0] in DENY_TOP:
         return 403, "forbidden", "원천 자료(sources/)는 서버가 내보내지 않습니다"
     if len(bare) >= 2 and (bare[0], bare[1]) in DENY_DIRS:
+        if (bare[0], bare[1]) == ("data", "install-logs"):
+            return 403, "forbidden", "설치 시험 기록은 정적 파일로 내보내지 않습니다"
         if (bare[0], bare[1]) == ("data", "backups"):
             return 403, "forbidden", "상태 백업은 정적 파일로 내보내지 않습니다"
         return 403, "forbidden", "실행 상세는 API(/api/runs)로만 읽습니다"

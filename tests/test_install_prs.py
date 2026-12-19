@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -9,6 +11,10 @@ from unittest.mock import Mock
 from scripts import install_prs as helper
 
 PRS = [("46", "a" * 40), ("47", "b" * 40)]
+PASS = "Ran 2 tests in 0.012s\n\nOK\n"
+FAIL = ("FAIL: test_a (test_one.C.test_a)\nERROR: test_b (test_two.D)\n"
+        "Ran 2 tests in 0.023s\n\nFAILED (failures=1, errors=1)\n")
+NAMES = ["test_one.C.test_a", "test_two.D.test_b"]
 
 
 class Fake:
@@ -20,6 +26,8 @@ class Fake:
         self.changed = self.bad_sha = self.dead = False
         self.restarts = 0
         self.doctor_fail = 0
+        self.outputs = []
+        self.tests = []
 
     def __call__(self, *args, cwd, encoding=None, launch=None):
         cmd = " ".join(args)
@@ -61,8 +69,10 @@ class Fake:
                 if self.restarts == 1 and self.dead:
                     return json.dumps({"ok": False, "message": "exit", "launch": {"exe": "test"}})
             return '{"ok":true}'
-        if args[0] == "py":
-            self.calls[-1] += " " + encoding
+        if args[:3] == (sys.executable, "-m", "unittest"):
+            self.tests.append((encoding, *args[3:]))
+            output = self.outputs.pop(0) if self.outputs else PASS
+            return subprocess.CompletedProcess(args, int("FAILED" in output), "", output)
         return ""
 
     def api(self, name):
@@ -106,20 +116,88 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(any("worktree" in c for c in self.fake.calls))
 
     def test_failed_tests_clean_up(self):
-        self.fake.fail = "py -3"
-        self.assertFalse(self.execute()["ok"])
+        self.fake.outputs = [PASS, "early\n" + "line\n" * 201 + "token=private-value\n" + FAIL,
+                             "다시 실패\n" + FAIL]
+        result = self.execute()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["failedTests"], NAMES)
+        self.assertEqual(len(self.fake.tests), 3)
+        self.assertEqual(self.fake.tests[-1], ("cp949", *NAMES))
+        path = Path(result["testLog"])
+        self.assertEqual(path.parent, self.root / "data/install-logs")
+        log = path.read_text(encoding="utf-8")
+        self.assertIn("다시 실패", log)
+        self.assertIn("ERROR: test_b", log)
+        self.assertNotIn("early", log)
+        self.assertNotIn("private-value", log)
         self.assertTrue(self.fake.calls[-1].startswith("git worktree remove"))
         self.assertEqual(self.fake.remote, "old")
+
+    def test_flaky_retry(self):
+        self.fake.outputs = [FAIL, PASS, PASS]
+        result = self.execute()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.fake.tests, [("utf-8", "discover", "-s", "tests"),
+                                           ("utf-8", *NAMES), ("cp949", "discover", "-s", "tests")])
+        self.assertIn("흔들린 시험 2개 (" + ", ".join(NAMES) + ")", result["warnings"][0])
+        self.assertTrue(Path(result["testLog"]).is_file())
+
+    def test_partial_failure_list_stops(self):
+        self.fake.outputs = [FAIL.replace("test_b (test_two.D)", "setUpModule (test_two)")]
+        self.assertFalse(self.execute()["ok"])
+        self.assertEqual(len(self.fake.tests), 1)
+
+    def test_skipped_retry_stops(self):
+        self.fake.outputs = [FAIL, PASS.replace("OK", "OK (skipped=1)")]
+        self.assertFalse(self.execute()["ok"])
+        self.assertEqual(len(self.fake.tests), 2)
+
+    def test_retry_all_even_when_json_truncated(self):
+        names = [f"test_m.C.test_{i}" for i in range(21)]
+        headers = "".join(f"FAIL: test_{i} (test_m.C)\n" for i in range(21))
+        self.fake.outputs = [headers + "Ran 21 tests in 1.0s\nFAILED (failures=21)",
+                             "Ran 21 tests in 0.2s\nOK"]
+        result = self.execute()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["failedTests"], names[:20])
+        self.assertEqual(self.fake.tests[1], ("utf-8", *names))
+
+    def test_stack_conflict(self):
+        self.fake.fail = "git merge --no-edit --no-gpg-sign " + PRS[1][1]
+        result = self.execute()
+        self.assertFalse(result["ok"])
+        self.assertIn("PR #47", result["message"])
+        self.assertFalse(self.fake.tests)
+        self.assertEqual(self.fake.remote, "old")
+        self.assertTrue(self.fake.calls[-1].startswith("git worktree remove"))
 
     def test_stack(self):
         result = self.execute()
         self.assertTrue(result["ok"], result)
-        self.assertEqual([c.split()[-1] for c in self.fake.calls if c.startswith("py ")],
-                         ["utf-8", "cp949"] * 2)
+        self.assertEqual(self.fake.tests, [(enc, "discover", "-s", "tests") for enc in ("utf-8", "cp949")])
+        merges = [i for i, c in enumerate(self.fake.calls) if c.startswith("git merge ")]
+        self.assertEqual(len(merges), 2)
+        self.assertLess(merges[-1], self.fake.calls.index(sys.executable + " -m unittest discover -s tests"))
+        for enc in ("utf-8", "cp949"):
+            self.assertIn(f"{enc} 전체 시험 2개 · 0.012초 · 통과", result["steps"])
+        self.assertNotIn("testLog", result)
         self.assertEqual([c for c in self.fake.calls if c.startswith(("gh pr edit", "gh pr ready", "gh pr merge"))],
                          ["gh pr ready 46", "gh pr merge 46 --merge --match-head-commit " + "a" * 40,
                           "gh pr edit 47 --base main", "gh pr ready 47",
                           "gh pr merge 47 --merge --match-head-commit " + "b" * 40])
+
+    def test_retry_imports_discovered_module(self):
+        tests = self.root / "tests"
+        tests.mkdir()
+        (tests / "test_sample.py").write_text(
+            "import unittest\nclass Sample(unittest.TestCase):\n"
+            "    def test_one(self): self.fail('기록')\n"
+            "    def test_other(self): pass\n", encoding="utf-8")
+        proc = helper.run(sys.executable, "-m", "unittest", "test_sample.Sample.test_one",
+                          cwd=self.root, encoding="cp949")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("기록", proc.stderr)
+        self.assertEqual(helper.failed_tests(proc.stderr), (["test_sample.Sample.test_one"], True))
 
     def test_merge_failure(self):
         self.fake.fail = "gh pr merge 47"
