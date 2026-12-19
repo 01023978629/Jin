@@ -127,11 +127,26 @@
       var review = defaults.find(function (t) { return t.id === 'review'; });
       teams.splice(publish ? teams.indexOf(publish) : teams.length, 0, JSON.parse(JSON.stringify(review)));
     }
+    var oldShift = {
+      lead: '한도 70%에서 코덱스1·2 사이를 오가며 남은 일을 인계받습니다',
+      promo: '70%에서 총괄(클로드)로 교대 · 매일 00:00 리셋',
+      field: '70%에서 총괄(클로드)로 교대 · 매일 00:00 리셋'
+    };
+    teams.forEach(function (team) {
+      if (oldShift[team.id] && team.shift === oldShift[team.id]) {
+        team.shift = defaults.find(function (t) { return t.id === team.id; }).shift;
+      }
+    });
+    var current = defaults.find(function (t) { return t.id === 'publish'; });
     if (publish && (!publish.who || publish.who === '피클')) {
-      var current = defaults.find(function (t) { return t.id === 'publish'; });
       publish.who = current.who;
-      publish.desc = current.desc;
+      if (!publish.desc || publish.desc === '하루 실행 기록을 모아 마감 점검을 하고 다음 날 예약을 챙깁니다. 바깥으로 게시하거나 보내는 일은 하지 않습니다.') {
+        publish.desc = current.desc;
+      }
     }
+    (state.queue || []).forEach(function (item) {
+      if (item.team === 'publish' && item.status === '대기' && item.who === '피클') item.who = current.who;
+    });
   }
 
   function loadState() {
@@ -1057,6 +1072,9 @@
         return '<span class="shift-block ' + esc(b.tone || 'live') + (w < 7 ? ' tight' : '') + '" style="left:' + left.toFixed(2) + '%;width:' + w.toFixed(2) + '%" ' +
           'title="' + esc(b.start + '~' + b.end + ' ' + b.label) + '"><em>' + esc(b.label) + '</em><small>' + esc(b.start) + '</small></span>';
       }).join('');
+      if (!blocks && lane.team === 'review') {
+        blocks = '<span class="shift-unscheduled">고정 시간 없음 · 요청 시 검토</span>';
+      }
       return '<div class="shift-lane">' +
         '<button class="shift-who" data-act="team-open" data-id="' + esc(lane.team) + '">' +
           '<i class="dot ' + esc(lane.team) + '"></i><b>' + esc(team.who || team.name) + '</b><small>' + esc(team.short || '') + '</small>' +

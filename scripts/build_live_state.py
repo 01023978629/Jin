@@ -457,6 +457,8 @@ def build(sources, anchor, now, public=True, data_dir=None):
                 {"start": "06:00", "end": "09:00", "label": "PC 진단", "tone": "live"},
                 {"start": "09:00", "end": "18:00", "label": "코딩 · 테스트", "tone": "live"},
                 {"start": "18:00", "end": "21:00", "label": "PR · 검사", "tone": "live"}]},
+            {"team": "review", "blocks": [
+                {"start": "09:00", "end": "18:00", "label": "교차 검토 · 사본 시험", "tone": "live"}]},
             {"team": "publish", "blocks": [
                 {"start": "21:00", "end": "24:00", "label": "기록 정리 · 내일 예약", "tone": "live"}]},
         ],

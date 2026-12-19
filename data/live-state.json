@@ -664,6 +664,17 @@
     ]
    },
    {
+    "team": "review",
+    "blocks": [
+     {
+      "start": "09:00",
+      "end": "18:00",
+      "label": "교차 검토 · 사본 시험",
+      "tone": "live"
+     }
+    ]
+   },
+   {
     "team": "publish",
     "blocks": [
      {
