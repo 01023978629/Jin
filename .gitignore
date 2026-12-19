@@ -4,6 +4,11 @@ sources/
 
 # 로컬 백엔드(server.py)가 만드는 런타임 파일 — 이 PC에서만 쓰는 값입니다.
 data/runtime-state.json
+data/keeper-hold.local.json
+data/keeper-state.local.json
+data/keeper.log
+data/keeper.lock
+data/hub-*.lock
 data/command-queue.json
 data/server-logs.json
 data/.live-state.next.json

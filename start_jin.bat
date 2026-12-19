@@ -14,7 +14,7 @@ if not defined PY (
   exit /b 1
 )
 
-"%PY%" %PY_ARGS% -B server.py --port 8765 --open
+"%PY%" %PY_ARGS% -B "%~dp0server.py" --port 8765 --open
 if errorlevel 1 (
   echo Jin could not start. See the message above.
   pause

@@ -26,7 +26,9 @@ function Get-JinHealth {
     return $h
 }
 
+$keeperLock = $null
 try {
+    . (Join-Path $PSScriptRoot 'keeper_hold.ps1')
     $result.oldPid = Get-JinListener
     while ($true) {
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($result.oldPid)"
@@ -51,11 +53,22 @@ try {
         $result.message = 'WhatIf: would restart Jin.'
         $result.startedAt = $health.startedAt
     } elseif ($PSCmdlet.ShouldProcess("Jin on port $Port", 'Restart')) {
-        Stop-Process -Id $result.oldPid
-        Wait-Process -Id $result.oldPid -Timeout 5 -ErrorAction SilentlyContinue
-        if (Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
-            throw 'Port still in use.'
+        $keeperLock = Enter-JinKeeperLock
+        if ((Get-JinListener) -ne $result.oldPid) { throw 'Listener changed.' }
+        $health = Get-JinHealth
+        if ([DateTimeOffset]::Parse($health.startedAt) -ne $before -or $health.syncing -or
+            $health.scheduler.running -or $health.worker.current -or $health.queue.active) {
+            throw 'Jin changed or is busy.'
         }
+        $token = [guid]::NewGuid().ToString()
+        $holdStream = New-JinHold 'restart' $token
+        try {
+            Stop-Process -Id $result.oldPid
+            Wait-Process -Id $result.oldPid -Timeout 5 -ErrorAction SilentlyContinue
+            if (Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
+                throw 'Port still in use.'
+            }
+        } finally { $holdStream.Dispose() }
         if ($CaptureLaunch) {
             $result.launch = @{exe=$proc.ExecutablePath; command=$proc.CommandLine}
         }
@@ -73,6 +86,7 @@ try {
             Start-Sleep -Milliseconds 500
         }
         if (!$result.startedAt) { throw 'Startup timed out.' }
+        Complete-JinRestart $token
         $result.Remove('launch')
         $result.message = 'Restarted Jin.'
     } else { throw 'Cancelled.' }
@@ -80,6 +94,8 @@ try {
 } catch {
     $result.message = $_.Exception.Message
     if ($child -and !$child.HasExited) { $result.Remove('launch') }
+} finally {
+    if ($keeperLock) { $keeperLock.Dispose() }
 }
 $result.waitedSec = [int]$timer.Elapsed.TotalSeconds
 $result | ConvertTo-Json -Compress

@@ -464,6 +464,16 @@ def _health_part(health, key):
     return part if isinstance(part, dict) else None
 
 
+def check_keeper():
+    if sys.platform != "win32":
+        return _row("keeper", "지킴이 등록", SKIP, "Windows 전용")
+    rc, _, _ = _run(["schtasks.exe", "/Query", "/TN", "JinKeeper"])
+    if rc:
+        return _row("keeper", "지킴이 등록", WARN, "JinKeeper 미등록 또는 조회 실패",
+                    r"scripts\register_task.ps1 -Keeper 로 등록하세요")
+    return _row("keeper", "지킴이 등록", OK, "JinKeeper 등록됨")
+
+
 def check_port(port):
     status, body = _http_get("http://127.0.0.1:%d/api/health" % port)
     if status == 200 and "local-backend" in body:
@@ -527,6 +537,7 @@ def run_checks(port=8765):
         check_kakaobot(),
         check_pickle_drive(health),
         check_watchdog(health),
+        check_keeper(),
         check_briefing(health),
         check_backup(),
         check_write(),
