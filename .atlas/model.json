@@ -91,7 +91,8 @@
                   "scripts/http_rooms.py",
                   "scripts/rooms_mcp.py",
                   "scripts/rooms_runner.py",
-                  "scripts/linked_prs.py"
+                  "scripts/linked_prs.py",
+                  "scripts/doc_convert.py"
                 ]
               },
               {
@@ -180,8 +181,24 @@
                 "paths": [
                   "scripts/doctor.py",
                   "scripts/error_log.py",
-                  "scripts/console.py",
                   "scripts/state_backup.py"
+                ]
+              },
+              {
+                "id": "atlas",
+                "name": "코드 지도",
+                "summary": "저장소의 파일과 연결 관계를 지도로 만들어요",
+                "paths": [
+                  "scripts/atlas_map.py"
+                ]
+              },
+              {
+                "id": "tools",
+                "name": "공통 도구",
+                "summary": "콘솔 출력 등 여러 기능에서 쓰는 도구를 모아요",
+                "paths": [
+                  "scripts/console.py",
+                  "scripts/*.py"
                 ]
               },
               {
@@ -204,7 +221,8 @@
                       "tests/test_dots_pickle_agents.py",
                       "tests/test_josa.py",
                       "tests/test_room_pr_http.py",
-                      "tests/test_room_pr_link.py"
+                      "tests/test_room_pr_link.py",
+                      "tests/test_doc_convert.py"
                     ]
                   },
                   {
@@ -275,6 +293,16 @@
                       "tests/test_settings_switches.py",
                       "tests/test_static_guard.py",
                       "tests/test_ux_flow.py"
+                    ]
+                  },
+                  {
+                    "id": "test-other",
+                    "name": "코드 지도와 기타 시험",
+                    "summary": "코드 지도와 새로 추가한 기능을 확인해요",
+                    "quiet": true,
+                    "paths": [
+                      "tests/test_atlas_map.py",
+                      "tests/test_*.py"
                     ]
                   }
                 ],
@@ -614,6 +642,10 @@
     "tests/test_server_split.py": "요청 처리와 접근 제한 시험",
     "tests/test_settings_switches.py": "설정 스위치 적용 시험",
     "tests/test_static_guard.py": "비공개 파일 접근 차단 시험",
-    "tests/test_ux_flow.py": "화면 조작과 서버 동작 연결 시험"
+    "tests/test_ux_flow.py": "화면 조작과 서버 동작 연결 시험",
+    "scripts/doc_convert.py": "첨부 변환",
+    "tests/test_doc_convert.py": "작업방 첨부 변환 시험",
+    "scripts/atlas_map.py": "코드 지도를 만들고 생성 상태를 알려줘요",
+    "tests/test_atlas_map.py": "지도 생성과 PC 접근 제한 시험"
   }
 }

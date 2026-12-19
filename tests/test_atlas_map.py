@@ -55,8 +55,91 @@ class AtlasTest(unittest.TestCase):
         self.model.write_text("{")
         failure = atlas_map.rebuild(self.root)
         self.assertTrue(failure["ready"])
-        self.assertTrue(failure["reason"])
+        self.assertIn("모델", failure["reason"])
         self.assertEqual(atlas_map.status(self.root), failure)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js 필요")
+    def test_first_build_and_new_file_groups(self):
+        self.folder.rmdir()
+        self.git("init", "-q")
+        shutil.copyfile(ROOT / ".gitignore", self.root / ".gitignore")
+        shutil.copytree(ROOT / "vendor/atlas", self.root / "vendor/atlas")
+        shutil.copyfile(ROOT / ".atlas/model.json", self.model)
+        expected = {"scripts/atlas_map.py": "atlas", "tests/test_atlas_map.py": "test-other",
+                    "scripts/doc_convert.py": "rooms", "tests/test_doc_convert.py": "test-room",
+                    "scripts/new.py": "tools", "tests/test_new.py": "test-other",
+                    "scripts/keeper.py": "keeper", "tests/test_rooms.py": "test-room"}
+        for name in [*expected, "outside.py"]:
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        self.git("add", ".")
+        self.git("-c", "user.name=Demo", "-c", "user.email=demo@example.invalid",
+                 "commit", "-qm", "first")
+        info = atlas_map.rebuild(self.root)
+        self.assertTrue(info["ready"], info)
+        self.assertEqual(info["unplaced"], 1)
+        self.assertEqual(json.loads(self.request("/api/atlas/status")[1])["unplaced"], 1)
+        page = (self.folder / "atlas.html").read_text(encoding="utf-8")
+        data, _ = json.JSONDecoder().raw_decode(page.split("<script>const DATA=", 1)[1])
+        self.assertEqual({n["path"]: n["parent"] for n in data["nodes"]
+                          if n["kind"] == "file"}, expected)
+        self.model.write_text("{")
+        self.assertEqual(atlas_map.rebuild(self.root)["unplaced"], 1)
+
+    @patch.object(shutil, "which", return_value="node")
+    @patch.object(atlas_map.error_log, "record_swallowed_error")
+    def test_process_failure_details(self, log, which):
+        self.model.write_text('{"root":{}}')
+        stderr = b"ignored\nfatal: D:\\Private Folder\\demo\n/home/private/file\nlast line"
+        for stage in ("Git", "Node.js"):
+            failure = subprocess.CalledProcessError(7, ["tool"], stderr=stderr)
+            with patch.object(subprocess, "check_output", return_value="head",
+                              side_effect=failure if stage == "Git" else None), \
+                    patch.object(subprocess, "run", side_effect=failure) as run:
+                info = atlas_map.rebuild(self.root)
+            self.assertEqual(run.call_count, int(stage == "Node.js"))
+            self.assertEqual(info, atlas_map.status(self.root))
+            self.assertIn(stage, info["reason"])
+            self.assertIn("7", info["reason"])
+            self.assertNotIn("fatal", info["reason"])
+            message = log.call_args.args[1]
+            self.assertIn("last line", message)
+            self.assertIn("fatal", message)
+            for value in ("ignored", "private", "folder", "demo"):
+                self.assertNotIn(value, message.lower())
+
+    @patch.object(shutil, "which", return_value="node")
+    @patch.object(atlas_map.error_log, "record_swallowed_error")
+    def test_replace_retries_once(self, log, which):
+        self.model.write_text('{"root":{}}')
+        original = Path.replace
+        attempts = []
+
+        def replace(path, target):
+            if path.name == "atlas.html":
+                attempts.append(target)
+                if len(attempts) != 2:
+                    raise PermissionError("private")
+            return original(path, target)
+
+        def build(cmd, **kwargs):
+            Path(cmd[-1]).write_bytes(b"page")
+            return Mock(stdout=b"1 placed, 0 unplaced, 0 edges")
+
+        with patch.object(Path, "replace", replace), patch.object(atlas_map.time, "sleep"), \
+                patch.object(subprocess, "check_output", return_value="head"), \
+                patch.object(subprocess, "run", side_effect=build) as run:
+            self.assertEqual(atlas_map.rebuild(self.root)["reason"], "")
+            self.assertEqual(len(attempts), 2)
+            info = atlas_map.rebuild(self.root)
+        self.assertEqual(len(attempts), 4)
+        self.assertEqual(run.call_count, 2)
+        self.assertTrue(info["ready"])
+        self.assertIn("파일 교체", info["reason"])
+        self.assertEqual(info, atlas_map.status(self.root))
+        self.assertEqual(log.call_count, 3)
+        self.assertNotIn("private", str(log.call_args_list))
 
     def test_missing_inputs(self):
         self.assertIn("모델", atlas_map.rebuild(self.root)["reason"])
@@ -72,9 +155,9 @@ class AtlasTest(unittest.TestCase):
     def request(self, path, peer="127.0.0.1", phone=False, host="127.0.0.1"):
         h = server.Handler.__new__(server.Handler)
         h.path = path
-        h.server = Mock(server_address=("0.0.0.0", 8782))
+        h.server = Mock(server_address=("0.0.0.0", 8783))
         h.headers = Message()
-        h.headers["Host"] = host + ":8782"
+        h.headers["Host"] = host + ":8783"
         h.client_address = (peer, 1234)
         h.phone_door = phone
         h._send = Mock()
