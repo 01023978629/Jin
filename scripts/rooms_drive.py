@@ -34,6 +34,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:         # 같은 폴더 모듈(ai_runner) — 서버 말고 불러도 되게
@@ -87,8 +88,24 @@ def now_iso():
     return datetime.now(KST).isoformat(timespec="seconds")
 
 
-KEEP_NUMBER_RE = re.compile(r"""(https?://[^\s<>"'()「」\[\]{}‘’“”,，·]+|(?<![\d-])"""
+KEEP_NUMBER_RE = re.compile(r"""(https?://[^\s<>"'()「」\[\]{}‘’“”，·。；、！？;]+|(?<![\d-])"""
                             + ALLOWED_PHONE.replace("-", "[- ]?") + r"(?![\d-]))", re.I)
+DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+DOMAIN_RE = re.compile(rf"(?:{DOMAIN_LABEL}\.)+[a-z][a-z0-9-]{{0,61}}[a-z0-9]", re.I | re.ASCII)
+
+
+def _mask_url_candidate(candidate):
+    # 경로의 a,b는 유지하되 쉼표 뒤 번호나 본문까지 주소로 보지 않습니다.
+    url = re.split(r",(?=\d|[^\x00-\x7f])", candidate, maxsplit=1)[0].rstrip(".,!")
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if (len(host) > 253 or not DOMAIN_RE.fullmatch(host) or "@" in parsed.netloc
+                or parsed.netloc.endswith(":") or parsed.port == 0):
+            return _mask_numbers(candidate)
+    except ValueError:  # 잘못된 포트나 호스트는 가림에서 제외하지 않습니다.
+        return _mask_numbers(candidate)
+    return url + _mask_numbers(candidate[len(url):])
 
 
 def _mask_numbers(text):
@@ -107,6 +124,9 @@ def mask_copy(text):
     parts = KEEP_NUMBER_RE.split(t)
     for i in range(0, len(parts), 2):
         parts[i] = _mask_numbers(parts[i])
+    for i in range(1, len(parts), 2):
+        if "://" in parts[i]:
+            parts[i] = _mask_url_candidate(parts[i])
     return "".join(parts)
 
 

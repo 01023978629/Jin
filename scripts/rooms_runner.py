@@ -73,7 +73,11 @@ def cli_args(agent, workdir, answer_file):
         args = [exe, "exec", "--cd", str(workdir), "--sandbox", "read-only", "--skip-git-repo-check",
                 "--color", "never", "--output-last-message", str(answer_file), "-"]
     if os.name == "nt" and str(exe).lower().endswith((".cmd", ".bat")):
-        args = ["cmd", "/c"] + args
+        # /s /c가 바깥 한 쌍만 벗기도록 완성한 명령줄을 Popen에 그대로 넘깁니다.
+        if any(any(c in str(arg) for c in '"\r\n%') for arg in args):
+            raise ValueError("배치 파일 인자에 지원하지 않는 문자가 있습니다")
+        command = " ".join(f'"{arg}"' for arg in args)
+        return f'cmd /d /s /c "{command}"'
     return args
 
 

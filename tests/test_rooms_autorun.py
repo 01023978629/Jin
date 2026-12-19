@@ -531,8 +531,20 @@ class CliArgsTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "윈도우의 .cmd 실행 파일만")
     def test_cmd_wrapper_on_windows(self):
-        args = rooms_runner.cli_args({"cli": "claude", "exe": r"C:\npm\claude.CMD"}, Path("work"), Path("work") / "a.md")
-        self.assertEqual(args[:3], ["cmd", "/c", r"C:\npm\claude.CMD"])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, JIN_ROOMS_CLAUDE_MODEL="test model"):
+            folder = Path(tmp) / "fake cli"
+            make_fake_cli(folder, names=("claude",))
+            for ext in (".CMD", ".bat"):
+                with self.subTest(ext=ext):
+                    exe = folder / ("claude" + ext)
+                    if ext == ".bat":
+                        (folder / "claude.cmd").rename(exe)
+                    args = rooms_runner.cli_args({"cli": "claude", "exe": str(exe)}, folder, folder / "a.md")
+                    rc, _, err, _ = ai_runner.run_cmd(args, folder, input_text="요약")
+                    self.assertEqual(rc, 0, err)
+                    received = (folder / "last-claude.txt").read_text(encoding="utf-8")
+                    self.assertEqual(received.splitlines(), ["-p", "--model", "test model", "--tools", "",
+                                                             "--disallowedTools", "mcp__*", "----", "요약"])
 
     def test_codex_is_read_only_and_writes_only_the_last_message(self):
         answer = Path("work") / "a.md"
