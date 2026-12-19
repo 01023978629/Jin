@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var TABS = ['loop', 'team', 'outputs', 'rooms', 'settings'];
+  var TABS = ['loop', 'team', 'outputs', 'rooms', 'settings', 'manmul'];
   var STORAGE_BASE = 'manmul-jin.v5';          /* v5 초기 통합 키 — 모드가 섞여 저장되던 자리 */
   var MODE_KEY = 'manmul-jin.mode';
   var MODE = window.JIN_MODE === 'live' ? 'live' : 'demo';
@@ -32,6 +32,7 @@
   var DOW_FULL = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
 
   var TAB_META = {
+    manmul: { title: '만물 업무 현황', eyebrow: '현장 · 계약 · 홍보 · AI 운영' },
     loop: { title: '일별 루프', eyebrow: '하루 24시간 · 5단계 순환' },
     team: { title: 'AI 팀 체계', eyebrow: '대표 결정 → 총괄 팀장 → 실무 팀' },
     outputs: { title: '팀 결과 · 승인함', eyebrow: '팀이 만들어 낸 결과와 대표님 결정' },
@@ -2376,11 +2377,173 @@
   }
 
   /* ── 5. 렌더 ─────────────────────────────────────────────────────── */
-  var VIEWS = { loop: viewLoop, team: viewTeam, outputs: viewOutputs, rooms: viewRooms, settings: viewSettings };
+  /* 만물 현황판은 Jin 서버에서만 읽습니다. 브라우저 저장소에는 넣지 않습니다. */
+  var MM = { doc: null, at: 0, busy: false, error: false, channel: '', page: 0 };
+
+  function refreshManmul(force) {
+    if (BK.state !== 'server' || MM.busy || (!force && Date.now() - MM.at < 60000)) return;
+    MM.busy = true;
+    if (force || !BK.routines) bkLoadRoutines();
+    if (force) render();
+    bkJson('/api/manmul').then(function (doc) {
+      if (!doc.ok || !doc.sources) throw new Error();
+      MM.doc = doc;
+      MM.error = false;
+    }).catch(function () {
+      MM.error = true;
+      MM.doc = null;
+    }).then(function () {
+      MM.at = Date.now();
+      MM.busy = false;
+      if (ui.tab === 'manmul') render();
+    });
+  }
+
+  function mmFailures(routines) {
+    return (routines.items || []).map(function (item) {
+      var last = (routines.lastById || {})[item.id];
+      return last && ['failed', 'missed', 'timeout'].indexOf(last.status) >= 0
+        ? { item: item, last: last } : null;
+    }).filter(Boolean);
+  }
+
+  function retryManmul(id) {
+    if (viewOnly() || BK.state !== 'server' || BK.routinesBusy || !MM.doc || !MM.doc.local) return;
+    var data = routineData();
+    var row = mmFailures(data).find(function (r) { return r.item.id === id; });
+    if (!row || data.readOnly || !row.item.enabled) return;
+    if (!window.confirm(row.item.title + '\n지금 한 번 실행할까요? 이미 처리된 설치·게시·발송이 없는지 먼저 확인하세요.')) return;
+    bkRoutineAction(id, 'run-now', undefined, { at: row.last.at, status: row.last.status });
+  }
+
+  function mmRoutines() {
+    if (!BK.routines) return '<p>예약 기록을 확인하고 있습니다.</p>';
+    var data = routineData();
+    var failures = mmFailures(data);
+    var today = (data.today || {}).items || [];
+    return '<p>오늘 예약 ' + today.length + '건 · 작업별 마지막 결과 기준</p>' +
+      (failures.map(function (r) {
+        var can = !viewOnly() && MM.doc.local && !data.readOnly && r.item.enabled;
+        return '<div class="mm-row"><div><b>' + esc(r.item.title) + '</b><small>' +
+          esc(r.last.date) + ' · ' + esc(r.last.statusLabel || r.last.status) + '</small></div>' +
+          (can ? '<button class="btn btn-sm" data-act="manmul-retry" data-id="' + esc(r.item.id) + '"' +
+            (BK.routinesBusy ? ' disabled' : '') + '>재실행</button>' :
+            '<small>' + (r.item.enabled ? 'PC에서 확인' : '예약 꺼짐') + '</small>') + '</div>';
+      }).join('') || '<p>최근 실패·누락·시간 초과가 없습니다.</p>') +
+      '<button class="btn btn-sm btn-ghost" data-tab="loop">예약 전체 보기 ↗</button>';
+  }
+
+  function mmPromo(p) {
+    var channels = Object.keys(p.channels);
+    var list = p.items.filter(function (item) { return !MM.channel || item.linked.indexOf(MM.channel) < 0; });
+    var pages = Math.max(1, Math.ceil(list.length / 6));
+    MM.page = Math.min(pages - 1, Math.max(0, MM.page));
+    var start = MM.page * 6;
+    function metricDraft(label, value) {
+      return '<div><small>' + label + '</small><strong>' + value + '</strong></div>';
+    }
+    var drafts = MM.doc.manuscripts;
+    return (drafts ? '<div class="mm-numbers">' + metricDraft('현장 폴더', drafts.folders) +
+      metricDraft('코덱스 초안', drafts.drafts) + metricDraft('블로그 원고', drafts.blog) +
+      metricDraft('문서 미확인', drafts.noText) + '</div><small>최근 30일 · 현장 날짜별 폴더 기준 · 원고 수와 게시 기록은 별도 집계</small>' : '') +
+      '<p>최근 30일 · 현장·공정 표기 ' + p.count + '종 · 채널별 링크가 있는 항목 수</p>' +
+      '<div class="mm-channels">' + channels.map(function (ch) {
+        return '<button data-mm-filter="' + esc(ch) + '" aria-pressed="' + (MM.channel === ch) + '">' +
+          esc(ch) + '<b>' + p.channels[ch] + '</b></button>';
+      }).join('') + '</div><p>' + (MM.channel ? esc(MM.channel) + ' 링크 미확인 ' + list.length + '건 · 다시 누르면 전체' :
+        '채널을 누르면 해당 링크가 없는 기록만 표시합니다.') + '</p>' +
+      list.slice(start, start + 6).map(function (item) {
+        return '<div class="mm-row"><b>' + esc(item.date.slice(5)) + ' · ' + esc(item.kind) +
+          (item.line ? '<small>원장 ' + item.line + '행</small>' : '<small>기록 ' + item.number + '</small>') + '</b><div>' +
+          esc(item.linked.join(' · ') || '기록 링크 없음') +
+          (item.check.length ? '<small class="mm-warn">확인 필요 · ' + esc(item.check.join(' · ')) + '</small>' : '') +
+          '</div></div>';
+      }).join('') +
+      '<div class="mm-pager"><button data-mm-page="-1"' + (!start ? ' disabled' : '') + '>이전</button>' +
+      (MM.page + 1) + ' / ' + pages + '<button data-mm-page="1"' + (MM.page + 1 >= pages ? ' disabled' : '') +
+      '>다음</button></div><small>홍보_게시기록.md의 동일 표기를 묶습니다. 링크 누락만으로 미게시를 확정할 수 없습니다.</small>';
+  }
+
+  document.addEventListener('click', function (event) {
+    var t = event.target.closest('[data-mm-filter], [data-mm-page]');
+    if (!t || !MM.doc || ui.tab !== 'manmul') return;
+    var channel = t.getAttribute('data-mm-filter');
+    if (channel) { MM.channel = MM.channel === channel ? '' : channel; MM.page = 0; }
+    else MM.page += Number(t.getAttribute('data-mm-page'));
+    var box = el('mm-promo');
+    box.innerHTML = mmPromo(MM.doc.sources.promo.value);
+    var next = box.querySelector(channel ? '[data-mm-filter="' + channel + '"]' : '.mm-pager button:not(:disabled)');
+    if (next) next.focus({ preventScroll: true });
+  });
+
+  function viewManmul() {
+    if (BK.state !== 'server') return '<section class="mm-panel">만물 현황은 PC의 Jin 서버에 연결하면 표시됩니다.</section>';
+    var doc = MM.doc;
+    var refresh = '<button class="btn btn-sm" data-act="manmul-refresh"' + (MM.busy ? ' disabled' : '') +
+      '>' + (MM.busy ? '확인 중…' : '다시 점검') + '</button>';
+    if (!doc) return '<section class="mm-panel" role="status">' + (MM.error ? '집계 연결을 확인하세요. ' + refresh : '업무 기록을 읽고 있습니다…') + '</section>';
+    var src = doc.sources;
+    function block(key, draw) {
+      var s = src[key];
+      if (!s || s.error) return '<p class="mm-warn">' + esc(s && s.error || '연결 확인 필요') + '</p>';
+      return draw(s.value, s.stale) + '<small' + (s.stale ? ' class="mm-warn"' : '') + '>' +
+        (s.stale ? '48시간 경과 · ' : '') + esc(s.at.slice(0, 16).replace('T', ' ')) + ' 기준</small>';
+    }
+    function panel(title, body, wide) {
+      return '<section class="mm-panel' + (wide ? ' mm-wide' : '') + '"><h2>' + title + '</h2>' + body + '</section>';
+    }
+    function metric(label, value) {
+      return '<div><small>' + label + '</small><strong>' + (value == null ? '—' : value) + '</strong></div>';
+    }
+    var bot = doc.bot;
+    var field = src.field.value;
+    var failures = BK.routines ? mmFailures(BK.routines).length : null;
+    return '<div class="mm-board"><section class="mm-overview mm-wide"><div class="mm-heading"><b>' +
+      esc(doc.at.slice(0, 16).replace('T', ' · ')) + ' KST · ' + (doc.local ? 'PC' : '조회 전용') + '</b>' + refresh +
+      '</div><div class="mm-numbers">' + metric('오늘 장부 작업', field && !src.field.stale ? field.today : null) +
+      metric('최근 7일 완료', field && !src.field.stale ? field.week : null) +
+      metric('봇 읽기 오류', bot ? bot.errors : null) + metric('재검토 예약', failures) +
+      '</div></section>' +
+      panel('카톡봇 연결', bot ? '<b class="' + (bot.guide ? 'mm-warn' : '') + '">' + esc(bot.label) +
+        (bot.reason ? ' · ' + esc(bot.reason) : '') + '</b><p>대화방 ' + bot.total + '곳 · 발송 보류 ' + bot.held +
+        '건</p><p>' + esc(bot.guide || '읽기 오류가 감지되지 않았습니다.') + '</p><small>복구 후 상단에서 다시 점검하세요.</small>' :
+        '<p>상태 파일 확인 필요</p>') +
+      panel('실패·누락 관리', mmRoutines()) +
+      panel('현장 장부와 일정', block('field', function (v) {
+        return '<p>오늘 완료 ' + v.done + ' / ' + v.today + '건 · 최근 7일 완료 중 사진 등록 ' + v.photos + '건</p>';
+      }) + block('projects', function (v, stale) {
+        if (stale) return '<p class="mm-warn">현장 앱 일정 갱신 필요</p>';
+        return '<div class="mm-week">' + v.schedule.map(function (n, i) {
+          var date = new Date(Date.parse(doc.at.slice(0, 10)) + i * 86400000);
+          return metric(i ? (date.getUTCMonth() + 1) + '/' + date.getUTCDate() : '오늘', n);
+        }).join('') + '</div>';
+      })) +
+      panel('문의와 견적', block('projects', function (v, stale) {
+        return '<p>이번 달 현장 앱 등록 문의 · ' + (v.leads == null ? '접수 정보 미연결' : stale ? '갱신 필요' : v.leads + '건') + '</p>';
+      }) + block('quotes', function (n) { return '<p>견적 문서 누적 <b>' + n + '건</b></p>'; })) +
+      panel('계약과 미수금', block('contracts', function (v) {
+        return '<p>자사 확정 ' + v.confirmed + '건 · 제안 ' + v.proposed + '건</p><p>잔액 있음 ' + v.outstanding +
+          '건 · 기한 경과 ' + v.overdue + '건</p><p>' +
+          (v.balance != null && doc.local ? '확인된 잔액 <b>' + v.balance.toLocaleString('ko-KR') + '원</b>' : '금액은 PC에서 확인') +
+          '</p><small>확정 계약 중 금액·수금 미확인 ' + v.unknown + '건 제외</small>';
+      })) +
+      panel('AI 직원별 작업', block('agents', function (agents) {
+        return '<small>작업방 전체 · 완료 / 배정 · 진행 방의 미완료 · 완료 시간 중앙값</small>' +
+          (agents.map(function (a) { return '<div class="mm-row"><b>' + esc(a.name) + '</b><span>' +
+            a.done + ' / ' + a.total + ' · 미완료 ' + a.open + ' · ' + (a.minutes == null ? '—' : a.minutes + '분') + '</span></div>'; }).join('') ||
+            '<p>작업 기록 없음</p>');
+      }) + '<button class="btn btn-sm btn-ghost" data-tab="rooms">작업방 열기 ↗</button>') +
+      panel('홍보 채널별 현황', block('promo', function (p) { return '<div id="mm-promo">' + mmPromo(p) + '</div>'; }), true) +
+      '</div>';
+  }
+
+
+  var VIEWS = { manmul: viewManmul, loop: viewLoop, team: viewTeam, outputs: viewOutputs, rooms: viewRooms, settings: viewSettings };
 
   function render() {
     var tab = TABS.indexOf(ui.tab) >= 0 ? ui.tab : 'loop';
     ui.tab = tab;
+    document.body.classList.toggle('mm-active', tab === 'manmul');
 
     document.querySelectorAll('[data-tab]').forEach(function (b) {
       var on = b.getAttribute('data-tab') === tab;
@@ -2461,6 +2624,7 @@
 
   /* 렌더 뒤 실제 폭을 재서 손보는 일들 */
   function afterRender(tab) {
+    if (tab === 'manmul') refreshManmul(false);
     if (tab === 'settings') loadAtlas(false);
     if (tab === 'team') layoutShiftPins();
     if (tab === 'rooms') roomsAfterRender();
@@ -3347,6 +3511,7 @@
   var VIEW_MSG = '휴대폰에서는 보기만 돼요 — 바꾸는 일은 PC의 Jin 화면에서 해 주세요';
   var VIEW_PC_MSG = 'PC의 Jin 화면에서만 볼 수 있어요';
   var VIEW_ACTS = {
+    'manmul-refresh': 1,
     'sheet-close': 1, 'log-open': 1, 'log-close': 1, 'theme-toggle': 1, 'run-round': 1, 'run-open': 1,
     'palette-open': 1, 'palette-close': 1, 'palette-go': 1, 'tab-open': 1, 'go': 1, 'go-close': 1, 'date': 1,
     'step-scroll': 1, 'step-view': 1, 'step-approve': 1, 'task-open': 1, 'team-open': 1, 'team-filter': 1, 'out-filter': 1,
@@ -3419,6 +3584,8 @@
       case 'sheet-close': closeSheet(); break;
       case 'sync-now': bkSync(); break;
       case 'routine-toggle': bkRoutineAction(t.getAttribute('data-id'), 'toggle', t.getAttribute('aria-checked') !== 'true'); break;
+      case 'manmul-refresh': refreshManmul(true); break;
+      case 'manmul-retry': retryManmul(t.getAttribute('data-id')); break;
       case 'routine-run': bkRoutineAction(t.getAttribute('data-id'), 'run-now'); break;
       case 'log-open': bkOpenLog(); break;
       case 'log-close': bkCloseLog(); break;
@@ -3873,7 +4040,7 @@
     }
     var tag = (e.target && e.target.tagName) || '';
     if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
-    if (e.key >= '1' && e.key <= '4') {
+    if (e.key >= '1' && e.key <= '6') {
       var tab = TABS[Number(e.key) - 1];
       if (tab) go(tab);
     }
@@ -3998,6 +4165,7 @@
 
   function bkSetState(state, note) {
     BK.state = state;
+    if (ui.tab === 'manmul' && state !== 'server') render();
     var badge = el('conn-badge');
     if (badge) {
       badge.setAttribute('data-state', state);
@@ -4408,7 +4576,7 @@
   function bkRenderRoutines() {
     if (!BK.routinesPending || !sheet.hidden || bkTyping()) return;
     BK.routinesPending = false;
-    if (ui.tab === 'loop' || ui.tab === 'settings') render();
+    if (ui.tab === 'loop' || ui.tab === 'settings' || ui.tab === 'manmul') render();
   }
 
   function bkLoadRoutines(afterAction) {
@@ -4427,7 +4595,7 @@
     }).catch(function () { /* 다음 폴링에서 다시 읽습니다. */ });
   }
 
-  function bkRoutineAction(id, action, enabled) {
+  function bkRoutineAction(id, action, enabled, retry) {
     if (viewOnly() || BK.state !== 'server' || BK.routinesBusy) return;
     BK.routinesBusy = true;
     ++BK.routinesVersion;  /* 변경 전 시작한 조회 결과는 적용하지 않습니다. */
@@ -4438,10 +4606,11 @@
     var toggle = action === 'toggle';
     var failure = toggle ? '반복 예약을 바꾸지 못했어요' : '반복 예약을 실행하지 못했어요';
     bkJson('/api/routines/' + encodeURIComponent(id) + '/' + action, {
-      method: 'POST', body: JSON.stringify(toggle ? { enabled: enabled } : {})
+      method: 'POST', body: JSON.stringify(toggle ? { enabled: enabled } : retry ? { retry: retry } : {})
     }).then(function (doc) {
       if (!doc.ok) {
         toast(doc.message || failure, 'alert');
+        if (retry) return bkLoadRoutines(true);
         return;
       }
       toast(toggle ? (enabled ? '반복 예약을 켰어요' : '반복 예약을 껐어요') :
@@ -4458,6 +4627,7 @@
         });
       }
       bkRenderRoutines();
+      if (retry && ui.tab === 'manmul') render();
     });
   }
 
@@ -4465,6 +4635,7 @@
     if (BK.pollTimer) return;
     BK.pollTimer = window.setInterval(function () {
       if (BK.state !== 'server' || document.hidden) return;
+      if (ui.tab === 'manmul') refreshManmul(false);
       bkLoadQueue();
       bkRenderRoutines();
       if (Date.now() - BK.routinesAt >= 30000) bkLoadRoutines();

@@ -202,6 +202,10 @@ class PhoneViewSwitchTest(PhoneDoorCase):
         self.assertIs(seen["viewOnly"], True)
         self.assertEqual(seen["root"], "")                       # PC 폴더 경로는 알리지 않습니다
         self.assertIsNone(seen["phoneView"])
+        status, board = self.phone(port, "/api/manmul")
+        self.assertEqual(status, 200)
+        self.assertFalse(board["local"])
+        self.assertNotIn("balance", board["sources"]["contracts"].get("value", {}))
 
     def test_turning_on_twice_keeps_the_same_door(self):
         first = self.turn_on()

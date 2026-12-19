@@ -310,6 +310,10 @@ class DisplayOnly(Exception):
     pass
 
 
+class StaleRetry(Exception):
+    pass
+
+
 class AlreadyRunning(Exception):
     pass
 
@@ -806,7 +810,7 @@ class Routines:
             atomic_json(self.config_path, dict(schema=CONFIG_SCHEMA, items=items))
             return enabled
 
-    def run_now(self, rid):
+    def run_now(self, rid, *, retry=None):
         with self.lock:
             now = self._now()
             _, valid = self._config() or ([], {})
@@ -819,6 +823,12 @@ class Routines:
             self._poll_rooms(now)
             if self._active(rid):
                 raise AlreadyRunning
+            if retry is not None:
+                # 같은 실패를 두 화면에서 재실행하거나 이미 끝난 작업을 다시 보내지 않는다.
+                last = self.view()["lastById"].get(rid, {})
+                if (not item["enabled"] or last.get("status") not in ("failed", "timeout", "missed")
+                        or not last.get("at") or retry != {"at": last["at"], "status": last["status"]}):
+                    raise StaleRetry
             record = self._dispatch(item, now.date().isoformat(), now, manual=True)
             return {key: record[key] for key in RECORD_FIELDS if key in record}
 

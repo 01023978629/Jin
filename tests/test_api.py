@@ -280,6 +280,13 @@ class ApiWithoutWorkerTest(unittest.TestCase):
         self.assertTrue(doc.get("ok"))
         self.assertEqual(doc.get("mode"), "local-backend")
 
+    def test_manmul_summary(self):
+        status, doc = self.srv.json("/api/manmul")
+        self.assertEqual(status, 200)
+        self.assertTrue(doc["local"])
+        self.assertIn("contracts", doc["sources"])
+        self.assertNotIn(str(self.base), str(doc))
+
     def test_other_server_health_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             other = ServerProcess(make_copy(Path(tmp)), worker=False)
