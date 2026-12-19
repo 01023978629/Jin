@@ -238,6 +238,15 @@ class KeeperTests(unittest.TestCase):
         self.write_hold("restart", 1)
         self.assertIsNone(keeper.stop_snapshot(self.data))
 
+    def test_port_zero_skips_hub_lock(self):
+        with patch.object(sys, "argv", ["server.py", "--port", "0"]), \
+                patch.object(keeper, "hub_lock") as lock, \
+                patch.object(server, "run_hub", return_value=0) as run:
+            self.assertEqual(server.main(), 0)
+            lock.assert_not_called()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0].port, 0)
+
     def test_duplicate_exits_before_bind_and_workers(self):
         with keeper.hub_lock(self.data, 8781) as acquired, \
                 patch.object(server, "DATA", self.data), patch.object(server, "say"), \

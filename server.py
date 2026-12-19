@@ -2897,6 +2897,9 @@ def main():
                     help="큐 워커 · 24시 스케줄러를 켜지 않고 HTTP 만 띄웁니다 (점검 · 테스트용)")
     args = ap.parse_args()
     QUIET = bool(args.quiet)
+    # 포트 0은 바인딩할 때 OS가 빈 포트를 배정하므로 공유할 잠금 대상이 없다.
+    if args.port == 0:
+        return run_hub(args)
     with keeper.hub_lock(DATA, args.port) as acquired:
         if not acquired:
             keeper.log_result(DATA / "keeper.log", "duplicate-hub port=%d" % args.port)
