@@ -6,14 +6,16 @@ import os
 import queue
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from cli_process import cli_process, TerminationUnconfirmed
 
 KST = timezone(timedelta(hours=9))
 POLL_SEC = 30
@@ -262,18 +264,16 @@ def claude_command(executable, model, windows):
     return args
 
 
-def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows, stall_sec=1200, launch=None):
+def run_claude(args, *, cwd, prompt, timeout, stop, stall_sec=1200, launch=None):
     env = dict(os.environ, CI="1", NO_COLOR="1", PYTHONDONTWRITEBYTECODE="1",
                PYTHONIOENCODING="utf-8")
-    options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
-               else {"start_new_session": True})
-    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as output:
+    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as output, ExitStack() as stack:
         stdin.write(prompt.encode("utf-8"))
         stdin.seek(0)
 
         def spawn():
-            return subprocess.Popen(args, cwd=cwd, stdin=stdin, stdout=output,
-                                    stderr=subprocess.STDOUT, env=env, **options)
+            proc, _ = stack.enter_context(cli_process(args, cwd, env, files=(stdin, output)))
+            return proc
 
         if launch is None:
             proc = spawn()
@@ -281,40 +281,29 @@ def run_claude(args, *, cwd, prompt, timeout, stop, kill_windows, stall_sec=1200
             proc, stall_sec = launch(spawn)
             if proc is None:
                 return None
-        with proc:
-            deadline = time.monotonic() + timeout
-            last_output, size = time.monotonic(), 0
-            status = "failed"
+        deadline = time.monotonic() + timeout
+        last_output, size = time.monotonic(), 0
+        status = "failed"
+        while not stop.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                status = "timeout"
+                break
+            current = os.fstat(output.fileno()).st_size
+            if current != size:
+                last_output, size = time.monotonic(), current
+            elif time.monotonic() - last_output >= stall_sec:
+                status = "stalled"
+                break
             try:
-                while not stop.is_set():
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        status = "timeout"
-                        break
-                    current = os.fstat(output.fileno()).st_size
-                    if current != size:
-                        last_output, size = time.monotonic(), current
-                    elif time.monotonic() - last_output >= stall_sec:
-                        status = "stalled"
-                        break
-                    try:
-                        code = proc.wait(timeout=min(remaining, 0.25))
-                        status = "done" if code == 0 else "failed"
-                        break
-                    except subprocess.TimeoutExpired:
-                        continue
-            finally:
-                if proc.returncode is None:
-                    if os.name == "nt":
-                        kill_windows(proc)
-                    else:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    proc.wait()
-            length = os.fstat(output.fileno()).st_size
-            return status, None if status == "timeout" or stop.is_set() else proc.returncode, length
+                code = proc.wait(timeout=min(remaining, 0.25))
+                status = "done" if code == 0 else "failed"
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        stack.close()
+        length = os.fstat(output.fileno()).st_size
+        return status, None if status == "timeout" or stop.is_set() else proc.returncode, length
 
 
 class DisplayOnly(Exception):
@@ -331,7 +320,7 @@ class UnknownRoutine(Exception):
 
 class Routines:
     def __init__(self, config_path, state_path, *, settings, create_room, room_status, wake_rooms,
-                 save_run, kill_windows, error, log, stop=None, now=None, mask=None,
+                 save_run, error, log, stop=None, now=None, mask=None,
                  runner=run_claude, which=shutil.which, wake_pc=lambda: None, heavy=None):
         self.config_path = Path(config_path)
         self.state_path = Path(state_path)
@@ -340,7 +329,6 @@ class Routines:
         self.room_status = room_status
         self.wake_rooms = wake_rooms
         self.save_run = save_run
-        self.kill_windows = kill_windows
         self.error = error
         self.log = log
         self.stop = stop if stop is not None else threading.Event()
@@ -705,7 +693,7 @@ class Routines:
         t0 = time.monotonic()
         try:
             options = dict(cwd=item["cwd"], prompt=prompt, timeout=item["timeoutMin"] * 60,
-                           stop=self.stop, kill_windows=self.kill_windows)
+                           stop=self.stop)
             if self.runner is run_claude:
                 result = self.runner(args, **options, launch=launch)
                 if result is None:
@@ -726,6 +714,9 @@ class Routines:
                 self.log(reason)
             if status == "failed" and self.stop.is_set():
                 reason = "서버 종료"
+        except TerminationUnconfirmed as exc:
+            status, code, length, reason = "failed", None, 0, str(exc)
+            self.log(reason)
         except subprocess.TimeoutExpired as exc:
             status, code, length = "timeout", None, len(exc.output or b"")
         except Exception as exc:

@@ -1880,7 +1880,6 @@ ROUTINES = routines.Routines(
     create_room=lambda *args, **kwargs: ROOMS.create_room(*args, **kwargs),
     room_status=routine_room_status, wake_rooms=lambda: rooms_wake(),
     save_run=lambda doc: ai_runner.save_run(doc),
-    kill_windows=lambda proc: ai_runner.kill_tree(proc) if ai_runner is not None else proc.kill(),
     error=record_swallowed_error, log=lambda msg: add_log("routines", msg, ok=False), stop=STOP,
 )
 

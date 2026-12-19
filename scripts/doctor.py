@@ -527,6 +527,28 @@ def check_disk():
     return _row("disk", "저장소 디스크", WARN if free < 5 else OK, "여유 %.2f GB" % free)
 
 
+def check_routine_stop():
+    state = _read_json(DATA / "routine-state.local.json") or {}
+    pids = set()
+    for group in ("runs", "manual"):
+        dates = state.get(group)
+        if not isinstance(dates, dict):
+            continue
+        for records in dates.values():
+            if not isinstance(records, dict):
+                continue
+            for record in records.values():
+                if isinstance(record, dict):
+                    match = re.fullmatch(r"종료 확인 실패 · PID ([0-9]{1,10})", str(record.get("reason")))
+                    if match:
+                        pids.add(match[1])
+    if pids:
+        return _row("routineStop", "반복 예약 종료", WARN,
+                    "보관 기록에 종료 확인 실패 · PID " + ", ".join(sorted(pids)),
+                    "PID는 재사용될 수 있습니다. 실행 기록의 시각과 프로세스 시작 시각을 대조하세요.")
+    return _row("routineStop", "반복 예약 종료", OK, "종료 확인 실패 기록 없음")
+
+
 def check_heavy(health):
     stats = (health or {}).get("heavy")
     if not stats:
@@ -541,6 +563,7 @@ def run_checks(port=8765, skip_cli=False):
         check_python(),
         check_memory(),
         check_heavy(health),
+        check_routine_stop(),
         check_disk(),
         check_git(),
         check_gh(),

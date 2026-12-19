@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import os
 import signal
 import subprocess
+import time
 
 
 if os.name == "nt":
@@ -42,22 +43,80 @@ if os.name == "nt":
         return value
 
 
+STOP_TIMEOUT = 10
+
+
+class TerminationUnconfirmed(Exception):
+    def __init__(self, pid):
+        super().__init__("종료 확인 실패 · PID %d" % pid)
+
+
+def _taskkill(pid, deadline):
+    # taskkill 자체도 Popen.__exit__에서 무기한 기다리지 않습니다.
+    try:
+        task = subprocess.Popen(["taskkill", "/PID", str(pid), "/T", "/F"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            task.wait(timeout=max(0, deadline - time.monotonic()) / 2)
+        except subprocess.TimeoutExpired:
+            task.kill()
+    except OSError:
+        pass
+
+
+def _stop_and_wait(p, stop_group):
+    deadline = time.monotonic() + STOP_TIMEOUT
+    try:
+        stop_group()
+    except OSError:
+        if os.name == "nt":
+            _taskkill(p.pid, deadline)
+        try:
+            p.kill()
+        except OSError:
+            pass
+    try:
+        p.wait(timeout=max(0, deadline - time.monotonic()))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise TerminationUnconfirmed(p.pid) from exc
+
+
 @contextmanager
-def cli_process(args, cwd, env):
-    options = dict(cwd=str(cwd), env=env, stdin=subprocess.PIPE,
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if os.name != "nt":
-        with subprocess.Popen(args, start_new_session=True, **options) as p:
-            def stop_group():
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+def _child(args, options, stop, file_io):
+    p = subprocess.Popen(args, **options)
+    if not file_io:
+        with p:
             try:
-                yield p, stop_group
+                yield p
             finally:
                 if p.returncode is None:
-                    stop_group()
+                    stop(p)
+        return
+    # 파일은 호출자가 닫습니다. Popen 컨텍스트는 마지막에 기한 없이 기다립니다.
+    try:
+        yield p
+    finally:
+        if p.returncode is None:
+            _stop_and_wait(p, lambda: stop(p))
+
+
+@contextmanager
+def cli_process(args, cwd, env, *, files=None):
+    options = dict(cwd=str(cwd), env=env, stdin=subprocess.PIPE,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if files is not None:
+        options.update(stdin=files[0], stdout=files[1], stderr=subprocess.STDOUT)
+    if os.name != "nt":
+        def stop_group(proc):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        options.update(start_new_session=True)
+        with _child(args, options, stop_group, files is not None) as p:
+            yield p, lambda: stop_group(p)
         return
 
     job = _check(create(None, None))
@@ -66,19 +125,22 @@ def cli_process(args, cwd, env):
         limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         _check(configure(job, 9, ct.byref(limits), ct.sizeof(limits)))
         flags = subprocess.CREATE_NO_WINDOW | 0x00000004  # CREATE_SUSPENDED
-        with subprocess.Popen(args, creationflags=flags, **options) as p:
-            try:
-                _check(assign(job, int(p._handle)))
-                status = resume(int(p._handle))
-                if status < 0:
-                    raise OSError("NtResumeProcess failed: %08x" % (status & 0xffffffff))
-            except BaseException:
-                p.kill()
-                raise
-            try:
-                yield p, lambda: _check(terminate(job, 124))
-            except BaseException:
-                _check(terminate(job, 1))
-                raise
+        options.update(creationflags=flags)
+
+        assigned = False
+
+        def stop_job(proc):
+            if assigned:
+                _check(terminate(job, 124))
+            else:
+                proc.kill()
+
+        with _child(args, options, stop_job, files is not None) as p:
+            _check(assign(job, int(p._handle)))
+            assigned = True
+            status = resume(int(p._handle))
+            if status < 0:
+                raise OSError("NtResumeProcess failed: %08x" % (status & 0xffffffff))
+            yield p, lambda: stop_job(p)
     finally:
         _check(close(job))

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -56,7 +57,7 @@ class RoutineTest(unittest.TestCase):
         deps = dict(settings=lambda: self.settings, create_room=create, room_status=self.rooms.__getitem__,
                     wake_rooms=lambda: self.wakes.append(True), save_run=ai_runner.save_run,
                     mask=lambda text, cwd: ai_runner.mask_text(ai_runner.mask_repo_paths(text, cwd)),
-                    kill_windows=ai_runner.kill_tree, error=lambda *e: self.errors.append(e),
+                    error=lambda *e: self.errors.append(e),
                     log=lambda _: None, now=lambda: self.now, which=lambda _: "claude")
         scheduler = routines.Routines(self.config, self.state, **dict(deps, **options))
 
@@ -498,8 +499,95 @@ class RoutineTest(unittest.TestCase):
     def test_stall(self):
         result = routines.run_claude([sys.executable, "-c", "import time; time.sleep(8)"],
             cwd=self.data, prompt="예시", timeout=6, stop=threading.Event(),
-            kill_windows=ai_runner.kill_tree, stall_sec=0.3)
+            stall_sec=0.3)
         self.assertEqual(result[0], "stalled")
+
+    def test_failed_termination_releases_heavy_slot(self):
+        import cli_process
+        import doctor
+        import heavy_queue
+
+        self.write(self.claude())
+        owner, job = self.queued()
+        owner.runner = routines.run_claude
+        owner.which = lambda _: sys.executable
+        owner.heavy = heavy_queue.HeavyQueue(lambda: dict(heavy_queue.DEFAULTS, heavyMax=1),
+                                             memory=lambda: (80, 20), poll=0.01)
+        saved = []
+        owner.save_run = saved.append
+        real_popen = subprocess.Popen
+        child = []
+        taskkill_attempted = threading.Event()
+        finished = threading.Event()
+
+        def follow():
+            with owner.heavy.slot():
+                finished.set()
+
+        thread = threading.Thread(target=follow)
+
+        def spawn(args, **kwargs):
+            if args[0] == "taskkill":
+                taskkill_attempted.set()
+                raise OSError("taskkill")
+            proc = real_popen(args, **kwargs)
+            child.append(proc)
+            thread.start()
+            return proc
+
+        group = (cli_process, "terminate") if os.name == "nt" else (os, "killpg")
+        command = [sys.executable, "-c", "import time; time.sleep(6)"]
+        confirm = owner._confirm_start
+
+        def short_stall(*args):
+            started, _ = confirm(*args)
+            return started, 0.001
+
+        start = time.monotonic()
+        with patch.object(owner, "_confirm_start", short_stall), \
+                patch.object(routines, "claude_command", return_value=command), \
+                patch.object(cli_process, "STOP_TIMEOUT", 0.2), \
+                patch.object(*group, side_effect=PermissionError), \
+                patch.object(subprocess, "Popen", spawn), \
+                patch.object(real_popen, "kill", side_effect=PermissionError) as kill:
+            owner._run_job(*job)
+        try:
+            self.assertTrue(finished.wait(1))
+            self.assertLess(time.monotonic() - start, 3)
+            self.assertEqual(owner.heavy.snapshot()["running"], 0)
+            self.assertEqual(owner.heavy.snapshot()["waiting"], 0)
+            kill.assert_called_once()
+            if os.name == "nt":
+                self.assertTrue(taskkill_attempted.is_set())
+            reason = "종료 확인 실패 · PID %d" % child[0].pid
+            self.assertEqual(saved[0]["reason"], reason)
+            self.assertEqual(self.record()["reason"], reason)
+            with patch.object(doctor, "DATA", self.data):
+                warning = doctor.check_routine_stop()
+            self.assertEqual(warning["status"], "warn")
+            self.assertIn(reason, warning["detail"])
+        finally:
+            for proc in child:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=3)
+            if thread.ident:
+                thread.join(2)
+
+    def test_routine_kills_grandchild(self):
+        marker = self.data / "ready"
+        late = self.data / "survived"
+        grandchild = ("from pathlib import Path; import time; Path('ready').touch(); "
+                      "time.sleep(1); Path('survived').touch()")
+        parent = ("import subprocess, sys, time; "
+                  f"subprocess.Popen([sys.executable, '-c', {grandchild!r}]); time.sleep(6)")
+        stop = unittest.mock.Mock()
+        stop.is_set.side_effect = marker.exists
+        routines.run_claude([sys.executable, "-c", parent], cwd=self.data, prompt="예시",
+                            timeout=4, stop=stop)
+        self.assertTrue(marker.exists())
+        time.sleep(1.1)
+        self.assertFalse(late.exists())
 
     def test_rules(self):
         for day in (date(2026, 12, 4), date(2027, 1, 1), date(2027, 2, 5)):
@@ -718,8 +806,7 @@ class RoutineTest(unittest.TestCase):
         for wait, timeout, expected in (("0", 6, "done"), ("10", 0.5, "timeout")):
             with self.subTest(expected=expected):
                 status, code, length = routines.run_claude([sys.executable, "-X", "utf8", str(fake), wait],
-                    cwd=self.data, prompt="입력 예시", timeout=timeout, stop=threading.Event(),
-                    kill_windows=ai_runner.kill_tree)
+                    cwd=self.data, prompt="입력 예시", timeout=timeout, stop=threading.Event())
                 self.assertEqual(status, expected)
                 if status == "done":
                     self.assertEqual(code, 0)
