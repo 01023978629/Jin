@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -170,6 +171,7 @@ class LimitSwitchUnitTest(test_ux_flow.UnitBase):
         self.assertEqual(saved["executor"], "lead")
         self.assertTrue(saved["handoff"]["switchOff"])
 
+    @patch.object(server.HEAVY, "memory", lambda: (50, 50))  # 시험 PC의 메모리 대기 제외
     def test_switch_off_is_logged(self):
         item = {"id": "c1", "text": "기록만", "executor_who": "클로드",
                 "handoff": {"from": "lead", "fromWho": "클로드", "to": "lead", "toWho": "클로드",

@@ -34,10 +34,13 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:         # 같은 폴더 모듈(ai_runner) — 서버 말고 불러도 되게
     sys.path.insert(0, str(SCRIPTS))
+
+from build_live_state import ALLOWED_PHONE
 
 try:
     import ai_runner                     # 기존 개인정보 가림 함수(mask_text)를 그대로 씁니다
@@ -85,22 +88,46 @@ def now_iso():
     return datetime.now(KST).isoformat(timespec="seconds")
 
 
-def mask_copy(text):
-    """드라이브로 나가는 복사본에서 개인정보를 가립니다.
+KEEP_NUMBER_RE = re.compile(r"""(https?://[^\s<>"'()「」\[\]{}‘’“”，·。；、！？;]+|(?<![\d-])"""
+                            + ALLOWED_PHONE.replace("-", "[- ]?") + r"(?![\d-]))", re.I)
+DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+DOMAIN_RE = re.compile(rf"(?:{DOMAIN_LABEL}\.)+[a-z][a-z0-9-]{{0,61}}[a-z0-9]", re.I | re.ASCII)
 
-    Jin 이 실행 기록에 쓰는 `ai_runner.mask_text`(주민번호 · 동·호수 · 이메일 · 토큰 · 절대 경로)를
-    그대로 쓰고, 거기에 전화번호와 계좌번호 꼴을 더 가립니다. 여기서는 대표님 사업 연락처도 가립니다 —
-    이 복사본은 작업방 요청을 피클이 읽는 자리로 나가므로 번호가 남을 이유가 없습니다."""
+
+def _mask_url_candidate(candidate):
+    # 경로의 a,b는 유지하되 쉼표 뒤 번호나 본문까지 주소로 보지 않습니다.
+    url = re.split(r",(?=\d|[^\x00-\x7f])", candidate, maxsplit=1)[0].rstrip(".,!")
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if (len(host) > 253 or not DOMAIN_RE.fullmatch(host) or "@" in parsed.netloc
+                or parsed.netloc.endswith(":") or parsed.port == 0):
+            return _mask_numbers(candidate)
+    except ValueError:  # 잘못된 포트나 호스트는 가림에서 제외하지 않습니다.
+        return _mask_numbers(candidate)
+    return url + _mask_numbers(candidate[len(url):])
+
+
+def _mask_numbers(text):
+    text = re.sub(r"\b\d{6}\s*-\s*\d{7}\b", "######-#######", text)
+    text = re.sub(r"(?<!\d)01\d[- ]?\d{3,4}[- ]?\d{4}(?!\d)", "010-****-****", text)
+    return LONG_DIGITS_RE.sub(MASKED, ACCOUNT_RE.sub(MASKED, text))
+
+
+def mask_copy(text):
+    """주소와 회사 공개 번호만 숫자 가림에서 제외합니다. 토큰 등은 주소 안에서도 가립니다."""
     t = str(text or "")
     if ai_runner is not None:
-        t = ai_runner.mask_text(t)
-    else:                                # 가림 모듈이 없어도 기본 꼴은 가립니다
-        t = re.sub(r"\b\d{6}\s*-\s*\d{7}\b", "######-#######", t)
+        t = ai_runner.mask_text(t, mask_numbers=False)
+    else:
         t = re.sub(r"\b\d{1,4}\s*동\s*\d{1,4}\s*호", "OO동 OO호", t)
-        t = re.sub(r"\b01\d[- ]?\d{3,4}[- ]?\d{4}\b", "010-****-****", t)
-    t = ACCOUNT_RE.sub(MASKED, t)
-    t = LONG_DIGITS_RE.sub(MASKED, t)
-    return t
+    parts = KEEP_NUMBER_RE.split(t)
+    for i in range(0, len(parts), 2):
+        parts[i] = _mask_numbers(parts[i])
+    for i in range(1, len(parts), 2):
+        if "://" in parts[i]:
+            parts[i] = _mask_url_candidate(parts[i])
+    return "".join(parts)
 
 
 ANSWER_HINT = "- 답 쓰는 곳:"          # 수신함 요청 글에서 답을 어디에 쓰는지 알려 주는 줄

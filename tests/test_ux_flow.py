@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime
 from pathlib import Path
 
@@ -278,6 +279,7 @@ class PausedTeamTest(UnitBase):
         self.assertTrue(handoff["paused"])
         self.assertTrue(handoff["allCapped"])
 
+    @patch.object(server.HEAVY, "memory", lambda: (50, 50))  # 시험 PC의 메모리 대기 제외
     def test_paused_handoff_is_logged_as_pause(self):
         item = {"id": "c1", "text": "기록만", "executor_who": "코덱스1",
                 "handoff": {"from": "lead", "fromWho": "클로드", "to": "promo", "toWho": "코덱스1",
