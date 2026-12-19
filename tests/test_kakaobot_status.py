@@ -170,6 +170,21 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(row["detail"], "방 3곳 모두 못 읽음 · 최근 오류 19:43")
         self.assertIn("본 창", row["hint"])
 
+    def test_hidden_overrides_more_down_errors_with_or_without_marker(self):
+        make_bot(self.base, {"at": "2026-12-19T19:44:00", "rooms": [
+            {"err": "꺼져 있거나 로그인 전"}, {"err": "꺼져 있거나 로그인 전"},
+            {"err": "트레이에 숨어 있어요"}]})
+        marker = self.base / "data/kakao_down.json"
+        for seen in (None, "2026-12-14T19:44:00", "2026-12-19T19:44:00"):
+            with self.subTest(seen=seen):
+                if seen:
+                    marker.write_text(json.dumps({"seen": seen}), encoding="utf8")
+                s, row = self.diagnose()
+                self.assertEqual((s["reason"], s["reasonCount"]), ("카톡 숨김·잠김", 1))
+                self.assertEqual(s["errorCounts"], {"카톡 꺼짐": 2, "카톡 숨김·잠김": 1})
+                self.assertIn("본 창", row["hint"])
+                self.assertNotIn("로그인", row["hint"])
+
     def test_reasons_and_zero_held(self):
         (self.base / "logs").mkdir(parents=True)
         (self.base / "logs/bot.log").write_text("알림 14건 보류\n알림 0건 보류", encoding="utf8")
