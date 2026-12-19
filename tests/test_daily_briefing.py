@@ -604,6 +604,20 @@ class SlotTest(Base):
 
 
 class SendTest(Base):
+    def test_blocked_keeps_preview_without_notify(self):
+        br = self.make()
+        br.wd = mock.Mock()
+        br.wd.status.return_value = {"enabled": True, "count": 1, "kakaoBlocked": True,
+                                     "summary": "카톡봇이 240분째 방을 못 읽어요(원인: 카톡 숨김·잠김)"}
+        with mock.patch.object(db.kakaobot_notify, "send_notice") as notify:
+            out = br.tick(at(hour=6, minute=30))
+            notify.assert_not_called()
+        self.assertTrue(out["pending"])
+        self.assertIn("카톡 숨김·잠김", br.build("morning")["text"])
+        br.wd.status.return_value = {"enabled": True, "count": 0}
+        self.assertTrue(br.tick(at(hour=6, minute=32))["queued"])
+
+
     def test_one_notice_per_slot_per_day(self):
         self.bot("on")
         br = self.make()

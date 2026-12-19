@@ -8,7 +8,7 @@ v1.9.15 부터 이 파일은 구글 드라이브 동기화 밖인 `%LOCALAPPDATA
 예전 판 · 시험 사본은 `data\\status.json` 에 씁니다. 둘 다 있으면 최근에 쓰인 쪽을 읽습니다.
 멈춤 중이면 `data\\pause.json`({"until": 시각}) 이 있고, 그 시각이 지나면 멈춤이 아닙니다.
 
-이 스크립트는 그 파일을 **읽기만** 하고, 개수와 켜짐/꺼짐만 돌려줍니다.
+이 스크립트는 그 파일을 **읽기만** 하고, 개수와 상태 · 원인 분류만 돌려줍니다.
 방 이름 · 보낸 사람 · 오류 글은 밖으로 내보내지 않습니다.
 
     python scripts/kakaobot_status.py            # 사람이 읽는 줄글
@@ -25,6 +25,8 @@ v1.9.15 부터 이 파일은 구글 드라이브 동기화 밖인 `%LOCALAPPDATA
 import argparse
 import json
 import os
+import re
+from collections import Counter
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -125,12 +127,66 @@ def _room_ok_at(room):
     return ""
 
 
-def _room_err(room):
-    for k in ("err", "error", "lastError"):
-        v = room.get(k)
-        if v:
-            return True
-    return False
+def _reason(error):
+    text = str(error)
+    if "꺼져 있거나 로그인 전" in text:
+        return "카톡 꺼짐"
+    if "트레이에 숨어" in text:
+        return "카톡 숨김·잠김"
+    if "먼저 열려요" in text:
+        return "검색에 다른 방"
+    if "복사" in text or "클립보드" in text:
+        return "복사 실패"
+    if "방 이름" in text or "방이름" in text:
+        return "방 이름"
+    return "그 밖"
+
+
+def _held_notices(path):
+    """로그 전체를 읽지 않고 마지막 60줄에서 가장 최근 수만 봅니다."""
+    try:
+        with path.open("rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - 65536))
+            lines = f.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return 0
+    for line in reversed(lines[-60:]):
+        match = re.search(r"알림\s*([0-9]{1,9})건\s*보류", line)
+        if match:
+            return int(match[1])
+    return 0
+
+
+def _read_errors(rooms, down, now):
+    counts = Counter()
+    times = []
+    for room in rooms:
+        error = room.get("err") or room.get("error") or room.get("lastError")
+        if not error and not down:
+            continue
+        counts["카톡 꺼짐" if down else _reason(error)] += 1
+        value = _room_ok_at(room)
+        try:
+            if re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", value):
+                today = datetime.fromtimestamp(now, KST)
+                clock = value.split(":")
+                at = today.replace(hour=int(clock[0]), minute=int(clock[1]),
+                                   second=int(clock[2]) if len(clock) == 3 else 0, microsecond=0)
+                if at > today:
+                    at -= timedelta(days=1)
+            else:
+                at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=KST)
+            times.append(at.astimezone(KST))
+        except (ValueError, OverflowError):
+            continue
+    first = min(times, default=None)
+    reason, count = counts.most_common(1)[0] if counts else ("카톡 꺼짐" if down else "", 0)
+    return {"roomsErr": sum(counts.values()), "errorCounts": dict(counts),
+            "reason": reason, "reasonCount": count,
+            "unreadSince": first.isoformat() if first else "",
+            "unreadMin": max(0, int((now - first.timestamp()) // 60)) if first else None}
 
 
 def _jobs(doc):
@@ -160,7 +216,7 @@ def _jobs(doc):
 
 
 def summarize(bot_dir=None, now=None, run_dir=None):
-    """카톡봇 상태 요약 — 이름 없이 개수와 켜짐/꺼짐만.
+    """카톡봇 상태 요약 — 이름 없이 개수와 상태 · 원인 분류만.
 
     bot_dir 를 주지 않으면 이 PC 의 카톡봇 폴더와 실행 폴더(run_dirs)를 찾아 읽습니다.
     bot_dir 를 주면 그 폴더(와 run_dir 를 함께 주면 그 실행 폴더)만 봅니다 — 시험용."""
@@ -168,6 +224,8 @@ def summarize(bot_dir=None, now=None, run_dir=None):
     base = {"found": False, "state": "missing", "label": "카톡봇 폴더를 찾지 못함",
             "running": None, "paused": False, "fresh": False, "ageSec": None, "updatedAt": "",
             "rooms": 0, "roomsOk": 0, "roomsErr": 0, "lastOkAt": "",
+            "reason": "", "reasonCount": 0, "errorCounts": {}, "unreadSince": "",
+            "unreadMin": None, "heldNotices": 0, "kakaoBlocked": False,
             "photoJobs": {"total": 0, "done": 0, "failed": 0, "waiting": 0}}
     extra = run_dirs() if not bot_dir else ([run_dir] if run_dir else [])
     d = Path(bot_dir) if bot_dir else find_bot_dir()
@@ -200,13 +258,16 @@ def summarize(bot_dir=None, now=None, run_dir=None):
     running = bool(running) if running is not None else fresh
     paused = paused or bool(doc.get("paused"))
     rooms = _rooms(doc)
-    errs = sum(1 for r in rooms if _room_err(r))
+    down = any((folder / "kakao_down.json").is_file()
+               for folder in (status_path.parent, d / "data"))
+    base.update(_read_errors(rooms, down, now))
+    errs = base["roomsErr"]
+    base["heldNotices"] = _held_notices(d / "logs" / "bot.log")
     oks = [_room_ok_at(r) for r in rooms]
     base.update({
         "running": running and fresh,
         "paused": paused,
         "rooms": len(rooms),
-        "roomsErr": errs,
         "roomsOk": len(rooms) - errs,
         "lastOkAt": max([o for o in oks if o] or [""]),
         "photoJobs": _jobs(doc),
@@ -216,8 +277,11 @@ def summarize(bot_dir=None, now=None, run_dir=None):
         base.update(state="off", label="꺼짐")
     elif paused:
         base.update(state="check", label="멈춤 중")
-    elif errs:
-        base.update(state="check", label="켜짐 · 읽기 오류 %d곳" % errs)
+    elif errs or down:
+        base["kakaoBlocked"] = bool(down or errs == len(rooms) or base["heldNotices"]
+                                    or "카톡 숨김·잠김" in base["errorCounts"]
+                                    or "카톡 꺼짐" in base["errorCounts"])
+        base.update(state="check", label="켜짐 · 읽기 오류 %d곳" % errs if errs else "카톡 꺼짐")
     else:
         base.update(state="on", label="켜짐")
     return base
@@ -228,7 +292,16 @@ def detail_text(s):
     if not s.get("found"):
         return "이 PC 에서 카톡봇 폴더를 찾지 못했습니다"
     bits = [s.get("label") or ""]
-    if s.get("rooms"):
+    reading_error = s.get("roomsErr") and s.get("state") == "check" and not s.get("paused")
+    if reading_error:
+        total, failed = s["rooms"], s["roomsErr"]
+        bits = ["방 %d곳 모두 못 읽음" % total if total == failed else
+                "방 %d곳 중 %d곳 못 읽음" % (total, failed)]
+        if s.get("unreadSince"):
+            bits.append(s["unreadSince"][11:16] + "부터")
+        if s.get("heldNotices"):
+            bits.append("알림 %d건 보류" % s["heldNotices"])
+    elif s.get("rooms"):
         bits.append("방 %d곳 중 정상 %d곳" % (s["rooms"], s.get("roomsOk", 0)))
     jobs = s.get("photoJobs") or {}
     if jobs.get("failed"):
@@ -236,7 +309,7 @@ def detail_text(s):
     elif jobs.get("waiting"):
         bits.append("사진 작업 대기 %d건" % jobs["waiting"])
     at = (s.get("updatedAt") or "")[11:16]
-    if at:
+    if at and not reading_error:
         bits.append("마지막 기록 %s" % at)
     return " · ".join(b for b in bits if b)
 

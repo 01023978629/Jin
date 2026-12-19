@@ -315,8 +315,19 @@ def kakaobot_issue(status, watch_off=False):
         if watch_off:
             return _conn("kakaobot", "꺼져 있습니다 — 켜야 사진 저장 · 알림이 돕니다")
         return None
-    if status.get("roomsErr"):
-        return _conn("kakaobot", "방 %d곳을 읽지 못했습니다" % int(status.get("roomsErr") or 0))
+    if status.get("roomsErr") or status.get("kakaoBlocked"):
+        minutes = status.get("unreadMin")
+        elapsed = "%d분째 " % minutes if minutes is not None else ""
+        failed = status.get("roomsErr") or 0
+        reason = status.get("reason") or "그 밖"
+        detail = "카톡봇이 %s방을 못 읽어요(원인: %s)" % (elapsed, reason)
+        if failed:
+            detail += " · %d곳" % failed
+        if status.get("heldNotices"):
+            detail += " · 알림 %d건 보류" % status["heldNotices"]
+        issue = _conn("kakaobot", detail)
+        issue["kakaoBlocked"] = bool(status.get("kakaoBlocked"))
+        return issue
     if jobs.get("failed"):
         return _conn("kakaobot", "사진 작업 실패 %d건" % int(jobs.get("failed") or 0))
     if state == "check":
@@ -646,7 +657,10 @@ class Watchdog:
                 self._log("자동 감시 — 카톡봇이 처리한 대기 알림 %d건을 보냄으로 바꿨어요" % promoted)
 
             # 밤 쉬는 시간이 끝나면, 그동안 모아 둔 알림을 한 장으로 요약해 한 번만 보냅니다.
-            if not quiet:
+            blocked = any(i.get("kakaoBlocked") for i in issues)
+            if blocked:
+                doc["quietHeld"].pop("conn:kakaobot", None)
+            if not quiet and not blocked:
                 self._flush_quiet(doc, st, by_key, now, res)
 
             for issue in issues:
@@ -662,6 +676,10 @@ class Watchdog:
                 have["label"] = issue.get("label") or ""
                 have["detail"] = issue.get("detail") or ""
                 have["streak"] = int(have.get("streak") or 0) + 1
+                if blocked:
+                    if key == "conn:kakaobot":
+                        have["pending"] = False
+                    continue
                 if not have.get("count") and not have.get("pending") and have["streak"] < st["alertStreak"]:
                     continue
                 if not quiet and key in doc["quietHeld"]:
@@ -941,6 +959,12 @@ class Watchdog:
         issues = [i for i in (doc.get("issues") or []) if isinstance(i, dict) and i.get("key")]
         rooms = sum(1 for i in issues if i.get("kind") == "room")
         conns = len(issues) - rooms
+        bot = next((i for i in issues if i["key"] == "conn:kakaobot" and "kakaoBlocked" in i), None)
+        summary = summary_text(rooms, conns)
+        if bot:
+            summary = bot["detail"]
+            if rooms or conns > 1:
+                summary += " · " + summary_text(rooms, conns - 1)
         alerts = doc.get("alerts") if isinstance(doc.get("alerts"), dict) else {}
         queued = sum(1 for a in alerts.values() if isinstance(a, dict) and a.get("queuedAt")
                      and not a.get("sentAt"))
@@ -962,7 +986,7 @@ class Watchdog:
             "watchKakaobotOff": st["watchKakaobotOff"] is True,
             "count": len(issues), "roomCount": rooms, "connectionCount": conns,
             "queuedCount": queued, "pendingCount": pending,
-            "summary": summary_text(rooms, conns),
+            "summary": summary, "kakaoBlocked": bool(bot and bot["kakaoBlocked"]),
             "issues": [{"key": i.get("key"), "kind": i.get("kind"), "label": i.get("label") or "",
                         "detail": i.get("detail") or "", "idleMin": i.get("idleMin"),
                         "step": i.get("step"), "stepName": i.get("stepName") or "",

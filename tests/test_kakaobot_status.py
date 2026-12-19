@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_live_state  # noqa: E402
+import doctor  # noqa: E402
 import kakaobot_status  # noqa: E402
 
 ROOM_A = "테스트방가나다"
@@ -47,6 +49,71 @@ class SummarizeTest(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def diagnose(self, now=None):
+        status = kakaobot_status.summarize(self.base, now=now)
+        with mock.patch.object(doctor.kakaobot_status, "summarize", return_value=status):
+            row = doctor.check_kakaobot()
+        self.assertEqual(leaks([status, row]), [])
+        return status, row
+
+    def test_hidden_all_rooms(self):
+        rooms = {ROOM_A + str(i): {"err": "트레이에 숨어 " + ERR_TEXT,
+                                   "okAt": "15:44:00" if i else "15:43:30"} for i in range(10)}
+        make_bot(self.base, {"rooms": rooms})
+        (self.base / "logs").mkdir()
+        (self.base / "logs/bot.log").write_text("알림 7건 보류\n알림 14건 보류 " + ROOM_B, encoding="utf8")
+        now = datetime.fromisoformat("2026-12-19T19:44:00+09:00").timestamp()
+        os.utime(self.base / "data/status.json", (now, now))
+        s, row = self.diagnose(now)
+        self.assertEqual((s["reason"], s["reasonCount"], s["unreadMin"]), ("카톡 숨김·잠김", 10, 240))
+        self.assertTrue(s["kakaoBlocked"])
+        self.assertEqual(row["status"], "fail")
+        self.assertEqual(row["detail"], "방 10곳 모두 못 읽음 · 15:43부터 · 알림 14건 보류")
+        self.assertIn("본 창", row["hint"])
+        self.assertIn("비밀번호", row["hint"])
+
+    def test_partial_no_log(self):
+        make_bot(self.base, {"rooms": [{"okAt": "2026-12-19T01:00"},
+                                      {"error": "먼저 열려요", "okAt": "2026-12-19T06:44Z"},
+                                      {"err": "먼저 열려요", "okAt": "2026-12-19T16:00"},
+                                      {"err": "복사 실패", "okAt": "잘못된 시각"}]})
+        s, row = self.diagnose()
+        self.assertEqual(s["errorCounts"], {"검색에 다른 방": 2, "복사 실패": 1})
+        self.assertEqual(s["heldNotices"], 0)
+        self.assertFalse(s["kakaoBlocked"])
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("먼저 열려요", row["hint"])
+        self.assertEqual(row["detail"], "방 4곳 중 3곳 못 읽음 · 15:44부터")
+
+    def test_down_marker_without_room_errors(self):
+        make_bot(self.base, {"rooms": [{}, {}]})
+        (self.base / "data/kakao_down.json").write_text("{}", encoding="utf8")
+        s, row = self.diagnose()
+        self.assertEqual((s["reason"], s["roomsErr"]), ("카톡 꺼짐", 2))
+        self.assertEqual(row["status"], "fail")
+        self.assertIn("로그인", row["hint"])
+        self.assertNotIn("부터", row["detail"])
+
+    def test_reasons_and_zero_held(self):
+        (self.base / "logs").mkdir(parents=True)
+        (self.base / "logs/bot.log").write_text("알림 14건 보류\n알림 0건 보류", encoding="utf8")
+        for error, reason in [("꺼져 있거나 로그인 전", "카톡 꺼짐"), ("방 이름 확인", "방 이름"),
+                              ("복사 실패", "복사 실패"), (ERR_TEXT, "그 밖")]:
+            with self.subTest(reason=reason):
+                make_bot(self.base, {"rooms": [{"err": error}]})
+                s, row = self.diagnose()
+                self.assertEqual(s["reason"], reason)
+                self.assertEqual(s["heldNotices"], 0)
+                self.assertNotIn("보류", row["detail"])
+
+    def test_clock_across_midnight_and_old_log(self):
+        make_bot(self.base, {"rooms": [{"err": ERR_TEXT, "okAt": "23:55"}]})
+        (self.base / "logs").mkdir()
+        (self.base / "logs/bot.log").write_text("알림 5건 보류\n" + "x\n" * 60, encoding="utf8")
+        now = datetime.fromisoformat("2026-12-20T00:05+09:00").timestamp()
+        s = kakaobot_status.summarize(self.base, now=now)
+        self.assertEqual((s["unreadMin"], s["heldNotices"]), (10, 0))
 
     def test_missing_folder(self):
         s = kakaobot_status.summarize(self.base)

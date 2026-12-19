@@ -631,6 +631,25 @@ class DeliveryTest(Base):
     def drive_down(self):
         return Fake({"enabled": True, "ready": False, "folderError": "폴더 없음"})
 
+    def test_blocked_kakao_one_issue_and_no_notice(self):
+        bot = {"found": True, "state": "check", "roomsErr": 10, "reason": "카톡 숨김·잠김",
+               "unreadMin": 240, "heldNotices": 14, "kakaoBlocked": True}
+        wd = self.watch(kakaobot=bot)
+        wd.tick(self.now)
+        st = wd.status()
+        self.assertEqual(st["count"], 1)
+        self.assertIn("240분째 방을 못 읽어요(원인: 카톡 숨김·잠김)", st["summary"])
+        self.assertIn("알림 14건 보류", st["summary"])
+        self.assertTrue(st["kakaoBlocked"])
+        self.assertEqual(self.notices(), [])
+
+    def test_blocked_other_notices_resume_after_recovery(self):
+        bot = {"found": True, "state": "check", "roomsErr": 1, "kakaoBlocked": True}
+        wd = self.watch(kakaobot=bot, drive=self.drive_down())
+        self.assertEqual(wd.tick(self.now)["notified"], 0)
+        bot.update(state="on", roomsErr=0, kakaoBlocked=False)
+        self.assertEqual(wd.tick(self.now + 90)["notified"], 1)
+
     def test_bot_off_marks_queued(self):
         wd = self.watch(drive=self.drive_down(),
                         kakaobot=lambda: {"found": True, "state": "off", "paused": False})
