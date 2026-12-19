@@ -1,0 +1,619 @@
+{
+  "name": "Jin",
+  "publish": false,
+  "editorUrl": "",
+  "turns": false,
+  "source": false,
+  "extensions": [
+    ".py",
+    ".js",
+    ".html",
+    ".css",
+    ".json",
+    ".ps1",
+    ".bat"
+  ],
+  "open": [
+    "world"
+  ],
+  "root": {
+    "id": "world",
+    "kind": "world",
+    "name": "Jin",
+    "summary": "AI 팀의 작업과 일정이 이어지는 곳이에요",
+    "children": [
+      {
+        "id": "user",
+        "kind": "actor",
+        "name": "사용자",
+        "summary": "PC나 휴대폰으로 일을 맡기고 결과를 확인해요"
+      },
+      {
+        "id": "jin",
+        "kind": "system",
+        "name": "Jin",
+        "summary": "AI 팀에 일을 맡기고 진행 상황을 확인해요",
+        "children": [
+          {
+            "id": "ui",
+            "kind": "container",
+            "name": "화면",
+            "summary": "작업을 요청하고 답과 일정을 확인해요",
+            "children": [
+              {
+                "id": "dashboard",
+                "name": "작업 화면",
+                "summary": "작업방에서 지시하고 팀과 예약 현황을 확인해요",
+                "paths": [
+                  "app.js"
+                ]
+              },
+              {
+                "id": "layout",
+                "name": "PC와 휴대폰 보기",
+                "summary": "화면 크기에 맞춰 메뉴와 버튼을 배치해요",
+                "paths": [
+                  "index.html",
+                  "styles.css"
+                ]
+              },
+              {
+                "id": "boot",
+                "name": "화면 시작",
+                "summary": "최신 자료를 못 읽으면 예시 화면을 열어요",
+                "paths": [
+                  "data/boot.js"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "server",
+            "kind": "container",
+            "name": "서버",
+            "summary": "예약을 챙기고 AI에게 일을 순서대로 맡겨요",
+            "children": [
+              {
+                "id": "hub",
+                "name": "24시 루프",
+                "summary": "일정에 따라 작업을 실행하고 화면 요청에 답해요",
+                "paths": [
+                  "server.py",
+                  "scripts/server_helpers.py"
+                ]
+              },
+              {
+                "id": "rooms",
+                "name": "작업방",
+                "summary": "AI에게 일을 맡기고 답을 검토한 뒤 승인해요",
+                "paths": [
+                  "scripts/rooms.py",
+                  "scripts/http_rooms.py",
+                  "scripts/rooms_mcp.py",
+                  "scripts/rooms_runner.py",
+                  "scripts/linked_prs.py"
+                ]
+              },
+              {
+                "id": "schedule",
+                "name": "반복 예약",
+                "summary": "정한 요일과 시각에 실행할 일을 찾아요",
+                "paths": [
+                  "scripts/routines.py"
+                ]
+              },
+              {
+                "id": "run",
+                "name": "AI 실행기",
+                "summary": "무거운 일은 순서대로 처리하고 결과를 점검해요",
+                "paths": [
+                  "scripts/ai_runner.py",
+                  "scripts/heavy_queue.py",
+                  "scripts/cli_process.py"
+                ]
+              },
+              {
+                "id": "drive",
+                "name": "피클 드라이브 다리",
+                "summary": "피클에게 요청을 보내고 답을 작업방에 가져와요",
+                "paths": [
+                  "scripts/rooms_drive.py"
+                ]
+              },
+              {
+                "id": "phone",
+                "name": "휴대폰과 DroidPod",
+                "summary": "휴대폰 알림을 읽고 텔레그램으로 작업방과 소통해요",
+                "paths": [
+                  "scripts/droidpod_link.py",
+                  "scripts/rooms_telegram.py"
+                ]
+              },
+              {
+                "id": "live",
+                "name": "팀과 LIVE",
+                "summary": "팀별 사용량과 최근 코드 변경 내역을 모아요",
+                "paths": [
+                  "scripts/account_usage.py",
+                  "scripts/collect_live_sources.py",
+                  "scripts/build_live_state.py"
+                ]
+              },
+              {
+                "id": "alerts",
+                "name": "브리핑과 카톡",
+                "summary": "아침저녁 현황과 멈춘 작업을 알려줘요",
+                "paths": [
+                  "scripts/daily_briefing.py",
+                  "scripts/watchdog.py",
+                  "scripts/kakaobot_notify.py",
+                  "scripts/kakaobot_status.py"
+                ]
+              },
+              {
+                "id": "install",
+                "name": "설치 도우미",
+                "summary": "변경 사항을 검사하고 설치할 후보를 골라요",
+                "paths": [
+                  "scripts/install_candidates.py",
+                  "scripts/install_prs.py"
+                ]
+              },
+              {
+                "id": "keeper",
+                "name": "허브 지킴이",
+                "summary": "허브가 켜져 있는지 확인하고 PC 절전을 관리해요",
+                "paths": [
+                  "scripts/keeper.py",
+                  "scripts/keepawake.py",
+                  "scripts/keeper_hold.ps1",
+                  "scripts/register_task.ps1",
+                  "scripts/restart_jin.ps1",
+                  "scripts/stop_jin.ps1",
+                  "start_jin.bat"
+                ]
+              },
+              {
+                "id": "doctor",
+                "name": "진단과 복구",
+                "summary": "PC 환경을 점검하고 오류가 나면 기록을 남겨요",
+                "paths": [
+                  "scripts/doctor.py",
+                  "scripts/error_log.py",
+                  "scripts/console.py",
+                  "scripts/state_backup.py"
+                ]
+              },
+              {
+                "id": "tests",
+                "kind": "group",
+                "name": "자동 시험",
+                "summary": "기능을 바꾼 뒤에도 제대로 작동하는지 확인해요",
+                "children": [
+                  {
+                    "id": "test-room",
+                    "name": "작업방 시험",
+                    "summary": "작업 요청부터 검토와 답변까지 확인해요",
+                    "quiet": true,
+                    "paths": [
+                      "tests/test_rooms.py",
+                      "tests/test_rooms_autorun.py",
+                      "tests/test_rooms_followups.py",
+                      "tests/test_rooms_review.py",
+                      "tests/test_rooms_small_fixes.py",
+                      "tests/test_dots_pickle_agents.py",
+                      "tests/test_josa.py",
+                      "tests/test_room_pr_http.py",
+                      "tests/test_room_pr_link.py"
+                    ]
+                  },
+                  {
+                    "id": "test-mobile",
+                    "name": "휴대폰과 알림 시험",
+                    "summary": "외부에서 오가는 요청과 알림을 확인해요",
+                    "quiet": true,
+                    "paths": [
+                      "tests/test_rooms_drive.py",
+                      "tests/test_rooms_kakao.py",
+                      "tests/test_rooms_phone_create.py",
+                      "tests/test_rooms_phone_results.py",
+                      "tests/test_rooms_telegram.py",
+                      "tests/test_phone_view.py",
+                      "tests/test_droidpod.py",
+                      "tests/test_kakaobot_status.py",
+                      "tests/test_daily_briefing.py",
+                      "tests/test_watchdog.py"
+                    ]
+                  },
+                  {
+                    "id": "test-ai",
+                    "name": "실행과 예약 시험",
+                    "summary": "담당 계정과 자동 실행 순서를 확인해요",
+                    "quiet": true,
+                    "paths": [
+                      "tests/test_account_usage.py",
+                      "tests/test_ai_worktree.py",
+                      "tests/test_cli_timeout.py",
+                      "tests/test_codex_accounts.py",
+                      "tests/test_heavy_queue.py",
+                      "tests/test_muse.py",
+                      "tests/test_loop_buttons.py",
+                      "tests/test_loop_engine.py",
+                      "tests/test_server_loop.py",
+                      "tests/test_routine_ui.py",
+                      "tests/test_routines.py"
+                    ]
+                  },
+                  {
+                    "id": "test-ops",
+                    "name": "설치와 복구 시험",
+                    "summary": "변경 사항 검사와 허브 복구를 확인해요",
+                    "quiet": true,
+                    "paths": [
+                      "tests/test_doctor_features.py",
+                      "tests/test_error_log.py",
+                      "tests/test_error_wiring.py",
+                      "tests/test_install_candidates.py",
+                      "tests/test_install_prs.py",
+                      "tests/test_keepawake.py",
+                      "tests/test_keeper.py",
+                      "tests/test_linked_prs.py",
+                      "tests/test_pr_ci_tracking.py",
+                      "tests/test_state_backup.py"
+                    ]
+                  },
+                  {
+                    "id": "test-web",
+                    "name": "화면과 접속 시험",
+                    "summary": "버튼 동작과 파일 접근 범위를 확인해요",
+                    "quiet": true,
+                    "paths": [
+                      "tests/_serve.py",
+                      "tests/test_api.py",
+                      "tests/test_pc_local.py",
+                      "tests/test_server_split.py",
+                      "tests/test_settings_switches.py",
+                      "tests/test_static_guard.py",
+                      "tests/test_ux_flow.py"
+                    ]
+                  }
+                ],
+                "quiet": true
+              }
+            ]
+          },
+          {
+            "id": "data",
+            "kind": "datastore",
+            "name": "데이터",
+            "summary": "설정과 작업 기록을 파일로 보관해요",
+            "children": [
+              {
+                "id": "state",
+                "name": "화면 자료",
+                "summary": "팀과 작업 현황을 보여줄 기본 자료를 보관해요",
+                "paths": [
+                  "data/live-state.json",
+                  "data/mock-state.js"
+                ]
+              },
+              {
+                "id": "config",
+                "name": "설정 예시",
+                "summary": "반복 예약과 절전 방지를 설정하는 방법을 보여줘요",
+                "paths": [
+                  "data/routines.example.json",
+                  "data/keepawake.example.json"
+                ]
+              },
+              {
+                "id": "local",
+                "kind": "datastore",
+                "name": "이 PC의 기록",
+                "summary": "작업 대기열과 실행 결과를 로컬 파일에 저장해요"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "outside",
+        "kind": "outside",
+        "name": "바깥 서비스",
+        "summary": "AI 도구와 드라이브, 메신저, 깃허브를 연결해요",
+        "children": [
+          {
+            "id": "codex",
+            "kind": "external",
+            "name": "코덱스",
+            "summary": "코드 작성과 검사를 맡아요"
+          },
+          {
+            "id": "claude",
+            "kind": "external",
+            "name": "클로드",
+            "summary": "작업방 지시를 받아 답을 작성해요"
+          },
+          {
+            "id": "muse",
+            "kind": "external",
+            "name": "뮤즈",
+            "summary": "맡은 단계의 작업을 마치고 답을 돌려줘요"
+          },
+          {
+            "id": "pickle",
+            "kind": "external",
+            "name": "피클 드라이브",
+            "summary": "피클과 요청과 답을 주고받는 공유 폴더예요"
+          },
+          {
+            "id": "kakao",
+            "kind": "external",
+            "name": "카톡봇",
+            "summary": "브리핑과 작업 알림을 카톡으로 보내요"
+          },
+          {
+            "id": "telegram",
+            "kind": "external",
+            "name": "텔레그램",
+            "summary": "휴대폰에서 작업을 요청하고 승인해요"
+          },
+          {
+            "id": "github",
+            "kind": "external",
+            "name": "깃허브",
+            "summary": "코드 변경 요청과 검사 결과를 관리해요"
+          }
+        ]
+      }
+    ]
+  },
+  "links": [
+    {
+      "from": "user",
+      "to": "index.html",
+      "label": "접속"
+    },
+    {
+      "from": "index.html",
+      "to": "styles.css",
+      "label": "화면 배치"
+    },
+    {
+      "from": "index.html",
+      "to": "data/boot.js",
+      "label": "시작"
+    },
+    {
+      "from": "index.html",
+      "to": "data/mock-state.js",
+      "label": "예시 자료"
+    },
+    {
+      "from": "data/boot.js",
+      "to": "app.js",
+      "label": "화면 열기"
+    },
+    {
+      "from": "data/boot.js",
+      "to": "data/live-state.json",
+      "label": "현황 읽기"
+    },
+    {
+      "from": "app.js",
+      "to": "server.py",
+      "label": "요청과 응답"
+    },
+    {
+      "from": "server.py",
+      "to": "local",
+      "label": "상태와 대기열"
+    },
+    {
+      "from": "server.py",
+      "to": "data/live-state.json",
+      "label": "기본 현황"
+    },
+    {
+      "from": "scripts/state_backup.py",
+      "to": "local",
+      "label": "백업과 복구"
+    },
+    {
+      "from": "scripts/routines.py",
+      "to": "local",
+      "label": "예약 기록"
+    },
+    {
+      "from": "scripts/ai_runner.py",
+      "to": "codex",
+      "label": "실행"
+    },
+    {
+      "from": "scripts/ai_runner.py",
+      "to": "claude",
+      "label": "실행"
+    },
+    {
+      "from": "scripts/ai_runner.py",
+      "to": "muse",
+      "label": "실행"
+    },
+    {
+      "from": "scripts/rooms_drive.py",
+      "to": "pickle",
+      "label": "요청과 답"
+    },
+    {
+      "from": "scripts/kakaobot_notify.py",
+      "to": "kakao",
+      "label": "알림"
+    },
+    {
+      "from": "scripts/rooms_telegram.py",
+      "to": "telegram",
+      "label": "요청과 승인"
+    },
+    {
+      "from": "scripts/collect_live_sources.py",
+      "to": "github",
+      "label": "변경 내역"
+    },
+    {
+      "from": "scripts/install_prs.py",
+      "to": "github",
+      "label": "설치 전 검사"
+    },
+    {
+      "from": "start_jin.bat",
+      "to": "server.py",
+      "label": "시작"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/http_rooms.py",
+      "label": "작업방 요청"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/routines.py",
+      "label": "예약 확인"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/heavy_queue.py",
+      "label": "실행 대기"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/rooms_drive.py",
+      "label": "피클 동기화"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/rooms_telegram.py",
+      "label": "휴대폰 요청"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/droidpod_link.py",
+      "label": "알림 확인"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/daily_briefing.py",
+      "label": "현황 요약"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/collect_live_sources.py",
+      "label": "자료 수집"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/keepawake.py",
+      "label": "절전 관리"
+    },
+    {
+      "from": "server.py",
+      "to": "scripts/state_backup.py",
+      "label": "백업"
+    },
+    {
+      "from": "scripts/rooms_runner.py",
+      "to": "scripts/ai_runner.py",
+      "label": "AI 호출"
+    }
+  ],
+  "notes": {
+    "app.js": "작업방 대화와 승인, 팀 현황, 반복 예약을 보여줘요",
+    "index.html": "메뉴와 작업 영역을 만들고 시작 자료를 불러와요",
+    "styles.css": "좁은 화면에서는 글과 버튼 배치를 바꿔요",
+    "data/boot.js": "LIVE와 데모 중 어떤 자료로 시작할지 정해요",
+    "server.py": "예약 시각과 작업 대기열을 확인하고 휴대폰 접속을 제한해요",
+    "scripts/server_helpers.py": "화면에서 보낸 요청을 읽고 답을 돌려줘요",
+    "scripts/rooms.py": "작업 순서와 단계별 답변, 승인을 기록해요",
+    "scripts/http_rooms.py": "작업방과 자동 감시 요청에 응답해요",
+    "scripts/rooms_mcp.py": "AI가 수신함을 읽고 답을 남기게 해요",
+    "scripts/rooms_runner.py": "자동 실행을 켠 단계에서 AI를 불러 답을 등록해요",
+    "scripts/linked_prs.py": "작업방에 연결한 코드 변경 요청의 상태를 비교해요",
+    "scripts/routines.py": "한국 시각을 기준으로 실행할 예약을 골라요",
+    "scripts/ai_runner.py": "AI에게 코드를 맡기고 수정과 검사를 반복해요",
+    "scripts/heavy_queue.py": "무거운 작업을 먼저 들어온 순서대로 줄 세워요",
+    "scripts/cli_process.py": "실행 시간이 지나면 함께 시작한 프로그램도 종료해요",
+    "scripts/rooms_drive.py": "드라이브에서 피클 담당 요청과 답만 주고받아요",
+    "scripts/droidpod_link.py": "DroidPod에 도착한 알림을 가져와요",
+    "scripts/rooms_telegram.py": "텔레그램으로 작업을 요청하고 답을 검토하거나 승인해요",
+    "scripts/account_usage.py": "AI 계정별 사용량을 확인해요",
+    "scripts/collect_live_sources.py": "깃허브 변경 내역과 카톡봇 작동 상태를 모아요",
+    "scripts/build_live_state.py": "모은 자료를 화면에서 읽을 수 있게 정리해요",
+    "scripts/daily_briefing.py": "아침과 저녁에 볼 작업 현황을 요약해요",
+    "scripts/watchdog.py": "답이 늦는 작업방과 연결 오류를 찾아요",
+    "scripts/kakaobot_notify.py": "카톡봇에 알림 전송을 부탁해요",
+    "scripts/kakaobot_status.py": "카톡봇이 켜져 있는지 확인해요",
+    "scripts/install_candidates.py": "설치를 미리 시험하고 결과를 요약해요",
+    "scripts/install_prs.py": "검사를 마친 변경 사항을 순서대로 설치해요",
+    "scripts/keeper.py": "예약된 시각에 허브 상태를 확인해요",
+    "scripts/keepawake.py": "지정한 시간대에 PC가 잠들지 않도록 해요",
+    "scripts/keeper_hold.ps1": "허브를 멈추거나 다시 켤 때 자동 시작을 보류해요",
+    "scripts/register_task.ps1": "Windows에 자동 실행 일정을 등록하거나 해제해요",
+    "scripts/restart_jin.ps1": "실행 중인 허브를 확인하고 다시 켜요",
+    "scripts/stop_jin.ps1": "대상 허브를 확인한 뒤 멈춰요",
+    "start_jin.bat": "Windows에서 Jin을 시작해요",
+    "scripts/doctor.py": "AI와 외부 도구를 쓸 준비가 됐는지 확인해요",
+    "scripts/error_log.py": "서버와 실행 도구에서 생긴 오류를 모아요",
+    "scripts/console.py": "표시하기 어려운 글자가 있어도 출력을 이어가요",
+    "scripts/state_backup.py": "저장한 상태를 백업하고 필요할 때 복구해요",
+    "data/live-state.json": "PC에서 갱신한 자료가 없을 때 쓰는 기본 현황이에요",
+    "data/mock-state.js": "실제 연결 없이 화면을 둘러볼 예시 자료예요",
+    "data/routines.example.json": "요일과 시각에 맞춰 일을 예약하는 예시예요",
+    "data/keepawake.example.json": "PC가 깨어 있을 시간대를 정하는 예시예요",
+    "tests/test_rooms.py": "작업 단계와 승인 순서 시험",
+    "tests/test_rooms_autorun.py": "자동 실행 조건 시험",
+    "tests/test_rooms_followups.py": "후속 요청 처리 시험",
+    "tests/test_rooms_review.py": "답변 검토 절차 시험",
+    "tests/test_rooms_small_fixes.py": "작업방의 세부 동작 시험",
+    "tests/test_dots_pickle_agents.py": "담당자 선택과 수신함 전달 시험",
+    "tests/test_josa.py": "담당자 이름 뒤에 붙는 조사 시험",
+    "tests/test_room_pr_http.py": "화면에서 코드 변경 요청 연결 시험",
+    "tests/test_room_pr_link.py": "작업방과 변경 요청 연결 시험",
+    "tests/test_rooms_drive.py": "드라이브로 요청과 답 주고받기 시험",
+    "tests/test_rooms_kakao.py": "작업방 카톡 알림 시험",
+    "tests/test_rooms_phone_create.py": "휴대폰에서 작업방 만들기 시험",
+    "tests/test_rooms_phone_results.py": "휴대폰에서 작업 결과 확인 시험",
+    "tests/test_rooms_telegram.py": "텔레그램 요청과 응답 시험",
+    "tests/test_phone_view.py": "휴대폰 보기의 접근 범위 시험",
+    "tests/test_droidpod.py": "휴대폰 알림 연결 시험",
+    "tests/test_kakaobot_status.py": "카톡봇 상태 확인 시험",
+    "tests/test_daily_briefing.py": "아침저녁 브리핑 시험",
+    "tests/test_watchdog.py": "멈춘 작업 감지 시험",
+    "tests/test_account_usage.py": "계정별 사용량 집계 시험",
+    "tests/test_ai_worktree.py": "AI 작업 폴더 격리와 정리 시험",
+    "tests/test_cli_timeout.py": "제한 시간이 지난 작업 종료 시험",
+    "tests/test_codex_accounts.py": "팀별 계정 선택 시험",
+    "tests/test_heavy_queue.py": "무거운 작업의 대기 순서 시험",
+    "tests/test_muse.py": "뮤즈 계정과 실행 시험",
+    "tests/test_loop_buttons.py": "반복 실행 버튼 시험",
+    "tests/test_loop_engine.py": "AI의 수정과 검사 반복 시험",
+    "tests/test_server_loop.py": "반복 중단과 재개 시험",
+    "tests/test_routine_ui.py": "반복 예약 화면 시험",
+    "tests/test_routines.py": "반복 예약 시각과 실행 시험",
+    "tests/test_doctor_features.py": "PC 환경 진단 시험",
+    "tests/test_error_log.py": "오류 기록 시험",
+    "tests/test_error_wiring.py": "오류가 기록까지 전달되는 과정 시험",
+    "tests/test_install_candidates.py": "설치 후보 확인 시험",
+    "tests/test_install_prs.py": "변경 사항 설치 절차 시험",
+    "tests/test_keepawake.py": "절전 방지 시간대 시험",
+    "tests/test_keeper.py": "허브 상태 확인과 자동 시작 시험",
+    "tests/test_linked_prs.py": "연결한 변경 요청 비교 시험",
+    "tests/test_pr_ci_tracking.py": "코드 검사 결과 추적 시험",
+    "tests/test_state_backup.py": "저장 자료 백업과 복구 시험",
+    "tests/_serve.py": "임시 시험 서버를 열어요",
+    "tests/test_api.py": "화면 요청과 서버 응답 시험",
+    "tests/test_pc_local.py": "이 PC에서만 허용하는 기능 시험",
+    "tests/test_server_split.py": "요청 처리와 접근 제한 시험",
+    "tests/test_settings_switches.py": "설정 스위치 적용 시험",
+    "tests/test_static_guard.py": "비공개 파일 접근 차단 시험",
+    "tests/test_ux_flow.py": "화면 조작과 서버 동작 연결 시험"
+  }
+}
