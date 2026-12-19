@@ -158,6 +158,7 @@ def is_loopback_peer(addr):
 sys.path.insert(0, str(SCRIPTS))
 
 import http_rooms
+import doc_convert
 import keepawake
 import heavy_queue
 from build_live_state import TEAMS
@@ -272,9 +273,10 @@ SOURCE_MARKERS = [
 
 # 서빙을 막는 경로 — 개인정보가 들어갈 수 있는 원천과 숨김 파일
 DENY_TOP = {"sources"}
-DENY_DIRS = {("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
+DENY_DIRS = {("data", "convert-cache"), ("data", "room-attachments"),
+             ("data", "ai-runs"), ("data", "generated"), ("data", "rooms-inbox"),
              ("data", "rooms-work"), ("data", "backups"), ("data", "install-logs"), ("data", "routine-prompts")}
-DENY_NAMES = {"worker.lock", ".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
+DENY_NAMES = {"attach.local.json", "attach.local.json.tmp", "worker.lock", ".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
               "keeper-hold.local.json", "keeper-state.local.json", "keeper.log", "keeper.lock",
               "repo-paths.json", "rooms.json", "rooms.json.tmp", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
@@ -2430,6 +2432,27 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._api_watchdog(method)
         if path == "/api/briefing":
             return self._api_briefing(method)
+        if path in ("/api/convert", "/api/convert/status", "/api/convert/settings"):
+            if not self._this_pc:
+                return self._err(403, "local_only", "첨부는 이 PC에서만 사용할 수 있습니다")
+            if path == "/api/convert/status" and method == "GET":
+                return self._json({"ok": True, **doc_convert.status(), "attachRoots": doc_convert.roots()})
+            if method != "POST" or path == "/api/convert/status":
+                return self._err(405, "method_not_allowed", "요청 방식을 확인하세요")
+            try:
+                body = self._body()
+                if path == "/api/convert/settings":
+                    roots = doc_convert.validate_roots(body.get("attachRoots"))
+                    with STATE_LOCK:
+                        write_json(DATA / "attach.local.json", {"attachRoots": roots})
+                    return self._json({"ok": True, "attachRoots": roots})
+                doc = doc_convert.convert(body.get("path"))
+                if not doc["ok"]:
+                    return self._err(400, "bad_attachment", doc["reason"])
+                doc["preview"] = doc.pop("text")[:2000]
+                return self._json(doc)
+            except ValueError as exc:
+                return self._err(400, "bad_attachment", str(exc))
         if path == "/api/rooms" or path.startswith("/api/rooms/") or path == "/api/cards" or path.startswith("/api/cards/"):
             return self._api_rooms(method, path)
         if path.startswith("/api/"):
@@ -2848,7 +2871,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                         return self._err(400, "bad_setting", "메모리 대기 설정 범위를 확인해 주세요")
                 for k, v in body["settings"].items():
                     if k in ("phrases", "contact", "newPhotoAuto", "rules",
-                             "allowLiveCli", "cliTimeoutSec", "cliStallMin", "agentAccounts", "museModel", "phoneView"):
+                             "allowLiveCli", "cliTimeoutSec", "cliStallMin", "agentAccounts", "museModel", "phoneView", "attachRoots"):
                         continue                    # AI 설정 · 휴대폰 보기는 전용 API 로만 바꿉니다
                     if k == "limit" and not isinstance(v, dict):
                         continue                    # 한도 설정은 {threshold, autoSwitch, …} 꼴만 받습니다
