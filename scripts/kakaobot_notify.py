@@ -16,11 +16,14 @@
   3. <홈>/OneDrive/Documents/mm-kakaobot · <홈>/OneDrive/문서/mm-kakaobot
 """
 
+import copy
 import hashlib
 import json
 import os
 import re
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -36,6 +39,225 @@ LOCK_STALE = 60                  # 이만큼 지난 .tmp 는 앞선 쓰기가 �
 DIR_ENV = "JIN_KAKAOBOT_DIR"
 APP_DIR = "mm-kakaobot"
 BASE_NAME_RE = re.compile(r"[^0-9A-Za-z_-]")
+
+# ── 하루 장부 · 한도 (r14) ──
+# 보내기 한곳(Notifier)에서 날짜 · 출처 · 열쇠 · 보냄/보류를 남깁니다. 14일치만 보관하고,
+# 하루 한도(dailyMax, 기본 8)를 넘으면 브리핑을 뺀 알림(watchdog · install · room)은 보내지 않고 '보류'로 남깁니다.
+# 브리핑 2건은 한도와 상관없이 보냅니다(한도 모수에서도 빠집니다).
+LEDGER_NAME = "kakao-notice-ledger.local.json"   # Git 제외 · HTTP 정적 서빙 404
+LEDGER_SCHEMA = "jin-kakao-notice-ledger/1"
+KEEP_DAYS = 14                   # 오늘까지 14일치만 남깁니다
+DAILY_MAX_DEFAULT = 8            # 설정 화면에서 바꿉니다
+DAILY_MAX_MIN, DAILY_MAX_MAX = 1, 30
+KINDS = ("watchdog", "briefing", "install", "room")
+KIND_BRIEFING = "briefing"        # 한도와 상관없이 보냄
+KIND_PREFIX = ("watchdog", "briefing", "install")
+LEDGER_LOCK_NAME = "kakao-notice-ledger.local.lock"   # 같은 장부를 여러 프로세스가 고칠 때 잠그는 파일 (Git 제외 · 정적 차단)
+LOCK_WAIT_SEC = 3.0              # 다른 프로세스가 장부를 쓰는 동안 기다리는 시간(초)
+LOCK_RETRY_SEC = 0.05
+_LEDGER_LOCK = threading.RLock()
+
+try:
+    from keeper import file_lock as _file_lock          # 같은 PC 의 다른 프로세스(감시 · 설치 CLI)와 장부 한 벌을 잠급니다
+except Exception:                                     # noqa: BLE001 — 잠금 모듈이 없어도 한 프로세스 안에서는 돕니다
+    _file_lock = None
+
+
+def ledger_path(data_dir):
+    return Path(data_dir) / LEDGER_NAME
+
+
+def _ledger_empty():
+    return {"schema": LEDGER_SCHEMA, "dailyMax": DAILY_MAX_DEFAULT, "days": {}}
+
+
+def _day_of(now=None):
+    ts = time.time() if now is None else float(now)
+    return datetime.fromtimestamp(ts, KST).date().isoformat()
+
+
+def _stamp_of(now):
+    return datetime.fromtimestamp(float(now), KST).isoformat(timespec="seconds")
+
+
+def _valid_daily_max(value):
+    return type(value) is int and DAILY_MAX_MIN <= value <= DAILY_MAX_MAX
+
+
+@contextmanager
+def ledger_lock(data_dir):
+    """장부 한 벌을 읽고 고치고 쓰는 동안 잠급니다 — 같은 프로세스의 스레드와 다른 프로세스(감시 · 설치 CLI)를 함께 막습니다.
+
+    잠금을 얻지 못하면 False 를 돌려줍니다(호출자가 write 실패로 처리)."""
+    with _LEDGER_LOCK:
+        if _file_lock is None:
+            yield True
+            return
+        data = Path(data_dir)
+        try:
+            data.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            yield False
+            return
+        deadline = time.monotonic() + LOCK_WAIT_SEC
+        while True:
+            with _file_lock(data / LEDGER_LOCK_NAME) as acquired:
+                if acquired:
+                    yield True
+                    return
+            if time.monotonic() >= deadline:
+                yield False
+                return
+            time.sleep(LOCK_RETRY_SEC)
+
+
+def _clean_ledger(doc):
+    """읽은 장부에서 쓸 수 있는 값만 꺼냅니다 — 깨진 줄은 조용히 버립니다."""
+    out = _ledger_empty()
+    if not isinstance(doc, dict):
+        return out
+    if _valid_daily_max(doc.get("dailyMax")):
+        out["dailyMax"] = doc["dailyMax"]
+    days = doc.get("days")
+    if isinstance(days, dict):
+        for day, rows in days.items():
+            if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                continue
+            if not isinstance(rows, list):
+                continue
+            clean = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                kind = row.get("kind")
+                status = row.get("status")
+                if kind not in KINDS or status not in ("sent", "held"):
+                    continue
+                at = str(row.get("at") or "")
+                key = str(row.get("key") or "")[:120]
+                try:                                  # UTF-8 로 다시 쓸 수 없는 글자(단독 서로게이트)는 버립니다
+                    at.encode("utf-8")
+                    key.encode("utf-8")
+                except UnicodeEncodeError:
+                    continue
+                clean.append({"at": at, "kind": kind, "key": key, "status": status})
+            out["days"][day] = clean
+    return out
+
+
+def load_ledger(data_dir):
+    """장부를 읽습니다 — 없거나 깨져 있으면 빈 장부(기본 한도)로 시작합니다.
+    권한 · 디스크 오류처럼 읽지 못한 진짜 오류는 OSError 로 올려 보내 한도가 사라진 채 보내지 않게 합니다."""
+    try:
+        with open(ledger_path(data_dir), encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return _ledger_empty()
+    except (ValueError, RecursionError):
+        return _ledger_empty()
+    return _clean_ledger(doc)
+
+
+def _prune_days(days, today):
+    """오늘을 포함해 14일치만 남깁니다."""
+    try:
+        t = datetime.strptime(today, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return days
+    oldest = (t - timedelta(days=KEEP_DAYS - 1)).isoformat()
+    return {d: rows for d, rows in days.items() if oldest <= d <= today}
+
+
+def _save_ledger(data_dir, doc):
+    data = Path(data_dir)
+    data.mkdir(parents=True, exist_ok=True)
+    path = ledger_path(data)
+    tmp = path.with_name("." + path.name + ".tmp")     # 숨김 이름 — 서버 정적 서빙이 그대로 404 로 막습니다
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(doc, f, ensure_ascii=False, indent=1)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def _today_rows(doc, day):
+    days = doc.get("days")
+    if not isinstance(days, dict):
+        days = doc["days"] = {}
+    rows = days.get(day)
+    if not isinstance(rows, list):
+        rows = days[day] = []
+    return rows
+
+
+def _count_rows(rows):
+    """(한도에 세는 보낸 수, 출처별 보낸 수, 보류 수) — 브리핑은 한도 모수에서 뺍니다."""
+    by_kind, held = {}, 0
+    for row in rows:
+        if row.get("status") == "held":
+            held += 1
+        else:
+            kind = row.get("kind")
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+    today = sum(n for k, n in by_kind.items() if k != KIND_BRIEFING)
+    return today, by_kind, held
+
+
+def _upsert_row(rows, kind, key, status, stamp):
+    """같은 열쇠는 한 줄만 — 보류를 보냄으로 올리고, 이미 보낸 열쇠는 보류로 내리지 않습니다."""
+    same = next((row for row in rows if row.get("key") == key), None)
+    if same is not None:
+        if status == "sent":
+            same.update(status="sent", kind=kind, at=stamp)
+        elif same.get("status") == "held":
+            same["at"] = stamp
+        return
+    rows.append({"at": stamp, "kind": kind, "key": key, "status": status})
+
+
+def summary(data_dir, day=None, now=None):
+    """오늘 카톡 알림 요약 — {'today', 'byKind', 'held', 'dailyMax'}.
+
+    today   한도에 세는 오늘 보낸 알림 수 (브리핑 제외: watchdog · install · room)
+    byKind  오늘 보낸 알림 출처별 수 (브리핑 포함)
+    held    오늘 보내지 않고 보류로 남긴 수
+    dailyMax 하루 한도 (기본 8)
+    """
+    day = day or _day_of(now)
+    try:
+        with _LEDGER_LOCK:
+            doc = load_ledger(data_dir)
+    except OSError:                                  # 읽지 못해도 화면 · 진단이 멈추지 않게 빈 장부로 셉니다
+        doc = _ledger_empty()
+    rows = doc["days"].get(day) if isinstance(doc["days"].get(day), list) else []
+    today, by_kind, held = _count_rows(rows)
+    return {"today": today, "byKind": by_kind, "held": held, "dailyMax": doc["dailyMax"]}
+
+
+def set_daily_max(data_dir, value, now=None):
+    """하루 한도를 저장합니다 — 1~30 정수만. 틀리면 ValueError."""
+    if type(value) is bool or not isinstance(value, int):
+        raise ValueError("하루 한도는 정수로 보내 주세요")
+    if not DAILY_MAX_MIN <= value <= DAILY_MAX_MAX:
+        raise ValueError("하루 한도는 %d~%d 사이여야 합니다" % (DAILY_MAX_MIN, DAILY_MAX_MAX))
+    day = _day_of(now)
+    with ledger_lock(data_dir) as locked:
+        if not locked:
+            raise OSError("카톡 알림 장부 잠금을 얻지 못했습니다")
+        doc = load_ledger(data_dir)
+        doc["dailyMax"] = value
+        doc["days"] = _prune_days(doc["days"], day)
+        _save_ledger(data_dir, doc)
+    return summary(data_dir, day=day)
+
+
+def notice_kind(key, kind=None):
+    """출처 이름 — 준 값, 없으면 열쇠 접두사(watchdog: · briefing: · install:)로 가립니다."""
+    if kind in KINDS:
+        return kind
+    prefix = str(key or "").split(":", 1)[0]
+    if prefix in KIND_PREFIX:
+        return prefix
+    return "watchdog"
 
 
 def candidate_dirs():
@@ -136,6 +358,79 @@ class Notifier:
         except Exception:  # noqa: BLE001 — 로그를 못 써도 알림 시도는 계속
             pass
 
+    # ── 한 곳에서 보내기 (한도 확인 → 요청 파일 → 장부 → 보낸 기록) ──
+    def _deliver(self, kind, key, folder, make_name, make_body, until=None):
+        """장부 잠금 안에서 한도 확인 · 요청 파일 작성 · 장부 저장 · 요청 파일 공개를 한 번에 합니다.
+
+        한도에 걸리면 요청 파일을 만들지 않고 '보류'로 남깁니다(같은 열쇠가 이미 오늘 보냄/보류면 새로 적지 않음).
+        한도 판정과 기록을 같은 잠금 · 같은 시각으로 묶어 동시에 들어온 두 알림이 둘 다 나가지 않게 합니다."""
+        with ledger_lock(self.data) as locked:
+            if not locked:
+                self._log("카톡 알림 장부 잠금을 얻지 못해 알림을 넣지 못했어요")
+                return {"ok": False, "why": "write"}
+            now = float(self.now())
+            previous = self._previous_result(key, folder)
+            if previous is not None:
+                return previous
+            day = _day_of(now)
+            stamp = _stamp_of(now)
+            try:
+                doc = load_ledger(self.data)
+            except OSError as e:
+                self._log("카톡 알림 장부를 읽지 못해 알림을 넣지 못했어요 (%s)" % type(e).__name__)
+                return {"ok": False, "why": "write"}
+            doc["days"] = _prune_days(doc["days"], day)
+            rows = _today_rows(doc, day)
+            today, _by_kind, _held = _count_rows(rows)
+            if kind != KIND_BRIEFING and today >= doc["dailyMax"]:
+                if any(row.get("key") == key for row in rows):
+                    return {"ok": False, "why": "daily_limit", "skipped": "daily_limit"}
+                _upsert_row(rows, kind, key, "held", stamp)
+                try:
+                    _save_ledger(self.data, doc)
+                except (OSError, ValueError) as e:
+                    self._log("카톡 알림 장부를 남기지 못했어요 (%s)" % type(e).__name__)
+                    return {"ok": False, "why": "write"}
+                self._log("카톡 알림 하루 한도(%d건)를 넘어 보류로 남겼어요" % doc["dailyMax"])
+                return {"ok": False, "why": "daily_limit", "held": True}
+            name = make_name(folder)
+            path = folder / name
+            body = make_body()
+            if until:
+                body["until"] = until
+            tmp = folder / (name + ".tmp")
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(body, f, ensure_ascii=False)
+                    f.write("\n")
+            except (OSError, ValueError) as e:
+                _unlink_quiet(tmp)
+                self._log("카톡봇 요청 폴더에 쓰지 못해 알림을 넣지 못했어요 (%s)" % type(e).__name__)
+                return {"ok": False, "why": "write"}
+            updated = copy.deepcopy(doc)
+            _upsert_row(_today_rows(updated, day), kind, key, "sent", stamp)
+            try:
+                _save_ledger(self.data, updated)          # 장부 저장이 안 되면 요청 파일은 공개하지 않습니다
+            except (OSError, ValueError) as e:
+                _unlink_quiet(tmp)
+                self._log("카톡 알림 장부를 남기지 못해 알림을 넣지 못했어요 (%s)" % type(e).__name__)
+                return {"ok": False, "why": "write"}
+            try:
+                os.replace(tmp, path)
+            except OSError as e:
+                try:
+                    _save_ledger(self.data, doc)          # 요청 파일 공개 실패 — 장부를 되돌립니다
+                except (OSError, ValueError):
+                    pass
+                _unlink_quiet(tmp)
+                self._log("카톡봇 요청 폴더에 쓰지 못해 알림을 넣지 못했어요 (%s)" % type(e).__name__)
+                return {"ok": False, "why": "write"}
+            try:
+                self._remember(key, path, until=until)
+            except OSError as e:      # 파일은 썼는데 기록을 못 남김 — 다음에 또 쓸 수 있어 한 줄 남긴다
+                self._log("카톡 알림 보낸 기록을 남기지 못했어요 (%s)" % type(e).__name__)
+            return {"ok": True, "file": str(path)}
+
     def _previous_result(self, key, folder):
         sent = self._sent()
         if key not in sent:
@@ -149,76 +444,42 @@ class Notifier:
     # ── 보내기 ──
     def send(self, room, answer, until=None):
         """알림 한 장을 씁니다 — {'ok': True, 'file': …} · 건너뜀 {'ok': True, 'skipped': 'seen'} ·
-        못 보냄 {'ok': False, 'why': 'no_dir' | 'write'}. 오류를 밖으로 던지지 않습니다."""
+        못 보냄 {'ok': False, 'why': 'no_dir' | 'write'} · 하루 한도 보류 {'ok': False, 'why': 'daily_limit', 'held': True}.
+        오류를 밖으로 던지지 않습니다. 작업방 답 알림은 rooms.py 를 고치지 않고 여기서 'room' 출처로 남깁니다."""
         if not isinstance(room, dict) or not isinstance(answer, dict):
             return {"ok": False, "why": "bad"}
         if room.get("origin") != ORIGIN or answer.get("agent") != AGENT:
             return {"ok": False, "why": "not_kakao"}
         key = answer_key(room, answer)
         folder = requests_dir(self.dirs)
-        previous = self._previous_result(key, folder)
-        if previous is not None:
-            return previous
         if folder is None:
             self._log("카톡봇 요청 폴더를 찾지 못해 피클1 답 알림을 보내지 못했어요 (%s)" % room.get("id", ""))
             return {"ok": False, "why": "no_dir"}
-        name = self._file_name(folder, room, answer)
-        path = folder / name
-        body = {"cmd": "notify", "args": {"text": notify_text(room, answer)}, "id": key}
-        if until:
-            body["until"] = until
-        try:
-            tmp = folder / (name + ".tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(body, f, ensure_ascii=False)
-                f.write("\n")
-            os.replace(tmp, path)
-        except OSError as e:
-            self._log("카톡봇 요청 폴더에 쓰지 못해 피클1 답 알림을 보내지 못했어요 (%s: %s)" % (room.get("id", ""), e))
-            return {"ok": False, "why": "write"}
-        try:
-            self._remember(key, path, until=until)
-        except OSError as e:      # 파일은 썼는데 기록을 못 남김 — 다음에 또 쓸 수 있어 한 줄 남긴다
-            self._log("카톡 알림 보낸 기록을 남기지 못했어요 (%s)" % e)
-        return {"ok": True, "file": str(path)}
+        return self._deliver("room", key, folder,
+                             lambda f: self._file_name(f, room, answer),
+                             lambda: {"cmd": "notify", "args": {"text": notify_text(room, answer)}, "id": key},
+                             until=until)
 
     # ── 감시 알림(자동 감시 — 멈춘 작업방 · 연결 오류) ──
-    def send_notice(self, text, key, until=None):
+    def send_notice(self, text, key, until=None, kind=None):
         """알림 한 장을 씁니다 — 같은 key 는 한 번만(보낸 기록에 남김).
 
         돌려주는 값은 send() 와 같습니다: {'ok': True, 'file': …} · 건너뜀 {'ok': True, 'skipped': 'seen'} ·
-        못 보냄 {'ok': False, 'why': 'empty' | 'no_dir' | 'write'}. 오류를 밖으로 던지지 않습니다.
-        감시는 문제마다 key 를 새로 만들어(차례 번호를 붙여) 쿨다운이 지나면 다시 알릴 수 있습니다."""
+        못 보냄 {'ok': False, 'why': 'empty' | 'no_dir' | 'write'} · 하루 한도 보류.
+        출처(kind)를 주지 않으면 열쇠 접두사(watchdog: · briefing: · install:)로 가립니다."""
         body_text = str(text or "").strip()
         if not body_text:
             return {"ok": False, "why": "empty"}
         key = str(key or "notice")[:120]
+        kind = notice_kind(key, kind)
         folder = requests_dir(self.dirs)
-        previous = self._previous_result(key, folder)
-        if previous is not None:
-            return previous
         if folder is None:
             self._log("카톡봇 요청 폴더를 찾지 못해 알림을 넣지 못했어요")
             return {"ok": False, "why": "no_dir"}
-        name = self._notice_name(folder, key)
-        path = folder / name
-        body = {"cmd": "notify", "args": {"text": body_text[:NOTICE_MAX]}, "id": key}
-        if until:
-            body["until"] = until
-        try:
-            tmp = folder / (name + ".tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(body, f, ensure_ascii=False)
-                f.write("\n")
-            os.replace(tmp, path)
-        except OSError as e:
-            self._log("카톡봇 요청 폴더에 쓰지 못해 알림을 넣지 못했어요 (%s)" % e)
-            return {"ok": False, "why": "write"}
-        try:
-            self._remember(key, path, until=until)
-        except OSError as e:
-            self._log("카톡 알림 보낸 기록을 남기지 못했어요 (%s)" % e)
-        return {"ok": True, "file": str(path)}
+        return self._deliver(kind, key, folder,
+                             lambda f: self._notice_name(f, key),
+                             lambda: {"cmd": "notify", "args": {"text": body_text[:NOTICE_MAX]}, "id": key},
+                             until=until)
 
     def _notice_name(self, folder, key):
         """`pickle1-notice-<열쇠>-<시각>.json` — 같은 초에 겹치면 뒤에 번호."""
@@ -270,6 +531,14 @@ def notice_file(data_dir, key):
         return ""
     name = str(rec.get("file") or "")
     return name if name.endswith(".json") else ""
+
+
+def _unlink_quiet(path):
+    """임시 요청 파일을 조용히 지웁니다 — 남아 있어도 카톡봇은 .tmp 를 읽지 않습니다."""
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
 
 
 def _request_names(name):
@@ -346,6 +615,8 @@ def bot_state(summary=None):
     return "unknown"
 
 
-def send_notice(data_dir, text, key, dirs=None, log=None, until=None):
-    """한 번 쓰기 — 자동 감시(scripts/watchdog.py)가 부르는 짧은 길. 같은 key 는 한 번만."""
-    return Notifier(data_dir, dirs=dirs, log=log).send_notice(text, key, until=until)
+def send_notice(data_dir, text, key, dirs=None, log=None, until=None, kind=None):
+    """한 번 쓰기 — 자동 감시 · 브리핑 · 설치 후보가 부르는 짧은 길. 같은 key 는 한 번만.
+
+    kind 를 주지 않으면 열쇠 접두사(watchdog: · briefing: · install:)로 출처를 가립니다."""
+    return Notifier(data_dir, dirs=dirs, log=log).send_notice(text, key, until=until, kind=kind)

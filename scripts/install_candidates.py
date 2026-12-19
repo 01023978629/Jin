@@ -106,7 +106,9 @@ def notify(doc, data, dirs=None):
     text = doc["summary"][:kakaobot_notify.NOTICE_MAX]
     day = datetime.now(KST).date().isoformat()
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    result = kakaobot_notify.send_notice(data, text, f"install:{day}:{digest}", dirs=dirs)
+    result = kakaobot_notify.send_notice(data, text, f"install:{day}:{digest}", dirs=dirs, kind="install")
+    if result.get("held") or result.get("skipped") == "daily_limit":
+        return "보류"
     if not result.get("ok"):
         return "실패"
     return "중복 생략" if result.get("skipped") else "큐 등록"
