@@ -26,13 +26,14 @@
   var BOOT = window.JIN_BOOT || { error: '' };
   var DEMO = JSON.parse(JSON.stringify(window.MOCK_STATE || {}));
   var BASE_SIG = baseSig(DEMO);                /* 지금 화면이 바탕으로 삼은 데이터 파일의 도장 */
+  upgradeTeams(DEMO);
   var ANCHOR = DEMO.demoDate || '2026-12-12';
   var DOW = ['일', '월', '화', '수', '목', '금', '토'];
   var DOW_FULL = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
 
   var TAB_META = {
     loop: { title: '일별 루프', eyebrow: '하루 24시간 · 5단계 순환' },
-    team: { title: 'AI 팀 체계', eyebrow: '대표 결정 → 총괄 팀장 → 3팀' },
+    team: { title: 'AI 팀 체계', eyebrow: '대표 결정 → 총괄 팀장 → 실무 4팀' },
     outputs: { title: '팀 결과 · 승인함', eyebrow: '팀이 만들어 낸 결과와 대표님 결정' },
     rooms: { title: '작업방 · 칸반', eyebrow: '에이전트 단계 · 단계마다 승인 · 수신함(파일 · MCP)' },
     settings: { title: '루프 규칙 · 설정', eyebrow: '시간표 · 한도 · 연결 · 권한' }
@@ -116,6 +117,23 @@
     } catch (e) { return null; }
   }
 
+  /* 원본 도장을 계산한 뒤 화면 사본만 보완합니다. 이전 LIVE와 브라우저 저장본 모두 적용합니다. */
+  function upgradeTeams(state) {
+    var defaults = window.JIN_TEAM_DEFAULTS;
+    if (!defaults || !Array.isArray(state.teams)) return;
+    var teams = state.teams;
+    var publish = teams.find(function (t) { return t.id === 'publish'; });
+    if (!teams.some(function (t) { return t.id === 'review'; })) {
+      var review = defaults.find(function (t) { return t.id === 'review'; });
+      teams.splice(publish ? teams.indexOf(publish) : teams.length, 0, JSON.parse(JSON.stringify(review)));
+    }
+    if (publish && (!publish.who || publish.who === '피클')) {
+      var current = defaults.find(function (t) { return t.id === 'publish'; });
+      publish.who = current.who;
+      publish.desc = current.desc;
+    }
+  }
+
   function loadState() {
     var base = JSON.parse(JSON.stringify(DEMO));
     try {
@@ -135,6 +153,7 @@
          전에는 저장본이 늘 먼저라, 머리글의 동기화 시각만 새것이고 본문은 예전 데이터로 남았습니다.
          대표님이 이 화면에서 바꿔 둔 것(시간표 · 알림 · 일시정지 · 내린 지시)은 이어 붙입니다. */
       if (MODE === 'live' && saved.base !== BASE_SIG) st = carryOwn(st, base);
+      upgradeTeams(st);
       delete st.routines;
       if (base.routines) st.routines = base.routines;
       if (saved.ui) {
@@ -1028,7 +1047,9 @@
   function shiftTimeline() {
     var plan = S.shiftPlan || { lanes: [], limitMarks: [] };
     var nowPct = nowMin() / 1440 * 100;
-    var lanes = (plan.lanes || []).map(function (lane) {
+    var lanes = S.teams.map(function (t) {
+      return (plan.lanes || []).find(function (lane) { return lane.team === t.id; }) || { team: t.id, blocks: [] };
+    }).map(function (lane) {
       var team = teamById(lane.team);
       var blocks = (lane.blocks || []).map(function (b) {
         var left = shiftPct(b.start), right = shiftPct(b.end);
@@ -1122,9 +1143,7 @@
   function orgCard() {
     var pending = pendingApprovals(ANCHOR).length;
     var lead = teamById('lead');
-    var promo = teamById('promo');
-    var field = teamById('field');
-    var publish = teamById('publish');
+    var members = S.teams.filter(function (t) { return t.id !== 'lead'; });
 
     function node(t, cls, role) {
       return '' +
@@ -1150,11 +1169,9 @@
           '</div>' +
           '<div class="org-link"><i></i><span>지시 · 승인</span></div>' +
           '<div class="org-row">' + node(lead, 'lead', lead.name || '총괄 팀장') + '</div>' +
-          '<div class="org-split3"><i></i><i></i><i></i></div>' +
-          '<div class="org-row three">' +
-            node(promo, 'promo', promo.name) +
-            node(field, 'field', field.name) +
-            node(publish, 'publish', publish.name) +
+          '<div class="org-branches">' + members.map(function () { return '<i></i>'; }).join('') + '</div>' +
+          '<div class="org-row members">' +
+            members.map(function (t) { return node(t, esc(t.id), t.name); }).join('') +
           '</div>' +
         '</div>' +
       '</section>';
@@ -2261,7 +2278,7 @@
               '<span class="rule-ico">' + icon('shift') + '</span>' +
               '<span class="set-body"><strong>한도에 닿으면 다음 모델로 교대</strong><small>' +
                 (limitAuto()
-                  ? '클로드 → 코덱스1 → 코덱스2 → 피클 순서로 넘깁니다'
+                  ? '클로드 → 코덱스1 → 코덱스2 → 코덱스3 → 피클 · 레몬 순서로 넘깁니다'
                   : '꺼 둬서 한도를 넘어도 지시한 팀이 그대로 맡습니다 · 일시정지한 팀은 그대로 비켜 갑니다') +
                 (st.limit.reset ? ' · ' + esc(st.limit.reset) + ' 리셋' : '') + '</small></span>' +
               '<button class="switch" role="switch" aria-checked="' + (limitAuto() ? 'true' : 'false') + '" aria-label="한도 교대 규칙" data-act="limit-toggle"></button>' +
@@ -2313,7 +2330,7 @@
     var working = S.teams.filter(function (t) { return t.state === 'working'; }).length;
     var live = el('live-pill');
     live.classList.toggle('is-paused', working === 0);
-    live.innerHTML = '<i></i>' + (working === S.teams.length ? S.teams.length + 'AI 팀 가동' : working + '/' + S.teams.length + ' 팀 가동');
+    live.innerHTML = '<i></i>' + (working === S.teams.length ? 'AI ' + S.teams.length + '팀 가동' : working + '/' + S.teams.length + ' 팀 가동');
 
     var budget = S.settings.budget;
     var cap = el('side-usage-cap');
@@ -3227,6 +3244,7 @@
         var prev = S;
         DEMO = JSON.parse(JSON.stringify(state));
         BASE_SIG = baseSig(DEMO);
+        upgradeTeams(DEMO);
         ANCHOR = DEMO.demoDate || ANCHOR;
         META = state.live || {};
         window.JIN_META = META;
@@ -5233,6 +5251,7 @@
     var prev = S;
     DEMO = JSON.parse(JSON.stringify(state));
     BASE_SIG = baseSig(DEMO);
+    upgradeTeams(DEMO);
     ANCHOR = DEMO.demoDate || ANCHOR;
     META = state.live || {};
     window.JIN_META = META;

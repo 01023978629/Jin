@@ -6,6 +6,8 @@
 2) AI 팀 상세의 [일시정지] 는 서버가 새 지시를 그 팀에 맡기지 않게 합니다.
 """
 
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,6 +19,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import build_live_state
+from test_loop_buttons import NODE, js_function
 import server  # noqa: E402
 import test_api  # noqa: E402
 
@@ -111,6 +115,73 @@ class ScheduleTest(UnitBase):
         self.assertEqual((st["n"], st["nextN"], st["nextAt"]), (4, 1, "02:00"))
 
 
+class FiveTeamTest(UnitBase):
+    ids = ["lead", "promo", "field", "review", "publish"]
+
+    def test_generated_and_preview_teams(self):
+        folder = Path(self._tmp.name)
+        generated = build_live_state.build(folder, "2026-12-16", at("09:00"), data_dir=folder)
+        preview = json.loads((ROOT / "data" / "live-state.json").read_text(encoding="utf-8"))
+        for doc in (generated, preview):
+            teams = doc["teams"]
+            self.assertEqual([t["id"] for t in teams], self.ids)
+            review, publish = teams[-2:]
+            self.assertEqual((review["name"], review["short"], review["who"], review["target"]),
+                             ("검토·시험팀", "검토팀", "코덱스3", 6))
+            self.assertEqual(review["area"], "교차 검토 · 사본 시험 · 설치 후보 점검")
+            self.assertEqual(publish["who"], "피클 · 레몬")
+            self.assertIn("피클이 일을 나누고 레몬 AI 도 함께 맡아요(협업)", publish["desc"])
+
+    def test_old_live_and_runtime_keep_assignments_and_usage(self):
+        live = server.read_json(server.live_file(), {})
+        live["teams"][-1]["who"] = "피클"
+        server.write_json(server.live_file(), live)
+        day = datetime.now(server.KST).date().isoformat()
+        rt = server.runtime_default()
+        rt["teams"] = {t["id"]: {"day": day, "calls": 2} for t in live["teams"]}
+        rt["settings"].update(pausedTeams=["promo"], agentAccounts={
+            "lead": "claude", "promo": "none", "field": "codex2", "publish": "pickle1"})
+        server.write_json(server.RUNTIME_FILE, rt)
+        teams = server.team_usage()
+        self.assertEqual([t["id"] for t in teams], self.ids)
+        self.assertEqual(server.live_meta()["counts"]["teams"], 5)
+        self.assertEqual([t["calls"] for t in teams], [2, 2, 2, 0, 2])
+        self.assertEqual(server.paused_teams(), ["promo"])
+        self.assertEqual(teams[-1]["who"], "피클 · 레몬")
+        saved = server.load_runtime()["settings"]["agentAccounts"]
+        self.assertEqual([server.ai_runner.account_for(t["id"], t["who"], saved) for t in teams],
+                         ["claude", "none", "codex2", "codex3", "pickle1"])
+
+    def test_limit_hands_field_to_review_then_skips_paused_review(self):
+        live = server.read_json(server.live_file(), {})
+        live["teams"][2]["usage"] = 100
+        server.write_json(server.live_file(), live)
+        pick, handoff = server.pick_executor("field")
+        self.assertEqual((pick["id"], pick["who"], handoff["from"]), ("review", "코덱스3", "field"))
+        self.set_settings(pausedTeams=["review"])
+        self.assertEqual(server.paused_teams(), ["review"])
+        self.assertEqual(server.pick_executor("field")[0]["id"], "publish")
+
+    @unittest.skipUnless(NODE, "node 필요")
+    def test_browser_upgrades_four_teams_only_once(self):
+        code = "var window = {};\n" + (ROOT / "data" / "mock-state.js").read_text(encoding="utf-8")
+        code += js_function("upgradeTeams") + """
+        var state = JSON.parse(JSON.stringify(window.MOCK_STATE));
+        state.teams = state.teams.filter(t => t.id !== 'review');
+        state.teams[3].who = '피클';
+        state.teams[3].desc = '';
+        upgradeTeams(state);
+        state.teams[3].usage = 13;
+        upgradeTeams(state);
+        console.log(JSON.stringify(state.teams));
+        """
+        teams = json.loads(subprocess.check_output([NODE, "-"], input=code.encode("utf-8")))
+        self.assertEqual([t["id"] for t in teams], self.ids)
+        self.assertEqual((teams[3]["who"], teams[3]["usage"]), ("코덱스3", 13))
+        self.assertEqual(teams[4]["who"], "피클 · 레몬")
+        self.assertIn("레몬 AI", teams[4]["desc"])
+
+
 class PausedTeamTest(UnitBase):
     def test_unknown_or_bad_entries_are_dropped(self):
         self.set_settings(pausedTeams=["promo", "nobody", 3, "promo"])
@@ -151,7 +222,8 @@ class PausedTeamTest(UnitBase):
         server.write_json(server.live_file(), {
             "settings": {"schedule": LIVE_SCHEDULE},
             "teams": [{"id": "lead", "usage": 10}, {"id": "promo", "usage": 95},
-                      {"id": "field", "usage": 95}, {"id": "publish", "usage": 95}]})
+                      {"id": "field", "usage": 95}, {"id": "review", "usage": 95},
+                      {"id": "publish", "usage": 95}]})
         pick, handoff = server.pick_executor("lead")
         self.assertEqual(pick["id"], "promo")
         self.assertTrue(handoff["paused"])

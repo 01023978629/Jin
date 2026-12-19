@@ -20,7 +20,7 @@ import ai_runner  # noqa: E402
 import server  # noqa: E402
 from test_api import ServerProcess, make_copy  # noqa: E402
 
-DEFAULT_ACCOUNTS = {"lead": "claude", "promo": "codex", "field": "codex2", "publish": "none"}
+DEFAULT_ACCOUNTS = {"lead": "claude", "promo": "codex", "field": "codex2", "review": "codex3", "publish": "none"}
 AGENT_SETTINGS = "/api/agent-settings"
 
 
@@ -40,7 +40,7 @@ def git_only(args, cwd, timeout=30, env=None, input_text=None):
 class AccountSelectionTest(unittest.TestCase):
     def test_account_for_defaults(self):
         for team, who in (("lead", "클로드"), ("promo", "코덱스1"),
-                          ("field", "코덱스2"), ("publish", "피클")):
+                          ("field", "코덱스2"), ("review", "코덱스3"), ("publish", "피클 · 레몬")):
             with self.subTest(team=team):
                 self.assertEqual(ai_runner.account_for(team, who), DEFAULT_ACCOUNTS[team])
 
