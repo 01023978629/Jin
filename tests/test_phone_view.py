@@ -25,6 +25,7 @@ import socket
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -202,10 +203,25 @@ class PhoneViewSwitchTest(PhoneDoorCase):
         self.assertIs(seen["viewOnly"], True)
         self.assertEqual(seen["root"], "")                       # PC 폴더 경로는 알리지 않습니다
         self.assertIsNone(seen["phoneView"])
+        journal = self.base / "_home" / "Desktop" / "만물" / "사례 작성" / "홍보_게시기록.md"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+        journal.write_text("| 날짜 | 현장·공정 | 채널 | 링크 | 비고 |\n" +
+                           "| %s | 욕실 방수 | 블로그 | https://example.org/private | |\n" % today,
+                           encoding="utf-8")
         status, board = self.phone(port, "/api/manmul")
         self.assertEqual(status, 200)
         self.assertFalse(board["local"])
         self.assertNotIn("balance", board["sources"]["contracts"].get("value", {}))
+        promo = board["sources"]["promo"].get("value", {})
+        self.assertTrue(promo.get("items"))
+        for item in promo["items"]:
+            self.assertNotIn("line", item)
+        self.assertNotIn("private", json.dumps(board, ensure_ascii=False))
+        status, pc_board = self.srv.json("/api/manmul")
+        self.assertEqual(status, 200)
+        self.assertTrue(pc_board["local"])
+        self.assertEqual(pc_board["sources"]["promo"]["value"]["items"][0]["line"], 2)
 
     def test_turning_on_twice_keeps_the_same_door(self):
         first = self.turn_on()
