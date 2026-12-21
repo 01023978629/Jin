@@ -67,7 +67,8 @@ def call_tool(store, name, args):
         return json.dumps(items, ensure_ascii=False, indent=1)
     if name == "rooms_read_request":
         room, step = args.get("room"), args.get("step")
-        match = [r for r in store.open_requests() if r["room"] == room and r["step"] == step]
+        match = [r for r in store.open_requests()
+                 if r["room"] == room and r["step"] == step and not isinstance(step, bool)]
         if not match:
             raise RoomError("not_waiting", "그 작업방 · 단계는 지금 답을 기다리지 않습니다")
         path = store.inbox / ("%s-%d.request.md" % (room, step))
@@ -76,7 +77,10 @@ def call_tool(store, name, args):
         except OSError:
             raise RoomError("no_request", "요청 파일이 없습니다: " + path.name)
     if name == "rooms_answer":
-        store.write_answer_file(args.get("room"), args.get("step"), args.get("text"), via="mcp")
+        step = args.get("step")
+        if isinstance(step, bool):                   # JSON true 는 1 단계가 아닙니다
+            raise RoomError("bad_step", "단계 번호가 올바르지 않습니다")
+        store.write_answer_file(args.get("room"), step, args.get("text"), via="mcp")
         return "답을 수신함에 넣었습니다. Jin 화면이 다음 확인 때 반영합니다."
     raise RoomError("unknown_tool", "없는 도구입니다: %s" % name)
 
@@ -95,7 +99,7 @@ def handle(store, msg):
         return _error(None, -32600, "Invalid Request")
     mid = msg.get("id")
     method = msg.get("method")
-    if mid is None:
+    if "id" not in msg:
         return None                                  # 알림(notifications/*)은 답하지 않습니다
     if not isinstance(method, str):
         return _error(mid, -32600, "Invalid Request")
@@ -143,8 +147,10 @@ def main():
             try:
                 reply = handle(store, msg)
             except Exception as e:                   # handle 이 새더라도 루프는 계속 돕니다
-                mid = msg.get("id") if isinstance(msg, dict) else None
-                reply = None if mid is None else _error(mid, -32603, "Internal error: %s" % type(e).__name__)
+                if isinstance(msg, dict) and "id" in msg:
+                    reply = _error(msg.get("id"), -32603, "Internal error: %s" % type(e).__name__)
+                else:
+                    reply = None
         if reply is not None:
             out.write((json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
             out.flush()

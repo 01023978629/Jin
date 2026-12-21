@@ -59,6 +59,24 @@ class RoomsMcpProtocolTest(unittest.TestCase):
         msg = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["x"]}
         self.assertIsNone(rooms_mcp.handle(self.store, msg))
 
+    def test_falsy_and_null_ids_are_requests(self):
+        self.assertEqual(self.req("ping", mid=0)["id"], 0)
+        self.assertEqual(self.req("ping", mid="")["id"], "")
+        null_id = rooms_mcp.handle(self.store, {"jsonrpc": "2.0", "id": None, "method": "ping"})
+        self.assertEqual(null_id, {"jsonrpc": "2.0", "id": None, "result": {}})
+        self.assertIsNone(rooms_mcp.handle(self.store, {"jsonrpc": "2.0", "method": "ping"}))
+
+    def test_boolean_step_is_not_step_one(self):
+        self.store.create_room("MCP 답", "본문", [{"name": "기획", "agent": "codex3"}])
+        read = self.req("tools/call", {"name": "rooms_read_request", "arguments": {"room": "r1", "step": True}})
+        self.assertTrue(read["result"]["isError"])
+        ans = self.req("tools/call", {"name": "rooms_answer",
+                                      "arguments": {"room": "r1", "step": True, "text": "x"}})
+        self.assertTrue(ans["result"]["isError"])
+        self.assertEqual(self.store.ingest(), 0)
+        ok = self.req("tools/call", {"name": "rooms_read_request", "arguments": {"room": "r1", "step": 1}})
+        self.assertIn("대표 요청", ok["result"]["content"][0]["text"])
+
     def test_invalid_message_and_method(self):
         self.assertEqual(rooms_mcp.handle(self.store, ["batch"])["error"]["code"], -32600)
         self.assertEqual(rooms_mcp.handle(self.store, "x")["error"]["code"], -32600)
@@ -143,6 +161,18 @@ class RoomsMcpProtocolTest(unittest.TestCase):
         self.assertEqual(replies[1], {"jsonrpc": "2.0", "id": 2, "result": {}})
         self.assertEqual(seen, [1, None, 2])
 
+    def test_main_skips_blank_lines_and_bad_bytes(self):
+        data = (b"\n   \n\xff\xfe\n"
+                + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8") + b"\n")
+        stdin, stdout = io.BytesIO(data), io.BytesIO()
+        with patch.dict(os.environ, {"JIN_DATA": str(self.tmp)}), \
+                patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", stdout):
+            rooms_mcp.main()
+        replies = [json.loads(x) for x in stdout.getvalue().decode("utf-8").splitlines()]
+        self.assertEqual([r["id"] for r in replies], [None, 1])
+        self.assertEqual(replies[0]["error"]["code"], -32700)
+        self.assertEqual(replies[1]["result"], {})
+
     def test_stdio_process_stays_alive_in_cp949_env(self):
         lines = [
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": "x"}),
@@ -159,6 +189,29 @@ class RoomsMcpProtocolTest(unittest.TestCase):
         self.assertEqual(replies[0]["error"]["code"], -32602)
         self.assertEqual(replies[1]["result"], {})
         self.assertIn("요청이 없습니다", replies[2]["result"]["content"][0]["text"])
+
+    def test_cp949_console_korean_roundtrip(self):
+        self.store.create_room("한글 방", "본문", [{"name": "기획", "agent": "codex3"}])
+        lines = [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "rooms_answer",
+                                   "arguments": {"room": "r1", "step": 1, "text": "한글 답변 — ✓"}}},
+                       ensure_ascii=False),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": {"name": "rooms_read_request",
+                                   "arguments": {"room": "r1", "step": 1}}}, ensure_ascii=False),
+        ]
+        env = dict(os.environ, JIN_DATA=str(self.tmp), PYTHONIOENCODING="cp949", PYTHONUTF8="0")
+        proc = subprocess.run([sys.executable, SCRIPT], input=("\n".join(lines) + "\n").encode("utf-8"),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        replies = [json.loads(x) for x in proc.stdout.decode("utf-8").splitlines()]
+        self.assertIn("답을 수신함에 넣었습니다", replies[0]["result"]["content"][0]["text"])
+        self.assertIn("대표 요청", replies[1]["result"]["content"][0]["text"])
+        self.assertEqual(RoomStore(self.tmp).ingest(), 1)
+        saved = list((self.tmp / "rooms-inbox" / "_받음").glob("*r1-1.answer.md"))
+        self.assertEqual(len(saved), 1)
+        self.assertIn("한글 답변 — ✓", saved[0].read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
