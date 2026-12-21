@@ -386,6 +386,9 @@ def check_briefing(health=None):
         kakao = saved.get("sendKakao") is not False
         tick = state.get("lastTickAt") or ""
     if not enabled:
+        if os.environ.get("JIN_BRIEFING_OFF") == "1":
+            reason = "회사 설정(루틴 제거)" if os.environ.get("JIN_COMPANY_CONFIG") else "서버 설정"
+            return _row("briefing", "아침·저녁 브리핑", OK, "꺼짐 · " + reason)
         return _row("briefing", "아침·저녁 브리핑", WARN, "꺼짐",
                     "켜면 아침 점검 · 저녁 검수 시각에 맞춰 카톡 한 장을 남깁니다")
     at = _clock_text(tick)

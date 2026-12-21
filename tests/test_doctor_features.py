@@ -283,9 +283,38 @@ class BriefingCheckTest(DoctorCase):
         self.assertNotIn("아침 06:17 보냄", row["detail"])
 
     def test_off(self):
+        for config in ("", "company.json"):
+            with self.subTest(config=config), patch.dict(os.environ, JIN_BRIEFING_OFF="", JIN_COMPANY_CONFIG=config):
+                row = doctor.check_briefing({"briefing": {"enabled": False}})
+                self.assertEqual(row["status"], "warn")
+                self.assertEqual(row["detail"], "꺼짐")
+                self.assertIn("켜면", row["hint"])
+
+    @patch.dict(os.environ, JIN_BRIEFING_OFF="1", JIN_COMPANY_CONFIG="company.json")
+    def test_company_off_is_ok_from_health_or_file(self):
+        self.save("briefing.json", {"enabled": False})
+        for health in ({"briefing": {"enabled": False}}, None):
+            with self.subTest(health=health):
+                row = doctor.check_briefing(health)
+                self.assertEqual(row["status"], "ok")
+                self.assertEqual(row["detail"], "꺼짐 · 회사 설정(루틴 제거)")
+                self.assertEqual(row["hint"], "")
+
+    @patch.dict(os.environ, JIN_BRIEFING_OFF="1", JIN_COMPANY_CONFIG="")
+    def test_explicit_server_off_does_not_claim_company_mode(self):
         row = doctor.check_briefing({"briefing": {"enabled": False}})
-        self.assertEqual(row["status"], "warn")
-        self.assertIn("꺼짐", row["detail"])
+        self.assertEqual(row["status"], "ok")
+        self.assertIn("서버 설정", row["detail"])
+        self.assertNotIn("회사", row["detail"])
+
+    @patch.dict(os.environ, JIN_BRIEFING_OFF="1", JIN_COMPANY_CONFIG="company.json")
+    def test_off_setting_does_not_hide_enabled_briefing_problems(self):
+        self.save("briefing.json", {"enabled": False})
+        for tick in ("", iso(40)):
+            with self.subTest(tick=tick):
+                row = doctor.check_briefing({"briefing": {"enabled": True, "lastTickAt": tick}})
+                self.assertEqual(row["status"], "warn")
+                self.assertIn("켜짐", row["detail"])
 
     def test_no_tick_yet(self):
         row = doctor.check_briefing(None)

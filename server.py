@@ -642,6 +642,21 @@ def queue_doc():
         return doc
 
 
+def command_statuses(items):
+    return {item["id"]: item["status"] for item in items
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and item.get("status")}
+
+
+def sync_order_statuses(orders):
+    """브라우저가 보관한 지시의 상태만 현재 서버 큐에 맞춥니다. 큐에 없는 지시는 그대로 둡니다."""
+    if not orders:
+        return
+    statuses = command_statuses(queue_doc()["items"])
+    for order in orders:
+        if isinstance(order, dict) and isinstance(order.get("id"), str) and order["id"] in statuses:
+            order["status"] = statuses[order["id"]]
+
+
 def live_stamp():
     """LIVE 파일의 도장(바뀐 시각 · 크기) — 파일을 읽지 않고 stat 만 봅니다.
     화면이 2.5초마다 받아 보고, 도장이 바뀌면 새 데이터를 다시 읽습니다. 파일이 없으면 빈 글."""
@@ -3012,6 +3027,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
     def _api_runtime(self, method):
         if method == "GET":
             rt = load_runtime()
+            sync_order_statuses(rt["orders"])
             return self._json({"ok": True, "runtime": rt,
                                "logs": (read_json(LOGS_FILE, {"logs": []}).get("logs") or [])[:8]})
         try:
@@ -3023,6 +3039,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             rt = load_runtime()
             if isinstance(body.get("orders"), list):
                 rt["orders"] = body["orders"][:RUNTIME_KEEP]
+            sync_order_statuses(rt["orders"])
             if isinstance(body.get("decisions"), list):
                 seen = {d.get("id") for d in rt["decisions"] if isinstance(d, dict)}
                 merged = [d for d in body["decisions"] if isinstance(d, dict) and d.get("id") not in seen]
@@ -3140,11 +3157,12 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
     def _api_queue(self):
         doc = queue_doc()
         all_items = doc.get("items") or []
-        # 폴링이 2.5초마다 오므로 최근 40건만 보냅니다 (통계는 전체로 계산).
+        # 2.5초마다 보내는 상세는 최근 40건으로 제한하고, 이전 지시는 팀별 큐에 필요한 상태만 보냅니다.
         items = all_items[:40]
         self._json({
             "ok": True,
             "items": items,
+            "olderStatuses": command_statuses(all_items[len(items):]),
             "truncated": max(0, len(all_items) - len(items)),
             "stats": queue_stats(all_items),
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
