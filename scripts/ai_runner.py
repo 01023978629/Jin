@@ -1010,15 +1010,24 @@ def _test_python():
 
     윈도우 venv 의 python.exe 는 바탕 파이썬을 자식으로 한 번 더 띄우는 런처라, 테스트가 띄운
     시험 서버의 PID 가 어긋나 'PID 불일치' 오류가 수십 건 납니다. 그래서 venv 의 바탕 파이썬을 쓰고,
-    venv 에 깔린 패키지는 PYTHONPATH 로 이어 줍니다."""
-    base = getattr(sys, "_base_executable", "") or ""
-    if os.name != "nt" or sys.prefix == sys.base_prefix or not base or not Path(base).is_file():
+    venv 에 깔린 패키지는 PYTHONPATH 로 이어 줍니다.
+    pythonw.exe 로 시작하면 테스트의 자식 프로세스가 출력 통로를 상속하지 못할 수 있어
+    같은 폴더의 콘솔용 python.exe 를 우선합니다."""
+    if os.name != "nt":
         return sys.executable, {}
+    exe = sys.executable
     extra = {}
-    site = Path(sys.prefix) / "Lib" / "site-packages"
-    if site.is_dir():
-        extra["PYTHONPATH"] = os.pathsep.join(p for p in (str(site), os.environ.get("PYTHONPATH", "")) if p)
-    return base, extra
+    base = getattr(sys, "_base_executable", "")
+    if sys.prefix != sys.base_prefix and base and Path(base).is_file():
+        exe = base
+        site = Path(sys.prefix) / "Lib" / "site-packages"
+        if site.is_dir():
+            extra["PYTHONPATH"] = os.pathsep.join(p for p in (str(site), os.environ.get("PYTHONPATH", "")) if p)
+    if Path(exe).name.lower() == "pythonw.exe":
+        console = Path(exe).with_name("python.exe")
+        if console.is_file():
+            exe = str(console)
+    return exe, extra
 
 
 def _review_node():

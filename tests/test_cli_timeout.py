@@ -22,8 +22,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import ai_runner  # noqa: E402
 
 CHILD = "import os,sys,time; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(40)"
+# pythonw.exe 에서도 겉 프로세스가 끝난 뒤 손자가 같은 출력 통로를 잡고 있게 합니다.
 PARENT = ("import subprocess,sys; "
-          "subprocess.Popen([sys.executable,'-c',%r,sys.argv[1]]).wait()" % CHILD)
+          "subprocess.Popen([sys.executable,'-c',%r,sys.argv[1]], "
+          "stdout=sys.stdout, stderr=sys.stderr).wait()" % CHILD)
 
 
 def alive(pid):

@@ -82,6 +82,49 @@ class CodexPathTest(RunnerPathTest):
         self.assertNotIn("PATH", ai_runner.cli_env(self.agent))
 
 
+class ReviewPythonTest(RunnerPathTest):
+    def setUp(self):
+        super().setUp()
+        self.pythonw = fake_file(self.bin / "pythonw.exe")
+        self.runtime = SimpleNamespace(executable=str(self.pythonw), _base_executable=str(self.pythonw),
+                                       prefix=str(self.bin), base_prefix=str(self.bin))
+        self.stack.enter_context(patch.object(ai_runner, "sys", self.runtime))
+
+    def test_pythonw_uses_sibling_console_python(self):
+        console = fake_file(self.bin / "python.exe")
+        self.assertEqual(ai_runner._test_python(), (str(console), {}))
+
+    def test_pythonw_without_console_keeps_executable(self):
+        fake_file(self.root / "other" / "python.exe")
+        self.assertEqual(ai_runner._test_python(), (str(self.pythonw), {}))
+
+    def test_venv_uses_base_console_and_prepends_site_packages(self):
+        venv = self.root / "venv"
+        self.runtime.prefix = str(venv)
+        self.runtime.executable = str(fake_file(venv / "Scripts" / "python.exe"))
+        site = venv / "Lib" / "site-packages"
+        site.mkdir(parents=True)
+        os.environ["PYTHONPATH"] = "existing"
+        expected = {"PYTHONPATH": os.pathsep.join([str(site), "existing"])}
+        self.assertEqual(ai_runner._test_python(), (str(self.pythonw), expected))
+        console = fake_file(self.bin / "python.exe")
+        self.assertEqual(ai_runner._test_python(), (str(console), expected))
+        self.assertEqual(os.environ["PYTHONPATH"], "existing")
+
+    def test_venv_with_console_base_and_no_site_packages(self):
+        venv = self.root / "venv"
+        self.runtime.prefix = str(venv)
+        self.runtime.executable = str(fake_file(venv / "Scripts" / "pythonw.exe"))
+        console = fake_file(self.bin / "python.exe")
+        self.runtime._base_executable = str(console)
+        self.assertEqual(ai_runner._test_python(), (str(console), {}))
+
+    def test_non_windows_keeps_executable(self):
+        self.platform.name = "posix"
+        fake_file(self.bin / "python.exe")
+        self.assertEqual(ai_runner._test_python(), (str(self.pythonw), {}))
+
+
 class ReviewNodeTest(RunnerPathTest):
     def setUp(self):
         super().setUp()
