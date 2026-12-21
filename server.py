@@ -324,7 +324,7 @@ STARTED_AT = datetime.now(KST)
 
 # ── 24시 엔진 설정 ──────────────────────────────────────────────────────────
 TEAM_IDS = [t[0] for t in TEAMS]
-TEAM_CHAIN = [tid for tid in TEAM_IDS if tid != "meta"]  # 유료 뮤즈는 작업방 전용
+TEAM_CHAIN = [tid for tid in TEAM_IDS if tid != "meta"]  # 메타 팀은 상시 사이클 대신 요청 · 작업방에서 돕니다
 TEAM_WHO = {t[0]: t[3] for t in TEAMS}
 TEAM_NAME = {t[0]: t[1] for t in TEAMS}
 STEP_TITLES = {1: "밤사이 수집", 2: "아침 점검", 3: "낮 작업 실행", 4: "저녁 검수·승인", 5: "마감 점검"}
@@ -1404,6 +1404,7 @@ def _command_action(item, cli_slot):
                             account=account,
                             cli_stall_min=settings.get("cliStallMin"),
                             cli_timeout=ai_runner.normalize_cli_timeout(settings.get("cliTimeoutSec")),
+                            muse_model=settings.get("museModel", ""),
                             loop=loop_cfg,
                             pause_check=(lambda where: pause_gate(iid, where)),
                             should_stop=should_stop)
