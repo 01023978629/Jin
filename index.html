@@ -122,6 +122,18 @@
                 aria-label="자동 감시" title="자동 감시 — 멈춘 작업방 · 연결 오류">
           <svg><use href="#i-shield"/></svg><b id="watchdog-text">감시</b>
         </button>
+        <!-- ⚡ 고속 모드 — 켜면 24시 자동 루프가 짧은 간격으로 반복 (server.py 연결 시 표시) -->
+        <span class="fast-mode" id="fast-mode" data-state="off" hidden>
+          <button class="fast-toggle" id="fast-toggle" type="button" role="switch" aria-checked="false"
+                  aria-label="⚡ 고속 모드" data-act="fast-toggle" title="⚡ 고속 모드 — 루프 반복 간격을 짧게">
+            <span class="fast-bolt" aria-hidden="true">⚡</span><b>고속</b><em id="fast-state">OFF</em>
+          </button>
+          <select class="fast-select" id="fast-interval" data-act="fast-interval" aria-label="고속 모드 간격" title="고속 모드 간격">
+            <option value="60">1분</option>
+            <option value="180">3분</option>
+            <option value="300">5분</option>
+          </select>
+        </span>
         <button class="sync-btn" id="sync-btn" data-act="sync-now" aria-label="지금 동기화">
           <svg class="sync-ico"><use href="#i-refresh"/></svg><span class="sync-label">지금 동기화</span>
         </button>

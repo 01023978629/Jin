@@ -64,6 +64,8 @@ data/install-logs/
 # 반복 예약 설정 · 상태 · 프롬프트는 이 PC에만 둡니다.
 data/routines.local.json
 data/routine-state.local.json
+# ⚡ 고속 모드 설정(이 PC 전용)
+data/fast-mode.json
 data/routine-prompts/
 data/atlas/
 data/muse-reviews/

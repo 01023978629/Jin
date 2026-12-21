@@ -3700,6 +3700,7 @@
       case 'ai-order-send': submitAiOrder(); break;
       case 'sched-toggle': bkSchedToggle(); break;
       case 'sched-run': bkSchedRun(); break;
+      case 'fast-toggle': bkFastToggle(); break;
       case 'sched-stage': {
         var sd = bkSchedDoc() || {};
         bkSchedPost({ auto_stage_check: !sd.auto_stage_check }, !sd.auto_stage_check ? '사이클마다 단계 점검을 켰어요' : '단계 점검을 껐어요');
@@ -4057,6 +4058,11 @@
       return;
     }
 
+    if (act === 'fast-interval') {
+      bkFastInterval(Number(t.value));
+      return;
+    }
+
     if (act === 'muse-max') {
       loadMuseReview({ dailyMax: Number(t.value) });
       return;
@@ -4168,6 +4174,9 @@
     runsAt: 0,
     watchToastAt: '',       /* 연결 PR 변화 토스트를 이미 띄운 동기화 시각(at) — 같은 동기화로 두 번 띄우지 않습니다 */
     sched: null,            /* GET /api/scheduler 결과 (설정 · 지금 단계 · 팀 사용률) */
+    fastMode: null,         /* ⚡ 고속 모드 — GET/POST /api/fast-mode */
+    fastModeAt: 0,
+    fastModeBusy: false,
     loopRules: null,        /* v5.6 GET/POST /api/runtime 의 loop_rules */
     accountUsage: null,     /* GET /api/account-usage · 요약과 상세에 같은 기록 사용 */
     accountUsageRequest: null,
@@ -4314,6 +4323,7 @@
       bkLoadLogs();
       bkLoadRuntime();
       bkLoadQueue();
+      bkLoadFastMode();
       bkLoadRuns();
       bkLoadAccountUsage();
       bkLoadRoutines();
@@ -4733,6 +4743,7 @@
       if (ui.tab === 'manmul') refreshManmul(false);
       bkLoadQueue();
       bkRenderRoutines();
+      if (Date.now() - BK.fastModeAt >= 30000) bkLoadFastMode();
       if (ui.tab === 'settings' && Date.now() - BK.museAt >= 30000) loadMuseReview();
       if (Date.now() - BK.routinesAt >= 30000) bkLoadRoutines();
       if (Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
@@ -4815,6 +4826,7 @@
   }
 
   function bkRenderSched() {
+    bkRenderFastBadge();
     var host = el('sched-bar');
     if (!host) return;
     host.setAttribute('data-state', BK.state);
@@ -4834,13 +4846,19 @@
     var nextTxt = s.nextAt ? String(s.nextAt).slice(11, 16) : '—';
     var stageTxt = stage && stage.n ? (stage.n + '단계 ' + (stage.title || '')) : (stage && stage.allOff ? '켜진 단계 없음' : '단계 확인 중');
     var iv = s.sync_interval_min || 30;
+    var fast = bkFastMode() || {};
+    var fastOn = fast.enabled === true;
+    var fastIv = fastOn ? bkFastLabel(fast.effective_interval_sec || fast.interval_sec || 60) : '';
+    host.setAttribute('data-fast', fastOn ? 'on' : 'off');
 
     host.innerHTML =
       '<div class="sb-lead">' +
         '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="24시 자동 루프" data-act="sched-toggle"></button>' +
         '<div class="sb-text"><b>24시 자동 루프 <em class="sb-state ' + (s.enabled ? 'on' : 'off') + '">' + (s.enabled ? 'ON' : 'OFF') + '</em></b>' +
           '<small>' + (s.enabled
-            ? ('다음 ' + nextTxt + ' · ' + iv + '분마다 동기화')
+            ? ('다음 ' + nextTxt + ' · ' + (fastOn
+                ? '⚡ ' + esc(fastIv) + '마다 반복 (고속 모드)'
+                : iv + '분마다 동기화'))
             : ('자동 사이클 멈춤 · 지금 1회는 됩니다')) +
             ' · ' + esc(stageTxt) + (stage && stage.nextAt ? ' (다음 ' + esc(stage.nextAt) + ')' : '') +
           '</small></div>' +
@@ -4867,13 +4885,23 @@
     }
     var s = bkSchedDoc() || {};
     var stage = bkSchedStage() || {};
+    var fast = bkFastMode() || {};
+    var fastOn = fast.enabled === true;
+    var fastIv = fastOn ? bkFastLabel(fast.effective_interval_sec || fast.interval_sec || 60) : '';
     host.innerHTML =
       '<div class="rule-row">' +
         '<span class="rule-ico">' + icon('loop') + '</span>' +
         '<span class="set-body"><strong>24시 자동 루프</strong><small>' +
-          (s.enabled ? ('켜짐 · 다음 ' + esc(String(s.nextAt || '').slice(11, 16) || '—') + ' · ' + (s.sync_interval_min || 30) + '분 주기') : '꺼짐 · 지금 1회는 수동으로 돌릴 수 있습니다') +
+          (s.enabled ? ('켜짐 · 다음 ' + esc(String(s.nextAt || '').slice(11, 16) || '—') + ' · ' + (fastOn ? '⚡ 고속 ' + esc(fastIv) + '마다 반복' : (s.sync_interval_min || 30) + '분 주기')) : '꺼짐 · 지금 1회는 수동으로 돌릴 수 있습니다') +
         '</small></span>' +
         '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="24시 자동 루프" data-act="sched-toggle"></button>' +
+      '</div>' +
+      '<div class="rule-row fast-row' + (fastOn ? ' is-on' : '') + '">' +
+        '<span class="rule-ico" aria-hidden="true">⚡</span>' +
+        '<span class="set-body"><strong>⚡ 고속 모드 <em class="sb-state ' + (fastOn ? 'on' : 'off') + '">' + (fastOn ? 'ON' : 'OFF') + '</em></strong>' +
+          '<small>' + esc(bkFastModeNote()) + '</small></span>' +
+        '<select class="sb-select fast-row-select" data-act="fast-interval" aria-label="고속 모드 간격">' + bkFastOptionsHtml() + '</select>' +
+        '<button class="switch" role="switch" aria-checked="' + (fastOn ? 'true' : 'false') + '" aria-label="고속 모드" data-act="fast-toggle"></button>' +
       '</div>' +
       '<div class="sc-grid">' +
         '<label class="sc-field"><span>동기화 주기</span><select class="sb-select" data-act="sched-interval" aria-label="동기화 주기">' +
@@ -5048,6 +5076,128 @@
         toast((doc && doc.message) || '지금 1회를 시작하지 못했어요', 'alert');
       }
     }).catch(function () { toast('지금 1회를 시작하지 못했어요 — 서버 연결을 확인해 주세요', 'alert'); });
+  }
+
+  /* ── ⚡ 고속 모드 ─────────────────────────────────────────────── */
+  function bkFastMode() { return BK.fastMode || null; }
+
+  function bkFastLabel(sec) {
+    var n = Number(sec || 0);
+    if (n > 0 && n % 60 === 0) return (n / 60) + '분';
+    return n + '초';
+  }
+
+  function bkFastPresets() {
+    var f = bkFastMode();
+    return f && Array.isArray(f.presets) && f.presets.length ? f.presets : [60, 180, 300];
+  }
+
+  function bkFastOptionsHtml() {
+    var f = bkFastMode() || {};
+    var cur = Number(f.interval_sec || 60);
+    var list = bkFastPresets().slice();
+    if (list.indexOf(cur) < 0) list.push(cur);
+    return list.map(function (sec) {
+      return '<option value="' + sec + '"' + (cur === sec ? ' selected' : '') + '>' + esc(bkFastLabel(sec)) + '</option>';
+    }).join('');
+  }
+
+  function bkFastModeNote() {
+    var f = bkFastMode();
+    var s = bkSchedDoc() || {};
+    if (!f) return '고속 모드 상태를 불러오는 중입니다';
+    if (!s.enabled) return '24시 자동 루프를 켜야 고속 모드가 반복됩니다';
+    if (f.enabled === true) {
+      return '지금 ' + bkFastLabel(f.effective_interval_sec || f.interval_sec) + '마다 반복 중' +
+        (f.nextAt ? ' · 다음 ' + String(f.nextAt).slice(11, 16) : '');
+    }
+    return '켜면 ' + bkFastLabel(f.interval_sec) + '마다 반복 · 끄면 ' + bkFastLabel(f.loop_interval_sec || 1800) + ' 주기로 돌아갑니다';
+  }
+
+  function bkRenderFastBadge() {
+    var host = el('fast-mode');
+    if (!host) return;
+    var f = bkFastMode();
+    if (BK.state !== 'server' || !f) { host.hidden = true; return; }
+    host.hidden = false;
+    var on = f.enabled === true;
+    var cur = Number(f.interval_sec || 60);
+    var iv = bkFastLabel(on ? (f.effective_interval_sec || cur) : (f.loop_interval_sec || 1800));
+    host.setAttribute('data-state', on ? 'on' : 'off');
+    var btn = el('fast-toggle');
+    if (btn) {
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      btn.setAttribute('aria-label', on ? ('⚡ 고속 모드 ON · ' + iv + '마다 반복') : ('⚡ 고속 모드 OFF · 지금 ' + iv + ' 주기'));
+      btn.setAttribute('title', on
+        ? ('⚡ 고속 모드 ON — ' + iv + '마다 반복' + (f.nextAt ? ' · 다음 ' + String(f.nextAt).slice(11, 16) : '') + ' (누르면 끔)')
+        : ('⚡ 고속 모드 OFF — 켜면 ' + bkFastLabel(cur) + '마다 반복 · 지금 ' + iv + ' 주기'));
+    }
+    var st = el('fast-state');
+    if (st) st.textContent = on ? ('ON · ' + iv) : 'OFF';
+    var sel = el('fast-interval');
+    if (sel) {
+      var has = Array.prototype.some.call(sel.options, function (o) { return Number(o.value) === cur; });
+      if (!has) {
+        var opt = document.createElement('option');
+        opt.value = String(cur);
+        opt.textContent = bkFastLabel(cur);
+        sel.appendChild(opt);
+      }
+      sel.value = String(cur);
+      sel.disabled = BK.viewOnly === true;
+      sel.setAttribute('aria-label', '고속 모드 간격 · ' + (on ? '지금 ' + iv + '마다 반복' : '지금 ' + iv + ' 주기'));
+    }
+  }
+
+  function bkLoadFastMode() {
+    if (BK.state !== 'server') return Promise.resolve();
+    return bkJson('/api/fast-mode').then(function (doc) {
+      if (!doc || !doc.ok) return;
+      BK.fastMode = doc;
+      BK.fastModeAt = Date.now();
+      bkRenderSched();
+    }).catch(function () { /* 다음 폴링에서 다시 읽습니다. */ });
+  }
+
+  function bkFastPost(patch, okMsg) {
+    if (BK.state !== 'server') {
+      toast('server.py 를 켜면 고속 모드를 쓸 수 있어요', 'alert');
+      return;
+    }
+    if (BK.fastModeBusy) return;
+    BK.fastModeBusy = true;
+    bkJson('/api/fast-mode', { method: 'POST', body: JSON.stringify(patch || {}) }).then(function (doc) {
+      BK.fastModeBusy = false;
+      if (doc && doc.ok) {
+        BK.fastMode = doc;
+        BK.fastModeAt = Date.now();
+        bkRenderSched();
+        bkLoadQueue();
+        if (okMsg) toast(okMsg);
+      } else {
+        toast((doc && doc.message) || '고속 모드를 바꾸지 못했어요', 'alert');
+        bkLoadFastMode();
+      }
+    }).catch(function () {
+      BK.fastModeBusy = false;
+      toast('고속 모드를 바꾸지 못했어요 — 서버 연결을 확인해 주세요', 'alert');
+    });
+  }
+
+  function bkFastToggle() {
+    var f = bkFastMode() || {};
+    var on = f.enabled !== true;
+    bkFastPost({ enabled: on }, on
+      ? '⚡ 고속 모드를 켰어요 — ' + bkFastLabel(f.interval_sec || 60) + '마다 반복합니다'
+      : '고속 모드를 껐어요 — 원래 주기(' + bkFastLabel(f.loop_interval_sec || 1800) + ')로 돌아갑니다');
+  }
+
+  function bkFastInterval(sec) {
+    var n = Number(sec);
+    if (!n) return;
+    var f = bkFastMode() || {};
+    bkFastPost({ interval_sec: n }, '고속 모드 간격을 ' + bkFastLabel(n) + '으로 바꿨어요' +
+      (f.enabled === true ? ' · 지금 ' + bkFastLabel(n) + '마다 반복합니다' : ''));
   }
 
   /* ── PC 진단 ── */
