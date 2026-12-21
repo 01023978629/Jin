@@ -166,6 +166,7 @@ from build_live_state import TEAMS
 import keeper
 import routines
 import manmul_board
+import manmul_paths
 from account_usage import LiveCodexUsage, account_usage, read_live_limits, LiveError
 from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
 from server_helpers import MAX_BODY, ResponseMixin
@@ -282,7 +283,7 @@ DENY_DIRS = {("data", "muse-reviews"), ("data", "atlas"), ("data", "convert-cach
 DENY_NAMES = {"attach.local.json", "attach.local.json.tmp", "worker.lock", ".live-deny.txt", "server-logs.json", "runtime-state.json", "command-queue.json", "t3.json",
               "keepawake.local.json",
               "keeper-hold.local.json", "keeper-state.local.json", "keeper.log", "keeper.lock",
-              "repo-paths.json", "rooms.json", "rooms.json.tmp", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
+              "paths.local.json", "paths.local.json.tmp", "repo-paths.json", "rooms.json", "rooms.json.tmp", "telegram.json",                                  # 이 PC 의 절대 경로가 들어 있음
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
               "watchdog.json", "watchdog-state.json",                     # 감시 설정 · 마지막 점검 기록
@@ -2418,6 +2419,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                 report["accounts"].append({"provider": "muse", "label": "뮤즈", "status": status,
                                            "windows": [], "usedPct": None})
             return self._json(report)
+        if path == "/api/manmul-folder" and method == "POST":
+            return self._save_manmul_folder()
         if path == "/api/manmul" and method == "GET":
             return self._json(manmul_board.snapshot(
                 DATA, rooms.AGENT_NAME if rooms else {}, local=self._this_pc))
@@ -2569,6 +2572,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             "mode": MODE,
             "viewOnly": not this_pc,                    # 다른 기기(휴대폰)에서는 보기만 됩니다
             "phoneView": phone_view_doc() if this_pc else None,
+            "manmulFolder": str(manmul_paths.folder(DATA)) if this_pc else None,
             "server": SERVER_NAME,
             "version": SERVER_VERSION,
             "python": sys.version.split()[0],
@@ -3112,6 +3116,28 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         out["runNow"] = cycle
         return self._json(out)
 
+    def _save_manmul_folder(self):
+        # _route에서 PC 여부와 Origin을 확인한 POST만 도달한다.
+        value = self._body().get("manmulFolder")
+        value = value.strip() if isinstance(value, str) else ""
+        try:
+            valid = Path(value).is_absolute() and Path(value).is_dir()
+        except (OSError, ValueError):
+            valid = False
+        if not valid:
+            return self._err(400, "invalid_folder", "존재하는 폴더의 전체 경로를 입력해 주세요")
+        path = DATA / manmul_paths.LOCAL
+        try:
+            with STATE_LOCK:
+                settings = manmul_paths.read_settings(path)
+                settings["manmulFolder"] = value
+                write_json(path, settings)
+                DOCTOR_CACHE["at"] = 0.0
+        except (OSError, ValueError, RecursionError):
+            return self._err(500, "paths_error", "기존 경로 설정을 확인해 주세요")
+        return self._json({"ok": True, "manmulFolder": str(manmul_paths.folder(DATA)),
+                           "envOverride": bool(os.environ.get("JIN_MANMUL_DIR", "").strip())})
+
     def _api_doctor(self):
         # 진단 화면은 자리가 없어도 대기열을 볼 수 있게 버전 조회만 생략한다.
         try:
@@ -3119,7 +3145,12 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                 doc = run_doctor()
         except (heavy_queue.WaitExpired, heavy_queue.Canceled):
             doc = run_doctor(cache_sec=0, skip_cli=True)
-        doc["ok"] = bool(doc.get("ok"))
+        # 공유 캐시와 작업 기록에는 요약만 남긴다.
+        doc = {**doc, "ok": bool(doc.get("ok"))}
+        if self._this_pc and "checks" in doc:
+            doc["checks"] = [{**row, "detail": manmul_paths.diagnosis(DATA, True)[1]}
+                             if row.get("id") == "manmul" else row for row in doc["checks"]]
+            doc["note"] = "만물 폴더 경로는 이 PC에서만 표시합니다."
         return self._json(doc, 200)
 
     def _api_decision(self):
