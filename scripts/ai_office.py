@@ -155,7 +155,7 @@ def _seed_teams():
             "todos": [
                 {"id": "e1", "text": "숨고 '전병덕 고수' 공개 프로필·부진 원인 점검 완료", "done": True,
                  "assignee": "피클", "channel": "숨고 프로필 점검"},
-                {"id": "e2", "text": "숨고 qudejr8629 로그인 후 첫 포트폴리오·로켓응답 세팅", "done": False,
+                {"id": "e2", "text": "숨고 소셜 계정 로그인 후 첫 포트폴리오·로켓응답 세팅", "done": False,
                  "assignee": "대표님", "channel": "숨고 프로필"},
                 {"id": "e3", "text": "다음 홍보 글부터 카카오맵 상호·스레드 5줄 규칙 반영", "done": False,
                  "assignee": "레몬(@pikeul251)", "channel": "홍보 원고 점검"},
