@@ -122,7 +122,8 @@ def prune_backups(backups_dir=None, keep_days=DEFAULT_KEEP_DAYS, now=None):
         dt = _parse_backup_dt(p.name)
         if dt is not None and dt < cutoff:
             shutil.rmtree(p, ignore_errors=True)
-            removed.append(p.name)
+            if not p.exists():
+                removed.append(p.name)
     return removed
 
 
@@ -140,30 +141,37 @@ def run_backup(data_dir=None, keep_days=DEFAULT_KEEP_DAYS, now=None):
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
     backed, skipped = [], []
-    for fname in STATE_FILES:
-        src = data_dir / fname
-        if not src.is_file():
-            continue
-        try:
-            data = _read_valid_json_bytes(src)
-        except (OSError, ValueError):
-            skipped.append({"file": fname, "reason": "invalid_json"})
-            continue
-        (tmp_dir / fname).write_bytes(data)
-        backed.append(fname)
+    try:
+        for fname in STATE_FILES:
+            src = data_dir / fname
+            if not src.is_file():
+                continue
+            try:
+                data = _read_valid_json_bytes(src)
+            except OSError:
+                skipped.append({"file": fname, "reason": "read_error"})
+                continue
+            except ValueError:
+                skipped.append({"file": fname, "reason": "invalid_json"})
+                continue
+            (tmp_dir / fname).write_bytes(data)
+            backed.append(fname)
 
-    manifest = {
-        "schema": "jin-backup/1",
-        "createdAt": ts.isoformat(timespec="seconds"),
-        "files": backed,
-        "skipped": skipped,
-    }
-    (tmp_dir / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
-    )
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
-    os.replace(tmp_dir, target)
+        manifest = {
+            "schema": "jin-backup/1",
+            "createdAt": ts.isoformat(timespec="seconds"),
+            "files": backed,
+            "skipped": skipped,
+        }
+        (tmp_dir / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+        )
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        os.replace(tmp_dir, target)
+    except OSError:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
     removed = prune_backups(backups_dir, keep_days=keep_days, now=ts)
     return {"ok": True, "name": name, "files": backed, "skipped": skipped, "removed": removed}
 
@@ -300,8 +308,41 @@ def restore_backup(target_name=None, data_dir=None, dry_run=False):
             except OSError:
                 pass
         return {"ok": False, "error": "write_failed", "message": "복구 파일을 준비하지 못했습니다"}
-    for tmp, dst in prepared:
-        os.replace(tmp, dst)
+    originals = []
+    for _, dst in prepared:
+        if dst.exists():
+            try:
+                originals.append((dst, True, dst.read_bytes()))
+            except OSError:
+                originals.append((dst, True, None))
+        else:
+            originals.append((dst, False, None))
+    replaced = []
+    try:
+        for tmp, dst in prepared:
+            os.replace(tmp, dst)
+            replaced.append(dst)
+    except OSError:
+        for dst, existed, orig_bytes in reversed(originals):
+            if dst not in replaced:
+                continue
+            try:
+                if not existed:
+                    if dst.exists():
+                        dst.unlink()
+                elif orig_bytes is not None:
+                    dst.write_bytes(orig_bytes)
+            except OSError:
+                pass
+        for tmp, _ in prepared:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        failed = next((dst.name for _, dst in prepared if dst not in replaced), "")
+        return {"ok": False, "error": "replace_failed", "file": failed,
+                "message": "복구 파일을 교체하지 못했습니다" + (f": {failed}" if failed else "")}
     return result
 
 
