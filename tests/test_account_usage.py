@@ -1,12 +1,15 @@
+import io
 import json
+import os
 import tempfile
+import threading
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.account_usage import (KST, LiveCodexUsage, LiveError, account_usage, claude_usage,
-                                   limit_reset_at, live_windows)
+                                   limit_reset_at, live_windows, read_live_limits)
 
 
 class AccountUsageTest(unittest.TestCase):
@@ -15,6 +18,7 @@ class AccountUsageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
             account = home / ".codex"
+            fake_login(account, now - timedelta(hours=1))
             sessions = account / "sessions" / now.strftime("%Y/%m/%d")
             sessions.mkdir(parents=True)
             entry = {"timestamp": now.isoformat(), "payload": {"rate_limits": {
@@ -123,6 +127,198 @@ def limits_line(stamp, primary, secondary, limit_id="codex"):
         "limit_id": limit_id, "primary": primary, "secondary": secondary}}}
 
 
+def fake_login(home, stamp):
+    home.mkdir(parents=True, exist_ok=True)
+    auth = home / "auth.json"
+    auth.write_text("{}", encoding="utf-8")
+    os.utime(auth, (stamp.timestamp(), stamp.timestamp()))
+
+
+def limit_error(stamp, message="try again at 8:53 PM."):
+    return {"timestamp": stamp.astimezone(timezone.utc).isoformat(), "type": "event_msg", "payload": {
+        "type": "task_complete", "error": {"message": message, "codex_error_info": "usage_limit_exceeded"}}}
+
+
+class CodexLogAccuracyTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.account = self.home / ".codex"
+        self.hit = datetime(2026, 12, 21, 18, 24, 17, tzinfo=KST)
+        self.now = self.hit + timedelta(minutes=1)
+        fake_login(self.account, self.hit - timedelta(days=1))
+        self.path = self.account / "sessions" / "2026/12/21" / "rollout-test.jsonl"
+        self.short = {"used_percent": 77, "window_minutes": 300,
+                      "resets_at": self.hit.replace(hour=20, minute=53, second=35).timestamp()}
+        self.week = {"used_percent": 46, "window_minutes": 10080,
+                     "resets_at": self.hit.replace(day=27, minute=44, second=4).timestamp()}
+        self.before = limits_line(self.hit - timedelta(hours=1), self.short, self.week)
+
+    def first(self, live=None):
+        with patch.object(Path, "home", return_value=self.home), patch.dict(os.environ, {"T3CODE_HOME": ""}):
+            return account_usage(self.home / "t3.json", self.now, live=live)["accounts"][0]
+
+    def test_clock_only_matches_five_hour_window_and_expires_that_evening(self):
+        rollout(self.path, self.before, limits_line(self.hit, None, None, "premium"), limit_error(self.hit))
+        pending = Mock()
+        pending.lookup.return_value = {"codex": {"busy": True}}
+        first = self.first(pending)
+        self.assertTrue(first["liveBusy"])
+        self.assertEqual("log", first["source"])
+        short, week = first["windows"]
+        self.assertTrue(short["limitReached"])
+        self.assertEqual([100, 46], [short["usedPct"], week["usedPct"]])
+        self.assertNotIn("limitReached", week)
+        self.assertEqual("2026-12-27T18:44:04+09:00", week["resetsAt"])
+        self.assertEqual("2026-12-21T20:53:35+09:00", short["resetsAt"])
+
+        self.now = self.hit.replace(hour=20, minute=53, second=34)
+        self.assertTrue(self.first()["limitReached"])
+        self.now += timedelta(seconds=1)
+        self.assertFalse(self.first()["limitReached"])
+
+        self.now = self.hit.replace(hour=23, minute=46)
+        first = self.first()
+        self.assertFalse(first["limitReached"])
+        self.assertTrue(first["windows"][0]["expired"])
+        self.assertEqual(46, first["usedPct"])
+
+    def test_no_prior_windows_never_creates_weekly_100(self):
+        rollout(self.path, limit_error(self.hit))
+        first = self.first()
+        self.assertEqual([], first["windows"])
+        self.assertIsNone(first["usedPct"])
+        self.assertTrue(first["limitReached"])
+        self.assertTrue(first["limitWindowUnknown"])
+        self.assertEqual("2026-12-21T20:53:00+09:00", first["limitResetsAt"])
+        self.assertEqual(self.hit.isoformat(), first["checkedAt"])
+        self.assertEqual("log", first["source"])
+        self.now += timedelta(hours=6)
+        self.assertEqual("none", self.first()["source"])
+
+    def test_nearby_weekly_reset_wins_even_with_less_than_six_hours_left(self):
+        weekly = dict(self.week, resets_at=self.hit.replace(hour=21, minute=1).timestamp())
+        rollout(self.path, limits_line(self.hit - timedelta(hours=1), self.short, weekly),
+                limit_error(self.hit, "try again at 9:01 PM."))
+        short, week = self.first()["windows"]
+        self.assertEqual(77, short["usedPct"])
+        self.assertTrue(week["limitReached"])
+        self.assertEqual(100, week["usedPct"])
+
+    def test_missing_mismatched_and_ambiguous_resets_keep_history_only(self):
+        for message, week in [("try again later", self.week), (LIMIT_MSG.replace("19th", "27th"), self.week),
+                              ("try again at 8:53 PM", dict(self.week, resets_at=self.short["resets_at"]))]:
+            with self.subTest(message=message):
+                event = {"timestamp": self.hit.isoformat(), "payload": {
+                    "codex_error_info": "usage_limit_exceeded", "message": message}}
+                rollout(self.path, limits_line(self.hit - timedelta(minutes=1), self.short, week), event)
+                first = self.first()
+                self.assertTrue(first["limitWindowUnknown"])
+                self.assertIsNone(first["usedPct"])
+                self.assertEqual([77, 46], [w["usedPct"] for w in first["windows"]])
+                self.assertFalse(any(w.get("limitReached") for w in first["windows"]))
+
+    def test_login_boundary_is_per_event_even_in_a_resumed_file(self):
+        fake_login(self.account, self.hit + timedelta(milliseconds=500))
+        rollout(self.path, self.before, limit_error(self.hit))
+        first = self.first()
+        self.assertEqual("none", first["source"])
+        self.assertFalse(first["limitReached"])
+        self.assertEqual([], first["windows"])
+
+        current = limits_line(self.hit + timedelta(milliseconds=500), dict(self.short, used_percent=2), None)
+        rollout(self.path, self.before, limit_error(self.hit), current)
+        self.assertEqual([2], [w["usedPct"] for w in self.first()["windows"]])
+
+    def test_login_hides_previously_matching_reset_even_for_a_new_error(self):
+        fake_login(self.account, self.hit - timedelta(minutes=1))
+        rollout(self.path, self.before, limit_error(self.hit))
+        first = self.first()
+        self.assertTrue(first["limitWindowUnknown"])
+        self.assertEqual([], first["windows"])
+
+    def test_missing_login_does_not_restore_previous_numbers_or_errors(self):
+        rollout(self.path, self.before, limit_error(self.hit))
+        (self.account / "auth.json").unlink()
+        first = self.first()
+        self.assertEqual("none", first["source"])
+        self.assertEqual([], first["windows"])
+        self.assertFalse(first["limitReached"])
+
+    def test_only_newer_codex_numbers_clear_the_hit_in_the_same_second(self):
+        later = self.hit + timedelta(milliseconds=1)
+        rollout(self.path, self.before, limit_error(self.hit), limits_line(later, self.short, self.week, "premium"))
+        self.assertTrue(self.first()["limitReached"])
+        rollout(self.path, self.before, limit_error(self.hit), limits_line(later, self.short, self.week))
+        self.assertFalse(self.first()["limitReached"])
+
+    def test_unknown_hit_competes_with_live_by_observation_time(self):
+        rollout(self.path, self.before, limit_error(self.hit, "try again later"))
+        live = Mock()
+        for seconds in (-1, 1):
+            got = live_windows({"rateLimits": {"secondary": {"usedPercent": 11}}},
+                               self.hit + timedelta(seconds=seconds))
+            live.lookup.return_value = {"codex": {"live": got}}
+            first = self.first(live)
+            self.assertEqual(seconds < 0, first["limitReached"])
+            self.assertEqual(seconds < 0, bool(first.get("limitWindowUnknown")))
+            self.assertEqual(None if seconds < 0 else 11, first["usedPct"])
+
+    def test_live_cache_does_not_extend_a_limit_past_reset(self):
+        got = live_windows({"ordinaryUsageAllowed": False, "rateLimits": {
+            "primary": {"usedPercent": 100, "resetsAt": self.now.timestamp()},
+            "secondary": {"usedPercent": 11, "resetsAt": self.week["resets_at"]}}}, self.hit)
+        live = Mock()
+        live.lookup.return_value = {"codex": {"live": got}}
+        first = self.first(live)
+        self.assertEqual("live", first["source"])
+        self.assertFalse(first["limitReached"])
+        self.assertEqual(11, first["usedPct"])
+        self.assertNotIn("limitReached", first["windows"][0])
+        self.assertTrue(got["windows"][0]["limitReached"])
+
+    def test_live_error_does_not_expose_the_server_message(self):
+        proc = Mock(stdin=io.BytesIO(), stdout=[b'{"id": 1, "error": {"message": "private detail"}}\n'])
+        with patch("scripts.account_usage.subprocess.Popen", return_value=proc), self.assertRaises(LiveError) as raised:
+            read_live_limits(self.account, self.now, exe="fake")
+        self.assertNotIn("private detail", str(raised.exception))
+
+    def test_relogin_clears_cached_live_and_immediately_retries(self):
+        reader = Mock(side_effect=[{"windows": []}, LiveError("조회 실패")])
+        live = LiveCodexUsage(reader=reader, clock=lambda: 1)
+        homes = [("codex", self.account)]
+        self.assertIsNotNone(live.lookup(homes, wait=3)["codex"]["live"])
+        fake_login(self.account, self.hit)
+        after = live.lookup(homes, wait=3)["codex"]
+        self.assertIsNone(after["live"])
+        self.assertEqual("조회 실패", after["error"])
+        self.assertEqual(2, reader.call_count)
+
+    def test_response_started_before_login_cannot_replace_newer_live(self):
+        started, release = threading.Event(), threading.Event()
+
+        def reader(home, now):
+            if not started.is_set():
+                started.set()
+                release.wait(5)
+                return {"old": True}
+            return {"old": False}
+
+        live = LiveCodexUsage(reader=reader, clock=lambda: 1)
+        homes = [("codex", self.account)]
+        try:
+            live.lookup(homes)
+            self.assertTrue(started.wait(3))
+            worker = live.running["codex"]
+            fake_login(self.account, self.hit)
+            self.assertFalse(live.lookup(homes, wait=3)["codex"]["live"]["old"])
+        finally:
+            release.set()
+        worker.join(3)
+        self.assertFalse(live.lookup(homes)["codex"]["live"]["old"])
+
+
 class CodexLimitTest(unittest.TestCase):
     """12/16 실제: 코덱스3 은 한도에 닿아 rate_limits 칸이 비어(null) 오고 오류만 남아, Jin 이 옛 38% 를 보였습니다."""
 
@@ -131,6 +327,8 @@ class CodexLimitTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.home = Path(self.temp.name)
         self.addCleanup(self.temp.cleanup)
+        for folder in (".codex", ".codex-2", ".codex-3"):
+            fake_login(self.home / folder, self.now - timedelta(days=5))
 
     def report(self, live=None, refresh=False):
         with patch.object(Path, "home", return_value=self.home), patch.dict("os.environ", {"T3CODE_HOME": ""}):
@@ -140,6 +338,10 @@ class CodexLimitTest(unittest.TestCase):
         self.assertEqual(datetime(2026, 12, 19, 22, 54, tzinfo=KST), limit_reset_at(LIMIT_MSG))
         self.assertEqual(datetime(2026, 1, 2, 0, 5, tzinfo=KST), limit_reset_at("try again at Jan 2, 2026 12:05 AM"))
         self.assertIsNone(limit_reset_at("try again later"))
+        before_midnight = datetime(2026, 12, 31, 14, 50, tzinfo=timezone.utc)
+        self.assertEqual(datetime(2027, 1, 1, 0, 5, tzinfo=KST),
+                         limit_reset_at("try again at 12:05 AM", before_midnight))
+        self.assertIsNone(limit_reset_at("try again at 14:80 PM", before_midnight))
 
     def test_limit_error_after_old_percent_shows_full_weekly_limit(self):
         day13 = datetime(2026, 12, 13, 23, 14, tzinfo=KST)
@@ -157,7 +359,7 @@ class CodexLimitTest(unittest.TestCase):
         self.assertTrue(third["limitReached"])
         self.assertEqual(100, third["usedPct"])
         weekly = [w for w in third["windows"] if w["kind"] == "secondary"][0]
-        self.assertEqual("2026-12-19T22:54:00+09:00", weekly["resetsAt"])
+        self.assertEqual("2026-12-19T22:54:16+09:00", weekly["resetsAt"])
         self.assertEqual(day15.isoformat(), weekly["observedAt"])
         self.assertEqual("log", third["source"])
         self.assertTrue(third["stale"])                       # 13시간 전 기록
