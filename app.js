@@ -5139,7 +5139,11 @@
     if (ui.tab !== 'settings') go('settings');
     bkLoadDoctor(true).then(function (d) {
       var card = el('doctor-card');
-      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (card) {
+        var header = document.querySelector('.topbar');
+        if (header) card.style.scrollMarginTop = (header.offsetHeight + 12) + 'px';
+        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
       if (d && d.summary) {
         toast('PC 진단 · 정상 ' + (d.summary.ok || 0) + ' · 확인 ' + (d.summary.warn || 0) + ' · 실패 ' + (d.summary.fail || 0));
       }
