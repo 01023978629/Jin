@@ -354,7 +354,22 @@ class CollectTest(Base):
         out = db.room_stats(items, self.now.timestamp(), 30)
         self.assertEqual(out["waiting"], 1)
         self.assertEqual(out["review"], 1)
-        self.assertEqual(out["stale"], 2)                      # 끝난 · 중단한 방은 '멈춤'이 아닙니다
+        self.assertEqual(out["stale"], 1)                      # 오래된 답 대기만 멈춘 방입니다
+        self.assertIn("승인 대기 1곳 · 멈춘 방 1곳", db.room_line(out))
+
+    def test_overdue_reviews_are_not_stalled_in_either_briefing_line(self):
+        old = (self.now - timedelta(hours=26)).isoformat(timespec="seconds")
+        items = [{"id": rid, "status": "running", "stepStatus": "review", "lastAt": old}
+                 for rid in ("r1", "r2")]
+        now = self.now.timestamp()
+        stats = db.room_stats(items, now)
+        self.assertEqual((stats["review"], stats["stale"]), (2, 0))
+        self.assertEqual(db.room_line(stats), "답 대기 0곳 · 승인 대기 2곳")
+        issues = db.watchdog.stale_rooms(items, now, 1800)
+        snapshot = db.wd_snapshot({"enabled": True, **db.watchdog.issue_summary(issues)})
+        self.assertEqual((snapshot["roomCount"], snapshot["reviewCount"], snapshot["stalledRoomCount"]),
+                         (2, 2, 0))
+        self.assertEqual(db.wd_line(snapshot), "자동 감시 2건 — 승인 대기 2곳")
 
     def test_real_rooms_store_is_counted(self):
         room = self.store.create_room("수정타운 15동 604호 배수관", "010-2397-8629 로 연락",

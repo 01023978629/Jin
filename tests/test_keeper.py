@@ -306,6 +306,8 @@ class KeeperTests(unittest.TestCase):
         for name in [self.hold.name, self.state.name, "keeper.log", "keeper.lock", "hub-8781.lock"]:
             self.assertEqual(server.static_blocked(["data", name.upper() + "."])[0], 404)
 
+
+class KeeperDoctorTests(unittest.TestCase):
     def test_doctor(self):
         with patch.object(doctor, "_run") as run:
             with patch.object(sys, "platform", "linux"):
@@ -316,3 +318,33 @@ class KeeperTests(unittest.TestCase):
                     run.return_value = (code, "", "")
                     self.assertEqual(doctor.check_keeper()["status"], status)
                 run.assert_called_with(["schtasks.exe", "/Query", "/TN", "JinKeeper"])
+
+    @patch.object(sys, "platform", "win32")
+    def test_doctor_unregistered(self):
+        for out, err in [
+            ("", "오류: 지정된 파일을 찾을 수 없습니다."),
+            ("", "ERROR: The system cannot find the file specified."),
+            ('ERROR: The specified task name "JinKeeper" does not exist in the system.', ""),
+            ("", '오류: 지정된 작업 이름 "JinKeeper"이(가) 시스템에 없습니다.'),
+        ]:
+            with self.subTest(out=out, err=err), patch.object(doctor, "_run", return_value=(1, out, err)) as run:
+                row = doctor.check_keeper()
+                self.assertEqual((row["status"], row["detail"]), ("warn", "JinKeeper 등록 안 됨"))
+                run.assert_called_once_with(["schtasks.exe", "/Query", "/TN", "JinKeeper"])
+
+    @patch.object(sys, "platform", "win32")
+    def test_doctor_query_failed(self):
+        for code, err, reason in [
+            (1, r"ERROR: Access is denied. C:\Users\private", "종료 코드 1"),
+            (5, "", "종료 코드 5"),
+            (124, "timeout", "시간 초과"),
+            (126, "지정된 파일을 찾을 수 없습니다.", "실행 실패"),
+            (127, "not found", "실행 파일 없음"),
+        ]:
+            with self.subTest(code=code), patch.object(doctor, "_run", return_value=(code, "", err)):
+                row = doctor.check_keeper()
+                self.assertEqual(row["status"], "warn")
+                self.assertIn("JinKeeper 조회 실패", row["detail"])
+                self.assertIn(reason, row["detail"])
+                self.assertNotIn("private", str(row))
+                self.assertNotIn("등록하세요", row["hint"])

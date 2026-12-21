@@ -1746,13 +1746,13 @@
     bkDrivePost({ folder: value }, '드라이브 폴더를 저장했어요');
   }
 
-  /* 멈춘 작업방 · 연결 오류 자동 감시 (scripts/watchdog.py) */
+  /* 작업방 대기 · 연결 오류 자동 감시 (scripts/watchdog.py) */
   function watchdogState() { return (BK.health && BK.health.watchdog) || null; }
 
   function watchdogStatusText(w) {
     if (!w) return BK.state === 'server' ? '상태를 읽지 못했어요' : '서버를 켜면 쓸 수 있어요';
     if (w.enabled !== true) return '꺼짐';
-    var bits = [w.summary || '이상 없음'];
+    var bits = [w.summary || (Number(w.count) ? '감시 ' + w.count + '건' : '이상 없음')];
     var at = String(w.lastTickAt || '').slice(11, 16);
     if (at) bits.push('마지막 점검 ' + at);
     return bits.join(' · ');
@@ -1819,7 +1819,7 @@
         (w.lastOkAt ? ' · 마지막으로 깨끗했던 때 ' + esc(String(w.lastOkAt).slice(11, 16)) : '') + '</p>' +
         (list ? '<ul class="wd-list">' + list + '</ul>'
               : '<p class="wd-clear">' + icon('check') + '<span>' +
-                (on ? '지금은 멈춘 작업방도, 연결 오류도 없습니다' : '감시가 꺼져 있어 찾지 않습니다') + '</span></p>') +
+                (on ? '기준 시간을 넘긴 작업방이나 연결 오류가 없습니다' : '감시가 꺼져 있어 찾지 않습니다') + '</span></p>') +
         (w.quietNow === true
           ? '<p class="order-hint">지금은 밤 쉬는 시간입니다 — 알림을 모아 두었다가 끝나면 한 장으로 보냅니다' +
             (Number(w.quietHeld) ? ' (모아 둔 알림 ' + Number(w.quietHeld) + '건)' : '') + '.</p>'
@@ -1827,7 +1827,7 @@
         (queuedCount
           ? '<p class="order-hint">카톡봇이 꺼져 있어 아직 가지 않은 알림 <b>' + queuedCount + '건</b> — 카톡봇을 켜면 함께 갑니다.</p>'
           : '') +
-        '<p class="order-hint wd-sum">현재 기준 — 멈춤 <b>' + stale + '분</b> · 피클 답 대기 <b>' + pickleStale +
+        '<p class="order-hint wd-sum">현재 기준 — 답 · 승인 대기 <b>' + stale + '분</b> · 피클 답 대기 <b>' + pickleStale +
           '분</b> · 첫 알림 <b>연속 ' + streak + '회</b> · 같은 문제 다시 알림 <b>' + cool + '분</b> · 한 시간 <b>' +
           (cap ? cap + '건' : '제한 없음') + '</b> · 밤 <b>' +
           (quietOn ? esc(quietStart + '~' + quietEnd) + ' 조용히' : '조용히 안 함') + '</b></p>' +
@@ -1838,9 +1838,9 @@
             '" aria-controls="wd-details">' + (more ? '세부 설정 접기' : '세부 설정 펼치기') + '</button>' +
         '</div>' +
         '<div id="wd-details" class="wd-details"' + (more ? '' : ' hidden') + '>' +
-          '<div class="rule-row"><span class="set-body"><strong>멈춤으로 볼 기준</strong>' +
-            '<small>그 외 답 대기와 모든 대표 승인 대기에 적용합니다</small></span>' +
-            '<select class="sb-select" data-act="watchdog-stale" aria-label="멈춤 기준 시간"' +
+          '<div class="rule-row"><span class="set-body"><strong>답 · 승인 대기 기준</strong>' +
+            '<small>피클 외의 답 대기와 모든 대표 승인 대기에 적용합니다</small></span>' +
+            '<select class="sb-select" data-act="watchdog-stale" aria-label="답 · 승인 대기 기준 시간"' +
               (off || !on ? ' disabled' : '') + '>' + opts(staleTimes, stale) + '</select></div>' +
           '<div class="rule-row"><span class="set-body"><strong>피클 작업방 멈춤 기준</strong>' +
             '<small>피클1~4 답 대기에 적용합니다</small></span>' +
@@ -1881,9 +1881,9 @@
       '<div class="card-head"><h2>' + icon('shield') + '자동 감시</h2><span class="sub">' +
         esc(watchdogStatusText(watchdogState())) + '</span></div>' +
       '<div class="rule-row"><span class="rule-ico">' + icon('alert') + '</span>' +
-        '<span class="set-body"><strong>멈춘 작업방 · 연결 오류 감시</strong>' +
-          '<small>일시 정지가 아닌 작업방이 기준 시간 넘게 그대로이거나, 켜 둔 연결(피클 드라이브 · 휴대폰 공기계 · 텔레그램 · 카톡봇)에 오류가 나면 카톡 나와의 채팅으로 한 번 알립니다. 방 제목 · 동·호수 · 전화번호는 알림에 싣지 않습니다.</small></span>' +
-        '<button class="switch" role="switch" aria-label="멈춘 작업방 · 연결 오류 감시" aria-checked="' + on + '"' +
+        '<span class="set-body"><strong>작업방 대기 · 연결 오류 감시</strong>' +
+          '<small>진행 중인 작업방에서 답이나 대표 승인을 기준 시간 넘게 기다리거나, 켜 둔 연결(피클 드라이브 · 휴대폰 공기계 · 텔레그램 · 카톡봇)에 오류가 나면 카톡 나와의 채팅으로 알립니다. 방 제목 · 동·호수 · 전화번호는 알림에 싣지 않습니다.</small></span>' +
+        '<button class="switch" role="switch" aria-label="작업방 대기 · 연결 오류 감시" aria-checked="' + on + '"' +
           (off ? ' disabled' : '') + ' data-act="watchdog-toggle"></button></div>' +
       body +
       '</section>';
@@ -1898,10 +1898,9 @@
     var n = Number(w.count) || 0;
     badge.setAttribute('data-state', n ? 'warn' : 'ok');
     var txt = el('watchdog-text');
-    if (txt) txt.textContent = n ? '감시 ' + n + '건' : '감시 정상';
-    var at = String(w.lastTickAt || '').slice(11, 16);
-    badge.title = (n ? (w.summary || '') : '멈춘 작업방 · 연결 오류 없음') + (at ? ' · 마지막 점검 ' + at : '');
-    badge.setAttribute('aria-label', '자동 감시: ' + (n ? n + '건 — ' + (w.summary || '') : '이상 없음'));
+    if (txt) txt.textContent = n ? (w.summary || '감시 ' + n + '건') : '감시 정상';
+    badge.title = watchdogStatusText(w);
+    badge.setAttribute('aria-label', '자동 감시: ' + (n ? n + '건' + (w.summary ? ' — ' + w.summary : '') : '이상 없음'));
   }
 
   function bkLoadWatchdog() {

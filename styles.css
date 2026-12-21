@@ -2034,7 +2034,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .conn[data-state="static"]{background:var(--amber-soft);border-color:#f2ddb9;color:var(--amber)}
 .conn[data-state="static"] i{background:#d08a1e;box-shadow:0 0 0 3px rgba(208,138,30,.16)}
 
-/* 자동 감시 — 멈춘 작업방 · 연결 오류 (scripts/watchdog.py) */
+/* 자동 감시 — 작업방 대기 · 연결 오류 (scripts/watchdog.py) */
 .wd-badge{
   display:inline-flex;align-items:center;gap:6px;
   height:28px;padding:0 10px;border-radius:999px;
@@ -2042,6 +2042,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
   font-size:11.5px;font-weight:650;color:var(--ink-2);white-space:nowrap;
 }
 .wd-badge[hidden]{display:none}
+.wd-badge b{max-width:30em;overflow:hidden;text-overflow:ellipsis}
 .wd-badge svg{width:14px;height:14px;flex:none}
 .wd-badge[data-state="ok"]{background:var(--green-soft);border-color:#c9e9d8;color:var(--green)}
 .wd-badge[data-state="warn"]{background:var(--amber-soft);border-color:#f2ddb9;color:var(--amber)}

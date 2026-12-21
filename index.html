@@ -117,9 +117,9 @@
         <span class="conn" id="conn-badge" data-state="checking" title="백엔드 연결을 확인하는 중입니다" aria-live="polite">
           <i></i><b id="conn-text">연결 확인 중</b>
         </span>
-        <!-- 자동 감시(멈춘 작업방 · 연결 오류) — 이상이 있을 때만 보입니다 -->
+        <!-- 자동 감시(작업방 대기 · 연결 오류) -->
         <button class="wd-badge" id="watchdog-badge" data-act="go" data-tab="settings" data-state="ok" hidden
-                aria-label="자동 감시" title="자동 감시 — 멈춘 작업방 · 연결 오류">
+                aria-label="자동 감시" title="자동 감시 — 작업방 대기 · 연결 오류">
           <svg><use href="#i-shield"/></svg><b id="watchdog-text">감시</b>
         </button>
         <button class="sync-btn" id="sync-btn" data-act="sync-now" aria-label="지금 동기화">

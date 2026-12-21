@@ -55,6 +55,7 @@ import company_config
 import kakaobot_status                                    # noqa: E402
 import keepawake
 import manmul_paths
+import watchdog
 from console import fits, safe_console                     # noqa: E402
 
 NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -96,8 +97,10 @@ def _row(cid, label, status, detail="", hint=""):
 def _run(args, timeout=12):
     """짧은 명령을 안전하게 실행하고 (코드, 표준출력, 표준에러)를 돌려줍니다."""
     try:
+        # schtasks의 한글 오류는 Windows OEM 코드 페이지(보통 CP949)로 출력됩니다.
+        encoding = "oem" if os.name == "nt" and args[0] == "schtasks.exe" else "utf-8"
         p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
-                           encoding="utf-8", errors="replace", **NO_WINDOW)
+                           encoding=encoding, errors="replace", **NO_WINDOW)
         return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
     except FileNotFoundError:
         return 127, "", "not found"
@@ -320,19 +323,15 @@ def check_watchdog(health=None):
     live = _health_part(health, "watchdog")
     if live is not None:
         enabled = live.get("enabled") is True
-        count = int(live.get("count") or 0)
-        summary = _clean(live.get("summary") or "", 60)
-        tick = live.get("lastTickAt") or ""
+        state = live
     else:
         saved = _read_json(DATA / WATCHDOG_SETTINGS) or {}
         state = _read_json(DATA / WATCHDOG_STATE) or {}
         enabled = saved.get("enabled") is not False        # 기본은 켜짐
-        count = len([i for i in (state.get("issues") or []) if isinstance(i, dict)])
-        summary = ""
-        tick = state.get("lastTickAt") or ""
     if not enabled:
         return _row("watchdog", "자동 감시", WARN, "꺼짐",
-                    "켜면 멈춘 작업방 · 연결 오류를 카톡으로 한 번 알립니다")
+                    "켜면 오래된 답 · 승인 대기와 연결 오류를 카톡으로 알립니다")
+    tick = state.get("lastTickAt") or ""
     at = _clock_text(tick)
     mins = _minutes_since(tick) if at else None
     if not at:
@@ -341,10 +340,21 @@ def check_watchdog(health=None):
     if mins is not None and mins > STALE_TICK_MIN:
         return _row("watchdog", "자동 감시", WARN, "켜짐 · 마지막 점검 %d분 전" % mins,
                     "감시 스레드가 멈췄는지 확인해 주세요 — server.py 를 다시 켜면 다시 돕니다")
+    # 저장 파일과 구버전 서버에는 승인 대기를 나눈 집계가 없습니다.
+    if state.get("issues") and "reviewCount" not in state:
+        state = watchdog.issue_summary([i for i in state["issues"] if isinstance(i, dict)])
+    count = int(state.get("count") or 0)
     if count:
-        return _row("watchdog", "자동 감시", WARN,
-                    "켜짐 · 문제 %d건 · 마지막 점검 %s" % (count, at),
-                    summary or "Jin 화면 → 설정 → 자동 감시에서 확인해 주세요")
+        summary = _clean(state.get("summary"))
+        reviews = int(state.get("reviewCount") or 0)
+        detail = summary or "문제 %d건" % count
+        if reviews:
+            hint = "작업방에서 승인해 주세요"
+            if count > reviews:
+                hint += " · 나머지 항목은 설정 → 자동 감시에서 확인해 주세요"
+        else:
+            hint = "Jin 화면 → 설정 → 자동 감시에서 확인해 주세요"
+        return _row("watchdog", "자동 감시", WARN, "켜짐 · %s · 마지막 점검 %s" % (detail, at), hint)
     return _row("watchdog", "자동 감시", OK, "켜짐 · 이상 없음 · 마지막 점검 %s" % at, "")
 
 
@@ -507,11 +517,19 @@ def _health_part(health, key):
 def check_keeper():
     if sys.platform != "win32":
         return _row("keeper", "지킴이 등록", SKIP, "Windows 전용")
-    rc, _, _ = _run(["schtasks.exe", "/Query", "/TN", "JinKeeper"])
-    if rc:
-        return _row("keeper", "지킴이 등록", WARN, "JinKeeper 미등록 또는 조회 실패",
-                    r"scripts\register_task.ps1 -Keeper 로 등록하세요")
-    return _row("keeper", "지킴이 등록", OK, "JinKeeper 등록됨")
+    rc, out, err = _run(["schtasks.exe", "/Query", "/TN", "JinKeeper"])
+    if rc == 0:
+        return _row("keeper", "지킴이 등록", OK, "JinKeeper 등록됨")
+    # 권한 오류와 작업 없음 모두 종료 코드 1일 수 있어, 명시적인 응답만 미등록으로 봅니다.
+    message = (err or out).casefold()
+    if rc in (1, 2) and re.search(
+            r"지정[된한] (?:파일|작업)을 찾을 수 없습니다|the system cannot find the file specified"
+            r"|작업 이름 .*jinkeeper.*시스템에 없습니다|task(?: name .*jinkeeper.*)? does not exist", message):
+        return _row("keeper", "지킴이 등록", WARN, "JinKeeper 등록 안 됨",
+                    "자동 실행이 필요할 때만 지킴이를 등록하세요")
+    reason = {124: "시간 초과", 126: "실행 실패", 127: "실행 파일 없음"}.get(rc, "종료 코드 %d" % rc)
+    return _row("keeper", "지킴이 등록", WARN, "JinKeeper 조회 실패 · schtasks " + reason,
+                "작업 스케줄러와 조회 권한을 확인해 주세요")
 
 
 def check_port(port):

@@ -157,8 +157,35 @@ class WatchdogCheckTest(DoctorCase):
                                                      {"key": "conn:pickle-drive", "kind": "connection"}]})
         row = doctor.check_watchdog(None)
         self.assertEqual(row["status"], "warn")
-        self.assertIn("문제 2건", row["detail"])
-        self.assertTrue(row["hint"])
+        self.assertIn("멈춘 작업방 1곳 · 연결 오류 1곳", row["detail"])
+        self.assertIn("자동 감시에서 확인", row["hint"])
+
+    def test_review_waits_warn_with_action_from_file_or_health(self):
+        issues = [{"key": "room:r%d" % n, "kind": "room", "stepStatus": "review"} for n in (1, 2)]
+        state = {"lastTickAt": iso(1), "issues": issues}
+        self.save("watchdog-state.json", state)
+        live = {"enabled": True, "count": 2, **state}
+        for health in (None,
+                       {"watchdog": {**live, "summary": "멈춘 작업방 2곳"}},
+                       {"watchdog": {**live, "reviewCount": 2, "summary": "승인 대기 2곳"}}):
+            with self.subTest(health=health):
+                row = doctor.check_watchdog(health)
+                self.assertEqual(row["status"], "warn")
+                self.assertEqual(row["detail"], "켜짐 · 승인 대기 2곳 · 마지막 점검 12:29")
+                self.assertIn("작업방에서 승인해 주세요", row["hint"])
+                self.assertNotIn("멈춘", row["hint"])
+
+    def test_mixed_waits_keep_both_counts_and_connection(self):
+        self.save("watchdog-state.json", {"lastTickAt": iso(1), "issues": [
+            {"key": "room:r1", "kind": "room", "stepStatus": "review"},
+            {"key": "room:r2", "kind": "room", "stepStatus": "waiting"},
+            {"key": "room:r3", "kind": "room", "stepStatus": "review"},
+            {"key": "conn:pickle-drive", "kind": "connection"}]})
+        row = doctor.check_watchdog(None)
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("멈춘 작업방 1곳 · 승인 대기 2곳 · 연결 오류 1곳", row["detail"])
+        self.assertIn("작업방에서 승인", row["hint"])
+        self.assertIn("자동 감시", row["hint"])
 
     def test_stale_tick_is_warned(self):
         self.save("watchdog-state.json", {"lastTickAt": iso(60), "issues": []})
@@ -170,8 +197,8 @@ class WatchdogCheckTest(DoctorCase):
         row = doctor.check_watchdog({"watchdog": {
             "enabled": True, "count": 1, "summary": "멈춘 작업방 1곳", "lastTickAt": iso(1)}})
         self.assertEqual(row["status"], "warn")
-        self.assertIn("문제 1건", row["detail"])
-        self.assertIn("멈춘 작업방 1곳", row["hint"])
+        self.assertIn("멈춘 작업방 1곳", row["detail"])
+        self.assertIn("자동 감시에서 확인", row["hint"])
         row = doctor.check_watchdog({"watchdog": {"enabled": False}})
         self.assertIn("꺼짐", row["detail"])
 
