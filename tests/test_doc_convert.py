@@ -186,6 +186,54 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual("정상 변환", second["text"])
         self.assertEqual(2, run.call_count)
 
+    def test_empty_corrupt_cache_is_rebuilt(self):
+        with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \
+                patch.object(dc, "_run", side_effect=[(0, "첫 변환", "", 0), (0, "다시 변환", "", 0)]) as run:
+            first = dc.convert(str(self.source))
+            self.assertTrue(first["ok"], first["reason"])
+            cached = next((self.data / "convert-cache").glob("*.raw.txt"))
+            cached.write_bytes(b"")
+            second = dc.convert(str(self.source))
+        self.assertTrue(second["ok"], second["reason"])
+        self.assertEqual("다시 변환", second["text"])
+        self.assertEqual(2, run.call_count)
+
+    def test_undecodable_text_uses_replacement(self):
+        source = self.folder / "broken.txt"
+        source.write_bytes(b"\x80\xff")
+        seen = {}
+
+        def fake_run(args, cwd, timeout):
+            seen["bytes"] = (Path(cwd) / args[-1]).read_bytes()
+            return 0, seen["bytes"].decode("utf-8"), "", 0
+
+        with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \
+                patch.object(dc, "_run", side_effect=fake_run):
+            result = dc.convert(str(source))
+        self.assertTrue(result["ok"], result["reason"])
+        self.assertEqual("\ufffd\ufffd", result["text"])
+        self.assertEqual("\ufffd\ufffd".encode("utf-8"), seen["bytes"])
+
+    def test_korean_and_space_folder_path(self):
+        folder = self.root / "공유 자료 폴더"
+        folder.mkdir()
+        source = folder / "한글 보고서.txt"
+        source.write_bytes("한글 내용".encode("cp949"))
+        (self.data / "attach.local.json").write_text(
+            json.dumps({"attachRoots": ["  " + str(folder) + "  "]}, ensure_ascii=False), encoding="utf-8")
+        seen = {}
+
+        def fake_run(args, cwd, timeout):
+            seen["text"] = (Path(cwd) / args[-1]).read_text(encoding="utf-8")
+            return 0, seen["text"], "", 0
+
+        with patch.object(dc, "_launcher", return_value=(["markitdown"], "PATH")), \
+                patch.object(dc, "_run", side_effect=fake_run):
+            result = dc.convert("  " + str(source) + "  ")
+        self.assertTrue(result["ok"], result["reason"])
+        self.assertEqual("한글 내용", result["text"])
+        self.assertEqual("한글 보고서.txt", result["name"])
+
     def test_failed_conversion_cleans_temp_files(self):
         cache = self.data / "convert-cache"
         with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \

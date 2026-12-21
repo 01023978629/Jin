@@ -98,6 +98,7 @@ def convert(path):
             raise ValueError("첨부 허용 폴더를 먼저 설정하세요.")
         if not isinstance(path, str) or not path.strip():
             raise ValueError("파일 경로를 입력하세요.")
+        path = path.strip()
         if "\x00" in path:
             raise ValueError("파일 경로를 확인하세요.")
         try:
@@ -132,7 +133,8 @@ def convert(path):
         except UnicodeDecodeError:
             # 중간에 끊겨 깨진 캐시는 버리고 원본에서 다시 만듭니다.
             text = None
-        if text is None:
+        if not text:
+            # 캐시가 없거나, 인코딩이 깨졌거나, 0바이트로 손상된 경우 원본에서 다시 만듭니다.
             args, _ = _launcher()
             if not args:
                 raise ValueError("마크잇다운을 찾지 못했어요.")
