@@ -803,6 +803,29 @@ def resolve_agent(account, *, wait=True) -> dict:
     return agent
 
 
+def cli_env(agent) -> dict:
+    """현재 계정의 CLI에만 넘길 환경 변수. Jin의 PATH는 바꾸지 않습니다."""
+    env = {"CI": "1", "NO_COLOR": "1", **agent["env"]}
+    if os.name != "nt" or agent["cli"] != "codex":
+        return env
+
+    # Store판 pwsh는 코덱스의 unelevated 샌드박스에서 시작되지 않습니다.
+    # 별칭 또는 패키지 경로가 있으면 PowerShell 7도 빼서 Windows PowerShell 5.1을 쓰게 합니다.
+    parts = env.get("PATH", os.environ.get("PATH", "")).split(os.pathsep)
+    store, ps7 = set(), set()
+    for entry in parts:
+        folder = Path(entry.strip().strip('"'))
+        name, parent = folder.name.lower(), folder.parent.name.lower()
+        if name == "windowsapps" or (parent == "windowsapps" and name.startswith("microsoft.powershell_")):
+            if os.path.isfile(folder / "pwsh.exe"):
+                store.add(entry)
+        elif parent == "powershell" and name == "7":
+            ps7.add(entry)
+    if store:
+        env["PATH"] = os.pathsep.join(p for p in parts if p not in store and p not in ps7)
+    return env
+
+
 def cli_args(agent, workdir) -> list:
     exe = agent["exe"]
     if agent["cli"] == "claude":
@@ -998,6 +1021,27 @@ def _test_python():
     return base, extra
 
 
+def _review_node():
+    """검토용 node와 unittest가 같은 실행 파일을 찾도록 덧붙일 환경 변수."""
+    node = shutil.which("node")
+    if node or os.name != "nt":
+        return node, {}
+
+    try:
+        exe = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe"
+    except RuntimeError:  # 사용자 홈을 알 수 없어도 앱 폴더는 확인합니다.
+        exe = None
+    if exe is None or not os.path.isfile(exe):
+        folder = codex_app_dir()
+        if not folder:
+            return None, {}
+        exe = Path(folder) / "cua_node/bin/node.exe"
+        if not os.path.isfile(exe):
+            return None, {}
+    path = os.environ.get("PATH", "").rstrip(os.pathsep)
+    return str(exe), {"PATH": os.pathsep.join(p for p in (path, str(exe.parent)) if p)}
+
+
 def _python_files(path):
     skip = {".git", "sources", "__pycache__", "node_modules", ".venv", "venv", "tests"}
     out = []
@@ -1091,7 +1135,7 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
         with cli_slot():
             def invoke(active):
                 _call_pause(pause_check, "계정 전환 확인")
-                env = {"CI": "1", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", **active["env"]}
+                env = {"PYTHONDONTWRITEBYTECODE": "1", **cli_env(active)}
                 return run_cmd(cli_args(active,path), path, timeout=timeout, env=env, input_text=prompt)
 
             def api():
@@ -1304,12 +1348,13 @@ def _review_pass(path, repo):
         add_issue("문법", "%s — Python 문법 오류" % rel, msg, rel)
 
     # 2) 테스트 (unittest 실제 실행)
+    node, node_env = _review_node()
     tests_total, tests_passed, tests_ok = 0, 0, True
     if (path / "tests").is_dir():
         test_py, test_env = _test_python()
         rc, out, err, ms = run_cmd(
             [test_py, "-m", "unittest", "discover", "-s", "tests", "-q"],
-            path, timeout=_check_timeout(), env={**env_py, **test_env})
+            path, timeout=_check_timeout(), env={**env_py, **test_env, **node_env})
         text_all = (out or "") + "\n" + (err or "")
         m = re.search(r"Ran (\d+) test", text_all)
         tests_total = int(m.group(1)) if m else 0
@@ -1365,11 +1410,10 @@ def _review_pass(path, repo):
     # 5) JS 문법 (node --check 가 있으면 실제 파싱, 없으면 간이 구조 검사)
     js_files = [p for p in (path / "app.js", path / "data" / "boot.js",
                             path / "data" / "mock-state.js") if p.is_file()]
-    node = shutil.which("node")
     js_bad = []
     if js_files and node:
         for p in js_files:
-            rc, out, err, _ms = run_cmd([node, "--check", str(p)], path, timeout=30)
+            rc, out, err, _ms = run_cmd([node, "--check", str(p)], path, timeout=30, env=node_env)
             if rc != 0:
                 js_bad.append((p.name, tail(err or out, 160)))
         label = "JS 문법(node --check)"

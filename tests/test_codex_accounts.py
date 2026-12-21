@@ -136,6 +136,7 @@ class RunnerAccountTest(unittest.TestCase):
         self.assertTrue(agent["ready"])
         self.assertEqual(agent["env"], {})
 
+    @patch.dict(os.environ, PATH="")
     def test_make_pass_passes_prompt_and_account_environment(self):
         prompt = "작업 지시\n한글과 공백을 확인"
         cases = (("codex", "코덱스1", "codex", ".codex"), ("codex2", "코덱스2", "codex", ".codex-2"),

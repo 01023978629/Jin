@@ -116,10 +116,10 @@ def execute(account, prompt, timeout, workdir, model="", on_call=None, before_ca
         return {"ok": False, "text": "", "reason": agent.get("reason", ""), "ms": 0, "label": label, "unavailable": True}
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    env = {"CI": "1", "NO_COLOR": "1", **agent["env"]}
     started = (lambda: on_call(account)) if on_call else None
     text = ""
     if agent["cli"] == "muse":
+        env = ai_runner.cli_env(agent)
         agent = dict(agent, model=model)
         tmp = tempfile.mkdtemp()
         try:
@@ -137,7 +137,7 @@ def execute(account, prompt, timeout, workdir, model="", on_call=None, before_ca
         def invoke(active):
             answer = workdir / ANSWER_FILE
             _remove(answer)
-            current = {"CI":"1","NO_COLOR":"1",**active["env"]}
+            current = ai_runner.cli_env(active)
             callback = (lambda: on_call(active.get("account",account))) if on_call else None
             code, output, error, elapsed = ai_runner.run_cmd(
                 cli_args(active,workdir,answer),workdir,timeout=timeout,env=current,
