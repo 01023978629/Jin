@@ -7,6 +7,9 @@ Jin 웹 UI 의 'AI 비서실'(#office) 탭과 /api/ai-office* API 가 함께 쓰
   · 저장: data/ai_office.json (UTF-8, 임시 파일에 쓴 뒤 os.replace 로 바꿔치기 — 쓰다 죽어도 원본이 남습니다)
   · 파일이 없으면 2026-12-21 기준 팀 구성 · 할 일 · 협업 담당자 기본 시드로 시작합니다.
   · 팀(lead, A~F)과 할 일마다 협업 담당자(assignee)와 분담 대화/루프(channel)를 둡니다.
+  · 협업 스튜디오: studio_tasks(협업 작업 카드 — todo/doing/review/done) · studio_logs(협업 대화 로그)
+  · 피클 답장: pickle_replies(아리 · 레몬 · 피클3 중 누구에게 보낼 답장을 Jin 에 기록)
+  · 진행률: 보드(총괄 브리핑 + A~F 할 일) + 협업 작업을 가중 합산(done=1, review=0.75, doing=0.5, todo=0)
 
     python3 scripts/ai_office.py                  # 오늘 비서실 요약 (한글 콘솔에서도 안전)
     python3 scripts/ai_office.py --json           # 전체 상태 JSON
@@ -56,6 +59,29 @@ MAX_SUMMARY = 2000
 MAX_TITLE = 120
 MAX_POINTS = 30
 MAX_TODOS = 50
+
+# ── 협업 스튜디오 · 피클 답장 ───────────────────────────────────────────────
+STUDIO_STATUSES = ("todo", "doing", "review", "done")
+STUDIO_STATUS_WEIGHTS = {"done": 4, "review": 3, "doing": 2, "todo": 0}   # 1 · 0.75 · 0.5 · 0 을 4분율 정수로
+STUDIO_PRIORITIES = ("high", "normal")
+REPLY_PEOPLE = {
+    "ari": {"name": "아리", "handle": "@sagwa16"},
+    "lemon": {"name": "레몬", "handle": "@pikeul251"},
+    "pickle3": {"name": "피클3", "handle": "@pikeul314"},
+}
+REPLY_STATUSES = ("draft", "saved", "sent")
+MAX_STUDIO_TASKS = 100
+MAX_STUDIO_LOGS = 200
+MAX_REPLIES = 200
+MAX_STUDIO_TITLE = 200
+MAX_STUDIO_OWNER = 120
+MAX_STUDIO_NOTE = 500
+MAX_STUDIO_FROM = 120
+MAX_STUDIO_TEXT = 500
+MAX_REPLY_NAME = 80
+MAX_REPLY_HANDLE = 40
+MAX_REPLY_CONTEXT = 500
+MAX_REPLY_MESSAGE = 1000
 
 DATE_LOCK = threading.RLock()
 
@@ -208,6 +234,62 @@ def _seed_briefing(day):
     }
 
 
+def _seed_studio_tasks():
+    """협업 스튜디오 기본 작업 카드 — 2026-12-22 03:15 KST 미니앱 시드와 같습니다."""
+    return [
+        {"id": "st1", "title": "Jin PR #87·#92 (MCP·doc_convert) 최종 CI 4/4 통과",
+         "owner": "아리(@sagwa16)", "status": "done", "priority": "high", "due": "2026-12-22",
+         "note": "c0c2dd7·3d55a06 모두 테스트 및 CI 4/4 통과, 클로드 병합 대기"},
+        {"id": "st2", "title": "Jin PR #86·#88·#93 (paths·backup·heavy_queue) diff PR 완료",
+         "owner": "레몬(@pikeul251)", "status": "review", "priority": "high", "due": "2026-12-22",
+         "note": "3건 모두 CI 4/4 통과, 클로드 병합 대기"},
+        {"id": "st3", "title": "피클3 첫 [초안] PR (pickle3/error-log-edgecases) 착수",
+         "owner": "피클3(@pikeul314)", "status": "todo", "priority": "normal", "due": "2026-12-22",
+         "note": "error_log 경계 방어·테스트 과제 배정 후 회신 확인 중"},
+        {"id": "st4", "title": "레몬 오늘(12/22) GitHub 직접 로그인 전환 (lemon/ 브랜치)",
+         "owner": "대표님", "status": "todo", "priority": "normal", "due": "2026-12-22",
+         "note": "로그인 완료 후 diff 패치에서 직접 PR 방식으로 전환"},
+        {"id": "st5", "title": "만물웹 PR #295 (.dp-note CSS 보완) 및 #291~#294 병합",
+         "owner": "클로드", "status": "review", "priority": "high", "due": "2026-12-22",
+         "note": "수정타운 사례 + designs 8쪽 보강 (실측 SEO 90점)"},
+    ]
+
+
+def _seed_studio_logs(day=None):
+    day = day or _today_kst()
+    return [
+        {"id": "lg1", "from": "아리(@sagwa16)", "date": day,
+         "text": "Jin PR #87(c0c2dd7)·#92(3d55a06) CI 4/4 통과, #89·#90 리뷰 보완 커밋도 푸시 완료했습니다."},
+        {"id": "lg2", "from": "레몬(@pikeul251)", "date": day,
+         "text": "Jin PR #86·#88·#93(614a440) diff PR 완료, 합동 리뷰 이상 없음. 오늘 GitHub 직접 로그인 전환 예정입니다."},
+        {"id": "lg3", "from": "피클3(@pikeul314)", "date": day,
+         "text": "pickle3/error-log-edgecases 과제를 배정받았고, 착수 여부를 확인 중입니다."},
+        {"id": "lg4", "from": "피클", "date": day,
+         "text": "Jin PR #91(PC 진단) main(d471cbc) 머지 완료. 열린 PR 24건은 클로드 병합 대기입니다."},
+    ]
+
+
+def _seed_pickle_feedback():
+    """피클 최신 피드백(읽기용) — 미니앱이 쓰던 2026-12-22 03:12 회신을 그대로 둡니다."""
+    return [
+        {"who": "ari", "name": "아리", "handle": "@sagwa16", "at": "2026-12-22T03:12",
+         "inProgress": True, "source": "transcript",
+         "title": "2026-12-22 03:12 아리(@sagwa16) 비서와 담당자 분담·대기 작업 확인",
+         "summary": "현재 대기 중인 안건은 없고 새 독립 과제를 바로 진행할 수 있는 상태예요. 기존 열린 PR과 파일이 "
+                    "겹치지 않는 새 브랜치·새 Draft PR로 분리해 착수하면 된다고 회신했어요."},
+        {"who": "lemon", "name": "레몬", "handle": "@pikeul251", "at": "2026-12-22T03:12",
+         "inProgress": True, "source": "transcript",
+         "title": "2026-12-22 03:12 레몬(@pikeul251) 비서와 담당자 분담·대기 작업 확인",
+         "summary": "잔여 한도는 비서가 직접 조회할 수 없고 피클2 님 확인을 기다리는 중이에요. 30분 상시 루프는 어렵더라도 "
+                    "요청 단위 과제라면 diff 패치 방식으로 새 작업을 이어서 진행할 수 있다고 회신했어요."},
+        {"who": "pickle3", "name": "피클3", "handle": "@pikeul314", "at": "2026-12-22T03:12",
+         "inProgress": True, "source": "transcript",
+         "title": "2026-12-22 03:12 피클3(@pikeul314) 비서와 담당자 분담·대기 작업 확인",
+         "summary": "pickle3/error-log-edgecases 과제는 피클3 님 본인 확인을 기다리는 중이에요. 확인이 확정되는 대로 "
+                    "착수 계획과 PR 링크를 먼저 회신하겠다고 전했어요."},
+    ]
+
+
 def default_seed(today=None):
     """파일이 없을 때 처음 저장할 비서실 문서 — 깊은 복사로 내보내 시드가 바깥에서 바뀌지 않게 합니다."""
     day = today or _today_kst()
@@ -217,6 +299,10 @@ def default_seed(today=None):
         "updatedAt": _now_iso(),
         "briefing": _seed_briefing(day),
         "teams": _seed_teams(),
+        "studio_tasks": _seed_studio_tasks(),
+        "studio_logs": _seed_studio_logs(day),
+        "pickle_feedback": _seed_pickle_feedback(),
+        "pickle_replies": [],
     })
 
 
@@ -352,6 +438,141 @@ def _load_todos(items):
     return todos
 
 
+# ── 협업 스튜디오 · 피클 답장: 읽기용 정리 ─────────────────────────────────
+def _clean_date_or_empty(value):
+    """YYYY-MM-DD 이거나 빈 값. 잘못된 날짜는 빈 값으로 돌립니다(읽기용)."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    try:
+        return _date(cleaned)
+    except ValueError:
+        return ""
+
+
+def _clean_studio_task(item, fallback_id):
+    if not isinstance(item, dict):
+        return None
+    title = item.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    tid = item.get("id")
+    tid = tid.strip() if isinstance(tid, str) and tid.strip() else fallback_id
+    owner = item.get("owner")
+    owner = owner.strip()[:MAX_STUDIO_OWNER] if isinstance(owner, str) and owner.strip() else DEFAULT_ASSIGNEE
+    status = item.get("status")
+    status = status if status in STUDIO_STATUSES else "todo"
+    priority = item.get("priority")
+    priority = priority if priority in STUDIO_PRIORITIES else "normal"
+    note = item.get("note")
+    note = note.strip()[:MAX_STUDIO_NOTE] if isinstance(note, str) else ""
+    return {
+        "id": tid,
+        "title": title.strip()[:MAX_STUDIO_TITLE],
+        "owner": owner,
+        "status": status,
+        "priority": priority,
+        "due": _clean_date_or_empty(item.get("due")),
+        "note": note,
+    }
+
+
+def _load_studio_tasks(items):
+    tasks = []
+    for i, item in enumerate(items if isinstance(items, list) else []):
+        task = _clean_studio_task(item, "st%d" % (i + 1))
+        if task is not None and len(tasks) < MAX_STUDIO_TASKS:
+            tasks.append(task)
+    return tasks
+
+
+def _clean_studio_log(item, fallback_id, today=None):
+    if not isinstance(item, dict):
+        return None
+    text = item.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    lid = item.get("id")
+    lid = lid.strip() if isinstance(lid, str) and lid.strip() else fallback_id
+    sender = item.get("from")
+    sender = sender.strip()[:MAX_STUDIO_FROM] if isinstance(sender, str) and sender.strip() else "피클"
+    date = _clean_date_or_empty(item.get("date")) or (today or _today_kst())
+    return {"id": lid, "from": sender, "date": date, "text": text.strip()[:MAX_STUDIO_TEXT]}
+
+
+def _load_studio_logs(items, today=None):
+    logs = []
+    for i, item in enumerate(items if isinstance(items, list) else []):
+        log = _clean_studio_log(item, "lg%d" % (i + 1), today)
+        if log is not None and len(logs) < MAX_STUDIO_LOGS:
+            logs.append(log)
+    return logs
+
+
+def _clean_context(value):
+    """답장 근거는 짧은 글 또는 {at, title, summary} 객체 — 한 줄 글(500자 이내)로 맞춥니다."""
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        parts = []
+        for key in ("at", "title", "summary"):
+            part = value.get(key)
+            if isinstance(part, str) and part.strip():
+                parts.append(part.strip())
+        return " · ".join(parts)[:MAX_REPLY_CONTEXT]
+    if isinstance(value, str):
+        return value.strip()[:MAX_REPLY_CONTEXT]
+    raise ValueError("답장 근거(context)는 문자열이어야 합니다")
+
+
+def _clean_reply(item, fallback_id):
+    if not isinstance(item, dict):
+        return None
+    message = item.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return None
+    who = item.get("who")
+    who = who.strip()[:30] if isinstance(who, str) and who.strip() else ""
+    if not who:
+        return None
+    info = REPLY_PEOPLE.get(who, {})
+    name = item.get("name")
+    name = name.strip()[:MAX_REPLY_NAME] if isinstance(name, str) and name.strip() else info.get("name", who)
+    handle = item.get("handle")
+    handle = handle.strip()[:MAX_REPLY_HANDLE] if isinstance(handle, str) and handle.strip() else info.get("handle", "")
+    rid = item.get("id")
+    rid = rid.strip() if isinstance(rid, str) and rid.strip() else fallback_id
+    try:
+        context = _clean_context(item.get("context"))
+    except ValueError:
+        context = ""
+    created = item.get("createdAt")
+    created = created.strip()[:40] if isinstance(created, str) and created.strip() else _now_iso()
+    status = item.get("status")
+    status = status if status in REPLY_STATUSES else "saved"
+    return {
+        "id": rid,
+        "who": who,
+        "name": name,
+        "handle": handle,
+        "context": context,
+        "message": message.strip()[:MAX_REPLY_MESSAGE],
+        "createdAt": created,
+        "status": status,
+    }
+
+
+def _load_replies(items):
+    replies = []
+    for i, item in enumerate(items if isinstance(items, list) else []):
+        reply = _clean_reply(item, "rp%d" % (i + 1))
+        if reply is not None and len(replies) < MAX_REPLIES:
+            replies.append(reply)
+    return replies
+
+
 def _normalize(raw, today=None):
     """저장 파일을 지금 형식으로 맞춥니다 — 빠진 팀·칸은 시드에서 채웁니다(지운 기록이 생기지 않게)."""
     seed = default_seed(today)
@@ -403,6 +624,28 @@ def _normalize(raw, today=None):
         if isinstance(raw_team.get("todos"), list):
             team["todos"] = _load_todos(raw_team["todos"])
         doc["teams"][key] = team
+    # 협업 스튜디오 · 피클 답장 — 예전 파일(이 칸이 없음)에는 시드로 채웁니다.
+    # 빈 목록([])은 사용자가 지운 상태이므로 그대로 둡니다.
+    if isinstance(raw.get("studio_tasks"), list):
+        doc["studio_tasks"] = _load_studio_tasks(raw["studio_tasks"])
+    else:
+        doc["studio_tasks"] = copy.deepcopy(seed["studio_tasks"])
+    if isinstance(raw.get("studio_logs"), list):
+        doc["studio_logs"] = _load_studio_logs(raw["studio_logs"], today)
+    else:
+        doc["studio_logs"] = copy.deepcopy(seed["studio_logs"])
+    if isinstance(raw.get("pickle_feedback"), list):
+        feedback = []
+        for fb in raw["pickle_feedback"]:
+            if isinstance(fb, dict) and isinstance(fb.get("who"), str) and fb.get("who").strip():
+                feedback.append(copy.deepcopy(fb))
+        doc["pickle_feedback"] = feedback[:10] if feedback else copy.deepcopy(seed["pickle_feedback"])
+    else:
+        doc["pickle_feedback"] = copy.deepcopy(seed["pickle_feedback"])
+    if isinstance(raw.get("pickle_replies"), list):
+        doc["pickle_replies"] = _load_replies(raw["pickle_replies"])
+    else:
+        doc["pickle_replies"] = copy.deepcopy(seed["pickle_replies"])
     return doc
 
 
@@ -412,6 +655,87 @@ def _stats(doc):
     total = len(todos) + len(brief)
     done = sum(1 for todo in todos + brief if todo.get("done"))
     return {"teams": len(TEAM_KEYS), "todos": total, "done": done, "open": total - done}
+
+
+def _round_half_up(numer, denom):
+    """반올림(%) — 화면(Math.round)과 같은 결과가 나오게 정수로 계산합니다."""
+    if denom <= 0:
+        return 0
+    return (numer * 200 + denom) // (2 * denom)
+
+
+def _board_rows(doc):
+    """보드 할 일 — 총괄 브리핑 할 일 + 팀(lead, A~F) 할 일."""
+    rows = []
+    for todo in (doc["briefing"].get("todos") or []):
+        rows.append(("brief", todo))
+    for key in TEAM_KEYS:
+        for todo in doc["teams"][key].get("todos", []):
+            rows.append((key, todo))
+    return rows
+
+
+def progress_stats(doc):
+    """종합 진행률 — 보드 완료 + 협업 작업 가중(done 1 · review 0.75 · doing 0.5 · todo 0).
+
+    화면의 실시간 재계산과 같은 공식입니다. 반올림은 4분율 정수로 계산합니다.
+    """
+    rows = _board_rows(doc)
+    board_total = len(rows)
+    board_done = sum(1 for _, todo in rows if todo.get("done"))
+    counts = {key: 0 for key in STUDIO_STATUSES}
+    for task in doc.get("studio_tasks") or []:
+        key = task.get("status") if task.get("status") in STUDIO_STATUSES else "todo"
+        counts[key] += 1
+    studio_total = sum(counts.values())
+    studio_quarters = sum(STUDIO_STATUS_WEIGHTS[key] * counts[key] for key in STUDIO_STATUSES)
+    studio_weighted = studio_quarters / 4.0
+    total = board_total + studio_total
+    done_quarters = board_done * 4 + studio_quarters
+    pct = _round_half_up(done_quarters, total * 4)
+
+    team_pct = {}
+    for key in TEAM_KEYS:
+        if key == "lead":
+            n, d = board_total, board_done
+        else:
+            todos = doc["teams"][key].get("todos", [])
+            n = len(todos)
+            d = sum(1 for todo in todos if todo.get("done"))
+        team_pct[key] = {"done": d, "total": n, "pct": _round_half_up(d, n)}
+
+    approvals = []
+    for key, todo in rows:
+        if todo.get("done") or not matches_assignee(todo.get("assignee"), "대표님"):
+            continue
+        if key == "brief":
+            tag, field = "총괄 브리핑", "ops"
+        else:
+            tag = doc["teams"][key].get("name") or TEAM_LABELS.get(key, key)
+            field = "ops" if key in ("B", "D", "E", "F") else "dev"
+        approvals.append({"tag": tag, "text": todo.get("text", ""), "field": field, "kind": "todo", "team": key})
+    for task in doc.get("studio_tasks") or []:
+        if task.get("status") != "done" and matches_assignee(task.get("owner"), "대표님"):
+            approvals.append({"tag": "협업 스튜디오", "text": task.get("title", ""), "field": "collab",
+                             "kind": "studio", "team": task.get("id", "")})
+
+    return {
+        "pct": pct,
+        "total": total,
+        "done": board_done + counts["done"],
+        "active": counts["review"] + counts["doing"],
+        "wait": (board_total - board_done) + counts["todo"],
+        "board": {"done": board_done, "total": board_total, "pct": _round_half_up(board_done, board_total)},
+        "studio": {
+            "done": counts["done"], "review": counts["review"], "doing": counts["doing"], "todo": counts["todo"],
+            "total": studio_total, "weighted": studio_weighted,
+            "pct": _round_half_up(studio_quarters, studio_total * 4),
+        },
+        "teams": team_pct,
+        "approvals": approvals,
+        "approvalCount": len(approvals),
+        "weights": {"done": 1, "review": 0.75, "doing": 0.5, "todo": 0},
+    }
 
 
 def public_state(doc):
@@ -425,8 +749,17 @@ def public_state(doc):
         "teams": copy.deepcopy(doc["teams"]),
         "teamOrder": list(TEAM_KEYS),
         "assignees": list(ASSIGNEE_PRESETS),
+        "studioTasks": copy.deepcopy(doc.get("studio_tasks") or []),
+        "studioLogs": copy.deepcopy(doc.get("studio_logs") or []),
+        "pickleFeedback": copy.deepcopy(doc.get("pickle_feedback") or []),
+        "pickleReplies": copy.deepcopy(doc.get("pickle_replies") or []),
+        "studioStatuses": list(STUDIO_STATUSES),
+        "studioPriorities": list(STUDIO_PRIORITIES),
+        "replyPeople": copy.deepcopy(REPLY_PEOPLE),
+        "replyStatuses": list(REPLY_STATUSES),
     }
     state["stats"] = _stats(doc)
+    state["progress"] = progress_stats(doc)
     return state
 
 
@@ -672,6 +1005,284 @@ def update_briefing(title=None, summary=None, points=None, todos=None,
     return _mutate(data_dir, change)
 
 
+# ── 협업 스튜디오 · 피클 답장: 바꾸기 ─────────────────────────────────────
+def _next_id(prefix, items):
+    used = set()
+    highest = 0
+    for item in items:
+        iid = str(item.get("id") or "")
+        used.add(iid)
+        match = re.fullmatch(re.escape(prefix) + r"(\d+)", iid)
+        if match:
+            highest = max(highest, int(match.group(1)))
+    n = highest + 1
+    while "%s%d" % (prefix, n) in used:
+        n += 1
+    return "%s%d" % (prefix, n)
+
+
+def _studio_title(value):
+    return _text(value, "협업 작업 제목", required=True, max_len=MAX_STUDIO_TITLE)
+
+
+def _studio_owner(value):
+    if value is None:
+        return DEFAULT_ASSIGNEE
+    if not isinstance(value, str):
+        raise ValueError("담당자은(는) 문자열이어야 합니다")
+    cleaned = value.strip()
+    if not cleaned:
+        return DEFAULT_ASSIGNEE
+    if len(cleaned) > MAX_STUDIO_OWNER:
+        raise ValueError("담당자은(는) %d자까지 적을 수 있습니다" % MAX_STUDIO_OWNER)
+    return cleaned
+
+
+def _studio_status(value, *, default="todo"):
+    if value is None:
+        return default
+    if not isinstance(value, str) or value.strip() not in STUDIO_STATUSES:
+        raise ValueError("상태는 todo · doing · review · done 중 하나여야 합니다")
+    return value.strip()
+
+
+def _studio_priority(value):
+    if value is None:
+        return "normal"
+    if not isinstance(value, str) or value.strip() not in STUDIO_PRIORITIES:
+        raise ValueError("우선순위는 high · normal 중 하나여야 합니다")
+    return value.strip()
+
+
+def _studio_due(value, *, default=""):
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError("날짜는 YYYY-MM-DD 문자열이어야 합니다")
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    return _date(cleaned)
+
+
+def _studio_note(value):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("진행 메모은(는) 문자열이어야 합니다")
+    cleaned = value.strip()
+    if len(cleaned) > MAX_STUDIO_NOTE:
+        raise ValueError("진행 메모은(는) %d자까지 적을 수 있습니다" % MAX_STUDIO_NOTE)
+    return cleaned
+
+
+def _task_id(task_id):
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ValueError("협업 작업 번호를 정해 주세요")
+    return task_id.strip()
+
+
+def add_studio_task(title, owner=None, status="todo", priority="normal", due="", note="", data_dir=None):
+    """협업 스튜디오에 새 작업 카드를 맨 앞에 더합니다."""
+    cleaned_title = _studio_title(title)
+    cleaned_owner = _studio_owner(owner)
+    cleaned_status = _studio_status(status, default="todo")
+    cleaned_priority = _studio_priority(priority)
+    cleaned_due = _studio_due(due)
+    cleaned_note = _studio_note(note)
+
+    def change(doc):
+        tasks = doc["studio_tasks"]
+        if len(tasks) >= MAX_STUDIO_TASKS:
+            raise ValueError("협업 작업은 %d개까지 둘 수 있습니다" % MAX_STUDIO_TASKS)
+        tasks.insert(0, {
+            "id": _next_id("st", tasks),
+            "title": cleaned_title,
+            "owner": cleaned_owner,
+            "status": cleaned_status,
+            "priority": cleaned_priority,
+            "due": cleaned_due,
+            "note": cleaned_note,
+        })
+
+    return _mutate(data_dir, change)
+
+
+def update_studio_task(task_id, title=None, owner=None, status=None, priority=None,
+                       due=None, note=None, data_dir=None):
+    """협업 작업의 제목 · 담당 · 상태 · 우선순위 · 날짜 · 메모를 고칩니다."""
+    tid = _task_id(task_id)
+    patch = {}
+    if title is not None:
+        patch["title"] = _studio_title(title)
+    if owner is not None:
+        patch["owner"] = _studio_owner(owner)
+    if status is not None:
+        patch["status"] = _studio_status(status)
+    if priority is not None:
+        patch["priority"] = _studio_priority(priority)
+    if due is not None:
+        patch["due"] = _studio_due(due)
+    if note is not None:
+        patch["note"] = _studio_note(note)
+    if not patch:
+        raise ValueError("바꿀 협업 작업 내용을 골라 주세요")
+
+    def change(doc):
+        for task in doc["studio_tasks"]:
+            if task.get("id") == tid:
+                task.update(patch)
+                return
+        raise OfficeNotFound("없는 협업 작업입니다: %s" % tid)
+
+    return _mutate(data_dir, change)
+
+
+def delete_studio_task(task_id, data_dir=None):
+    """협업 작업 하나를 지웁니다."""
+    tid = _task_id(task_id)
+
+    def change(doc):
+        tasks = doc["studio_tasks"]
+        for i, task in enumerate(tasks):
+            if task.get("id") == tid:
+                tasks.pop(i)
+                return
+        raise OfficeNotFound("없는 협업 작업입니다: %s" % tid)
+
+    return _mutate(data_dir, change)
+
+
+def add_studio_log(text, from_=None, date=None, data_dir=None):
+    """협업 대화 로그를 맨 앞에 기록합니다."""
+    cleaned_text = _text(text, "협업 로그 내용", required=True, max_len=MAX_STUDIO_TEXT)
+    if from_ is None:
+        cleaned_from = "피클"
+    else:
+        cleaned_from = _text(from_, "기록한 사람", required=True, max_len=MAX_STUDIO_FROM)
+    cleaned_date = _date(date) if date is not None else _today_kst()
+
+    def change(doc):
+        logs = doc["studio_logs"]
+        logs.insert(0, {
+            "id": _next_id("lg", logs),
+            "from": cleaned_from,
+            "date": cleaned_date,
+            "text": cleaned_text,
+        })
+        if len(logs) > MAX_STUDIO_LOGS:
+            del logs[MAX_STUDIO_LOGS:]
+
+    return _mutate(data_dir, change)
+
+
+def delete_studio_log(log_id, data_dir=None):
+    """협업 로그 한 줄을 지웁니다."""
+    lid = _task_id(log_id)
+
+    def change(doc):
+        logs = doc["studio_logs"]
+        for i, log in enumerate(logs):
+            if log.get("id") == lid:
+                logs.pop(i)
+                return
+        raise OfficeNotFound("없는 협업 로그입니다: %s" % lid)
+
+    return _mutate(data_dir, change)
+
+
+def _reply_who(value):
+    if not isinstance(value, str) or value.strip() not in REPLY_PEOPLE:
+        raise ValueError("답장 대상은 ari(아리) · lemon(레몬) · pickle3(피클3) 중 하나여야 합니다")
+    return value.strip()
+
+
+def _reply_status(value, *, default="saved"):
+    if value is None:
+        return default
+    if not isinstance(value, str) or value.strip() not in REPLY_STATUSES:
+        raise ValueError("답장 상태는 draft · saved · sent 중 하나여야 합니다")
+    return value.strip()
+
+
+def _reply_message(value):
+    return _text(value, "답장 내용", required=True, max_len=MAX_REPLY_MESSAGE)
+
+
+def _reply_id(reply_id):
+    if not isinstance(reply_id, str) or not reply_id.strip():
+        raise ValueError("답장 번호를 정해 주세요")
+    return reply_id.strip()
+
+
+def add_pickle_reply(who, message, name=None, handle=None, context=None, status=None, data_dir=None):
+    """피클(아리 · 레몬 · 피클3)에게 보낼 대표님 답장을 Jin 에 기록합니다."""
+    cleaned_who = _reply_who(who)
+    info = REPLY_PEOPLE[cleaned_who]
+    cleaned_message = _reply_message(message)
+    cleaned_name = _text(name, "이름", required=True, max_len=MAX_REPLY_NAME) if name is not None else info["name"]
+    cleaned_handle = (_text(handle, "핸들", required=True, max_len=MAX_REPLY_HANDLE)
+                      if handle is not None else info["handle"])
+    cleaned_context = _clean_context(context)
+    cleaned_status = _reply_status(status)
+    created = _now_iso()
+
+    def change(doc):
+        replies = doc["pickle_replies"]
+        replies.insert(0, {
+            "id": _next_id("rp", replies),
+            "who": cleaned_who,
+            "name": cleaned_name,
+            "handle": cleaned_handle,
+            "context": cleaned_context,
+            "message": cleaned_message,
+            "createdAt": created,
+            "status": cleaned_status,
+        })
+        if len(replies) > MAX_REPLIES:
+            del replies[MAX_REPLIES:]
+
+    return _mutate(data_dir, change)
+
+
+def update_pickle_reply(reply_id, message=None, status=None, context=None, data_dir=None):
+    """기록한 피클 답장의 내용 · 상태 · 근거를 고칩니다."""
+    rid = _reply_id(reply_id)
+    patch = {}
+    if message is not None:
+        patch["message"] = _reply_message(message)
+    if status is not None:
+        patch["status"] = _reply_status(status)
+    if context is not None:
+        patch["context"] = _clean_context(context)
+    if not patch:
+        raise ValueError("바꿀 답장 내용을 골라 주세요")
+
+    def change(doc):
+        for reply in doc["pickle_replies"]:
+            if reply.get("id") == rid:
+                reply.update(patch)
+                return
+        raise OfficeNotFound("없는 답장입니다: %s" % rid)
+
+    return _mutate(data_dir, change)
+
+
+def delete_pickle_reply(reply_id, data_dir=None):
+    """기록한 피클 답장 하나를 지웁니다."""
+    rid = _reply_id(reply_id)
+
+    def change(doc):
+        replies = doc["pickle_replies"]
+        for i, reply in enumerate(replies):
+            if reply.get("id") == rid:
+                replies.pop(i)
+                return
+        raise OfficeNotFound("없는 답장입니다: %s" % rid)
+
+    return _mutate(data_dir, change)
+
+
 # ── CLI ────────────────────────────────────────────────────────────────────
 def _emit(text):
     """cp949 콘솔 · pythonw 에서도 멈추지 않게 출력합니다 (server.py 의 say 와 같은 방식)."""
@@ -703,6 +1314,12 @@ def summary_text(state):
         lines.append("%s %s [%s] 담당 %s · 대화 %s · 남은 할 일 %d건" % (
             TEAM_LABELS.get(key, key), team["name"], team["status"],
             team["assignee"], team["channel"] or "-", open_n))
+    prog = state.get("progress") or {}
+    studio = prog.get("studio") or {}
+    lines.append("종합 진행률 %d%% · 보드 %d/%d · 협업 스튜디오 %d건(완료 %d · 검토 %d · 진행 %d · 대기 %d) · 대표 승인 대기 %d건 · 피클 답장 %d건" % (
+        prog.get("pct", 0), (prog.get("board") or {}).get("done", 0), (prog.get("board") or {}).get("total", 0),
+        studio.get("total", 0), studio.get("done", 0), studio.get("review", 0), studio.get("doing", 0),
+        studio.get("todo", 0), prog.get("approvalCount", 0), len(state.get("pickleReplies") or [])))
     return "\n".join(lines)
 
 
