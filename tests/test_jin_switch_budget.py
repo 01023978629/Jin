@@ -4,7 +4,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import server
 from scripts import ai_runner as runner
 
@@ -13,13 +13,78 @@ meter = runner.claude_meter
 
 
 class SwitchTest(unittest.TestCase):
-    def choose(self, outputs):
+    ok = (0, "ok", "", 1)
+    limit = (1, "", "ERROR: You've hit your usage limit. Try again", 1)
+
+    def choose(self, outputs, first="codex", first_agent=None):
+        self.resolved = []
+        self.invoked = []
+        self.paid = Mock(return_value=(0, "paid", "", 1))
+
         def lookup(name):
-            return dict(name=name, ready=name in outputs, reason="로그인 필요")
-        return switch.choose("codex",lookup, lambda a: outputs[a["name"]],lambda: (0,"paid","",1))
+            self.resolved.append(name)
+            return dict(name=name, ready=name in outputs, reason=name + " 로그인 필요")
+
+        def invoke(agent):
+            self.invoked.append(agent["name"])
+            return outputs[agent["name"]]
+
+        return switch.choose(first, lookup, invoke, self.paid, first_agent=first_agent)
+
+    def test_unready_assignment_uses_first_ready_subscription(self):
+        agent = dict(ready=False, reason="코덱스3 로그인 안 됨")
+        choice = self.choose(dict(claude=self.ok, codex=self.ok), "codex3", agent)
+        self.assertEqual(choice, ("claude", self.ok, [], {"codex3": agent["reason"]}))
+        self.assertEqual(self.resolved, ["claude"])
+        self.assertEqual(self.invoked, ["claude"])
+        self.paid.assert_not_called()
+
+    def test_all_unready_returns_original_reason_without_invoking_anyone(self):
+        name, result, hits, skipped = self.choose({}, "codex2")
+        self.assertEqual((name, result), ("codex2", (126, "", "codex2 로그인 필요", 0)))
+        self.assertEqual(self.resolved, ["codex2", "claude", "codex", "codex3"])
+        self.assertEqual(skipped, {a: a + " 로그인 필요" for a in self.resolved})
+        self.assertEqual((hits, self.invoked), ([], []))
+        self.paid.assert_not_called()
+
+    def test_unready_and_exhausted_are_distinct_and_do_not_block_later_accounts(self):
+        name, result, hits, skipped = self.choose(dict(claude=self.limit, codex2=self.ok), "codex3")
+        self.assertEqual((name, result, hits), ("codex2", self.ok, ["claude"]))
+        self.assertEqual(skipped, {"codex3": "codex3 로그인 필요", "codex": "codex 로그인 필요"})
+        self.assertEqual(self.invoked, ["claude", "codex2"])
+        self.paid.assert_not_called()
+
+    def test_missing_primary_subscription_cannot_unlock_paid_route(self):
+        for missing in ("claude", "codex"):
+            with self.subTest(missing=missing):
+                others = {a: self.limit for a in switch.SUBS if a != missing}
+                name, result, hits, skipped = self.choose(others, missing)
+                self.assertEqual((name, result), (missing, (126, "", skipped[missing], 0)))
+                self.assertEqual(hits, list(others))
+                self.assertEqual(self.invoked, hits)
+                self.paid.assert_not_called()
+
+    def test_both_primary_limits_still_allow_paid_route_after_skips(self):
+        name, result, hits, skipped = self.choose(dict(claude=self.limit, codex=self.limit), "codex3")
+        self.assertEqual((name, result, hits), ("claude-api", self.paid.return_value, ["claude", "codex"]))
+        self.assertEqual(list(skipped), ["codex3", "codex2"])
+        self.paid.assert_called_once_with()
+
+    def test_last_limit_is_not_attributed_to_a_skipped_account(self):
+        name, result, hits, skipped = self.choose(dict(codex=self.limit, codex2=self.limit))
+        self.assertEqual((name, result, hits), ("codex2", self.limit, ["codex", "codex2"]))
+        self.assertEqual(list(skipped), ["claude", "codex3"])
+        self.paid.assert_not_called()
+
+    def test_ordinary_error_on_replacement_stops_without_retrying(self):
+        error = (1, "", "Network error", 1)
+        choice = self.choose(dict(claude=error, codex=self.ok), "codex3")
+        self.assertEqual(choice, ("claude", error, [], {"codex3": "codex3 로그인 필요"}))
+        self.assertEqual(self.invoked, ["claude"])
+        self.paid.assert_not_called()
 
     def test_exhaustion(self):
-        c = (1,"","ERROR: You've hit your usage limit. Try again",1)
+        c = self.limit
         a = (1,"You've hit your session limit · resets 5pm","",1)
         self.assertEqual(self.choose(dict(claude=a,codex=c,codex2=c))[0],"claude-api")
         self.assertEqual(self.choose(dict(claude=a,codex=c,codex2=(0,"ok","",1)))[0],"codex2")

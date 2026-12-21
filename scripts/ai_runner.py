@@ -34,13 +34,12 @@ import argparse
 import codecs
 import io
 from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 import threading
 import json
 import os
 import re
-from contextlib import nullcontext
 import shutil
 import subprocess
 import sys
@@ -1116,9 +1115,27 @@ def paid_run(path, prompt, timeout, room=False):
         return rc, out.replace(gate.token,"[redacted]").replace(key,"[redacted]"), "", ms
 
 
+def masked_skip_reasons(skipped, path):
+    """만들기와 작업방 기록에 남길 계정별 준비 실패 사유입니다."""
+    return {name: mask_text(mask_repo_paths(reason, path)) for name, reason in skipped.items()}
+
+
+def subscription_note(hits, skipped):
+    """교대 사유를 구분하고, 유료 경로 앞에는 실제 한도 소진 계정을 표시합니다."""
+    parts = []
+    if skipped:
+        parts.append("준비 안 됨")
+        for name, reason in skipped.items():
+            label = AGENT_ACCOUNTS[name]["label"]
+            parts.append(reason if reason.startswith(label) else "[%s] %s" % (label, reason))
+    if hits:
+        parts.append("한도 소진 · " + " → ".join(hits))
+    return " · ".join(parts)
+
+
 def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None, allow_live=False,
                account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, cli_slot=nullcontext):
-    """1 · 만들기 — 허용되고 배정된 계정이 준비되면 CLI 를 부르고, 아니면 점검 대상을 준비합니다.
+    """1 · 만들기 — 실행이 허용되면 배정된 구독 계정부터 준비된 계정을 찾습니다.
 
     allow_live 는 설정 화면의 '실제 AI 실행 허용'(기본 꺼짐)입니다. 꺼져 있으면 CLI 를 부르지 않아
     구독 사용량을 쓰지 않습니다 (테스트 · 자동 루프에서 모르게 실행되는 일을 막습니다)."""
@@ -1131,50 +1148,64 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
     cli_name = ""
     mode = "local-check"
     rc = 0
+    hits, skipped = [], {}
+    handoff = ""
     agent = resolve_agent(account) if allow_live and account != "muse" else None
-    if agent and not agent["ready"] and account in ("codex2","codex3") and resolve_agent("codex")["ready"]:
-        account = "codex"
-        agent = resolve_agent(account)
-        label = agent["label"]
-        stdout_parts.append("추가 코덱스 로그인 없음 · 코덱스1 사용")
-    if agent and agent["ready"] and agent.get("cli"):
-        mode = "live-cli"
-        cli_name = agent["cli"]
+    if agent and (account in jin_switch.SUBS or (agent["ready"] and agent.get("cli"))):
         prompt = _loop_prompt(text, repo, round_no, prev_issues)
-        with cli_slot():
+        last_agent = None
+        # 처음 실행할 때만 자리를 얻고, 교대 중에는 같은 자리를 유지합니다.
+        with ExitStack() as stack:
             def invoke(active):
+                nonlocal last_agent
+                if last_agent is None:
+                    stack.enter_context(cli_slot())
+                last_agent = active
                 _call_pause(pause_check, "계정 전환 확인")
                 env = {"PYTHONDONTWRITEBYTECODE": "1", **cli_env(active)}
-                return run_cmd(cli_args(active,path), path, timeout=timeout, env=env, input_text=prompt)
+                return run_cmd(cli_args(active, path), path, timeout=timeout, env=env, input_text=prompt)
 
             def api():
+                if last_agent is None:
+                    stack.enter_context(cli_slot())
                 _call_pause(pause_check, "API 예산 확인")
-                return paid_run(path,prompt,timeout)
+                return paid_run(path, prompt, timeout)
 
             if account in jin_switch.SUBS:
-                account, result, hits = jin_switch.choose(account, resolve_agent, invoke, api, first_agent=agent)
-                if hits:
-                    label = AGENT_ACCOUNTS[account]["label"]
-                    agent = resolve_agent(account)
-                    cli_name = agent["cli"]
-                    stdout_parts.append("한도 소진 · " + " → ".join(hits + [account]))
-                rc,out,err,ms = result
-                if rc and account != "claude-api" and not _stop_reason(rc,err):
-                    rc,err = 126, "구독 실행 중단 · " + label + " 로그인 또는 실행 오류 · API 미사용"
+                account, result, hits, skipped = jin_switch.choose(
+                    account, resolve_agent, invoke, api, first_agent=agent)
+                label = AGENT_ACCOUNTS[account]["label"]
+                skipped = masked_skip_reasons(skipped, path)
+                if hits or skipped:
+                    note = subscription_note(hits, skipped)
+                    if account not in skipped and account not in hits:
+                        handoff = note + " → "
+                        note = handoff + (account if hits else label)
+                    stdout_parts.append(note)
+                rc, out, err, ms = result
+                if account in skipped:
+                    err = "구독 실행 중단 · " + skipped[account] + " · API 미사용"
+                elif account in hits:
+                    rc, err = 126, "구독 실행 중단 · " + label + " 한도 소진 · API 미사용"
+                elif rc and account != "claude-api" and not _stop_reason(rc, err):
+                    rc, err = 126, "구독 실행 중단 · " + label + " 로그인 또는 실행 오류 · API 미사용"
             elif account == "claude-api":
-                rc,out,err,ms = api()
+                rc, out, err, ms = api()
             else:
-                rc,out,err,ms = invoke(agent)
+                rc, out, err, ms = invoke(agent)
         # CLI 출력에 로그인 경로가 있어도 실행 기록에는 남기지 않습니다.
-        home = agent["env"].get("CODEX_HOME")
+        home = last_agent["env"].get("CODEX_HOME") if last_agent else None
         if home:
             pattern = re.compile(r"[\\/]".join(map(re.escape, re.split(r"[\\/]", home))),
                                  re.IGNORECASE if os.name == "nt" else 0)
             out = pattern.sub("<home>", out)
             err = pattern.sub("<home>", err)
         out, err = tail(mask_text(mask_repo_paths(out, path))), tail(mask_text(mask_repo_paths(err, path)))
-        stdout_parts.append("[%s 비대화형 실행 · 라운드 %d] %s\n%s" % (
-            cli_name, round_no, "성공" if rc == 0 else "종료코드 %d" % rc, out))
+        if account not in skipped:
+            mode = "live-cli"
+            cli_name = AGENT_ACCOUNTS[account]["cli"]
+            stdout_parts.append("[%s 비대화형 실행 · 라운드 %d] %s\n%s" % (
+                cli_name, round_no, "성공" if rc == 0 else "종료코드 %d" % rc, out))
         if err:
             stderr_parts.append(err)
     elif agent and account == "claude-api":
@@ -1193,7 +1224,7 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
         summary = "\n\n".join(stderr_parts)
     elif mode == "live-cli":
         summary = "만들기 · %s(%s) · %s · %.1f초" % (
-            label, cli_name, "성공" if rc == 0 else "종료코드 %d" % rc, ms / 1000)
+            handoff + label, cli_name, "성공" if rc == 0 else "종료코드 %d" % rc, ms / 1000)
     else:
         summary = "만들기 · local-check · 점검 대상 %d개 파일 · %s" % (
             len(py_files), ("변경 %d개" % len(snap["changed"])) if snap["changed"] else "변경 없음(clean)")
@@ -1204,6 +1235,8 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
         "mode": mode,
         "account": account,
         "accountLabel": label,
+        "hits": hits,
+        "skipped": skipped,
         "cli": cli_name,
         "timeoutSec": timeout,
         "exitCode": rc,

@@ -109,16 +109,17 @@ def _clean_prompt(tmp):
 
 
 def execute(account, prompt, timeout, workdir, model="", on_call=None, before_call=None):
-    """CLI 를 한 번 부릅니다. {"ok", "text", "reason", "ms", "label"} 를 돌려줍니다."""
+    """답과 실행 계정을 돌려주고, 구독 계정의 한도 소진과 준비 실패를 구분합니다."""
     agent = ai_runner.resolve_agent(account)
     label = agent["label"]
-    if not agent["ready"]:
+    cli = agent.get("cli", "")
+    details = {}
+    if not agent["ready"] and account not in ai_runner.jin_switch.SUBS:
         return {"ok": False, "text": "", "reason": agent.get("reason", ""), "ms": 0, "label": label, "unavailable": True}
     workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
-    started = (lambda: on_call(account)) if on_call else None
-    text = ""
-    if agent["cli"] == "muse":
+    if cli == "muse":
+        workdir.mkdir(parents=True, exist_ok=True)
+        started = (lambda: on_call(account)) if on_call else None
         env = ai_runner.cli_env(agent)
         agent = dict(agent, model=model)
         tmp = tempfile.mkdtemp()
@@ -135,6 +136,7 @@ def execute(account, prompt, timeout, workdir, model="", on_call=None, before_ca
             _clean_prompt(tmp)
     elif account in ai_runner.jin_switch.SUBS:
         def invoke(active):
+            workdir.mkdir(parents=True, exist_ok=True)
             answer = workdir / ANSWER_FILE
             _remove(answer)
             current = ai_runner.cli_env(active)
@@ -147,31 +149,39 @@ def execute(account, prompt, timeout, workdir, model="", on_call=None, before_ca
             _remove(answer)
             return code,output,error,elapsed
 
-        chosen, result, hits = ai_runner.jin_switch.choose(account,ai_runner.resolve_agent,invoke,
+        chosen, result, hits, skipped = ai_runner.jin_switch.choose(
+            account, ai_runner.resolve_agent, invoke,
             lambda: ai_runner.paid_run(workdir, prompt, timeout, room=True), first_agent=agent)
-        rc,out,err,ms = result
-        if hits:
+        skipped = ai_runner.masked_skip_reasons(skipped, workdir)
+        details = {"account": chosen, "hits": hits, "skipped": skipped}
+        if chosen in skipped:
+            return {"ok": False, "text": "", "reason": skipped[chosen], "ms": 0, "label": label,
+                    "unavailable": True, **details}
+        rc, out, err, ms = result
+        if chosen != account:
             label = ai_runner.AGENT_ACCOUNTS[chosen]["label"]
+            cli = ai_runner.AGENT_ACCOUNTS[chosen]["cli"]
         out = out[:rooms.MAX_TEXT]
     else:
         return {"ok":False,"text":"","reason":"지원하지 않는 계정","ms":0,"label":label}
-    text = text or (out or "").strip()
+    text = (out or "").strip()
     if rc != 0:
         tail = ai_runner.mask_text(" ".join((err or out or "").split()))[-ERR_KEEP:]
         if ai_runner.is_stall(rc, err):
             reason = err
-        elif agent["cli"] == "muse" and rc in (1, 2, 130, 143):
+        elif cli == "muse" and rc in (1, 2, 130, 143):
             reason = "뮤즈 %s (종료코드 %d)" % ({1: "실행 실패", 2: "인자 오류", 130: "실행 취소", 143: "실행 중단"}[rc], rc)
         elif rc == 124:
             reason = "%s %d초 안에 답하지 못했습니다 (설정의 CLI 제한 시간)" % (rooms.josa(label, "이", "가"), timeout)
         elif rc == 127:
-            reason = "%s CLI 를 실행하지 못했습니다" % agent["cli"]
+            reason = "%s CLI 를 실행하지 못했습니다" % cli
         else:
             reason = "%s 종료코드 %d 로 끝났습니다" % (rooms.josa(label, "이", "가"), rc) + (" — " + tail if tail else "")
-        return {"ok": False, "text": "", "reason": reason, "ms": ms, "label": label}
+        return {"ok": False, "text": "", "reason": reason, "ms": ms, "label": label, **details}
     if not text:
-        return {"ok": False, "text": "", "reason": "%s 빈 답을 돌려줬습니다" % rooms.josa(label, "이", "가"), "ms": ms, "label": label}
-    return {"ok": True, "text": text, "reason": "", "ms": ms, "label": label}
+        return {"ok": False, "text": "", "reason": "%s 빈 답을 돌려줬습니다" % rooms.josa(label, "이", "가"),
+                "ms": ms, "label": label, **details}
+    return {"ok": True, "text": text, "reason": "", "ms": ms, "label": label, **details}
 
 
 class RoomRunner:
@@ -263,6 +273,8 @@ class RoomRunner:
             result = {"ok": False, "text": "", "reason": "실행 중 오류: %s" % type(e).__name__, "ms": 0}
         if result.get("label") and result["label"] != job["agentName"]:
             where += " → " + result["label"]
+        if result.get("hits") or result.get("skipped"):
+            where += " · " + ai_runner.subscription_note(result.get("hits"), result.get("skipped"))
         text = str(result.get("text") or "").strip()
         if result.get("ok") and text:
             outcome = self.store.auto_finish(job["room"], job["step"], job["rev"], text)

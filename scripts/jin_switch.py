@@ -18,19 +18,23 @@ def exhausted(result):
 
 
 def choose(first, resolve, invoke, paid, *, first_agent=None):
+    """Return (account, result, exhausted accounts, skipped account -> reason)."""
     order = [first] + [a for a in SUBS if a != first]
     hits = []
+    skipped = {}
     for name in order:
         agent = first_agent if name == first and first_agent is not None else resolve(name)
         if not agent["ready"]:
-            if name in ("codex2","codex3") and name != first:
-                continue
-            return name, (126,"",agent["reason"],0), hits
+            skipped[name] = agent["reason"]
+            continue
         result = invoke(agent)
         if not exhausted(result):
-            return name, result, hits
+            return name, result, hits, skipped
         hits.append(name)
     if "claude" in hits and "codex" in hits:
-        return "claude-api", paid(), hits
-    return name, result, hits
+        return "claude-api", paid(), hits, skipped
+    if first in skipped:
+        return first, (126, "", skipped[first], 0), hits, skipped
+    # The last account checked may have been skipped after the last CLI call.
+    return hits[-1], result, hits, skipped
 
