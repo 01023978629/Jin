@@ -34,6 +34,8 @@ Python 3 하나로 바로 뜹니다.
   · GET/POST /api/briefing    아침 · 저녁 자동 브리핑 — 최근 브리핑 · 지금 만들기 · 설정 (계획 3차)
   · GET  /api/ai-office        AI 비서실 — 총괄 브리핑 · A~F팀 할 일 · 협업 담당자 (data/ai_office.json)
   · POST /api/ai-office/team · /todo · /briefing   팀 정보 · 팀별 할 일 · 총괄 브리핑 수정
+  · POST /api/ai-office/studio     협업 스튜디오 — studio_tasks(작업) · studio_logs(로그) 추가·수정·지우기
+  · POST /api/ai-office/reply      피클 답장 — pickle_replies(아리 · 레몬 · 피클3) 기록·상태·지우기
 
 휴대폰 보기 — 같은 와이파이의 휴대폰에서 Jin 화면을 봅니다 (보기 전용)
   · 이 PC 의 Jin 화면 설정에서 스위치를 켜면 '포트 + 1'(기본 8766)에 보기 전용 문이 하나 더 열립니다.
@@ -2436,7 +2438,12 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._api_ai_office_todo()
         if path == "/api/ai-office/briefing" and method == "POST":
             return self._api_ai_office_briefing()
-        if path in ("/api/ai-office", "/api/ai-office/team", "/api/ai-office/todo", "/api/ai-office/briefing"):
+        if path == "/api/ai-office/studio" and method == "POST":
+            return self._api_ai_office_studio()
+        if path == "/api/ai-office/reply" and method == "POST":
+            return self._api_ai_office_reply()
+        if path in ("/api/ai-office", "/api/ai-office/team", "/api/ai-office/todo", "/api/ai-office/briefing",
+                    "/api/ai-office/studio", "/api/ai-office/reply"):
             return self._err(405, "method_not_allowed", "요청 방식을 확인하세요")
         if path == "/api/health":
             return self._api_health()
@@ -2799,6 +2806,73 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             state = ai_office.update_briefing(
                 title=body.get("title"), summary=body.get("summary"), points=body.get("points"),
                 todos=body.get("todos"), date=body.get("date"), data_dir=DATA)
+        except ai_office.OfficeNotFound as exc:
+            return self._err(404, "not_found", str(exc))
+        except ValueError as exc:
+            return self._err(400, "invalid_body", str(exc))
+        return self._json(state)
+
+    def _api_ai_office_studio(self):
+        """POST /api/ai-office/studio — 협업 스튜디오 작업(studio_tasks) · 로그(studio_logs) 관리."""
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "invalid_body", "JSON 객체를 보내 주세요")
+        kind = body.get("kind")
+        if kind not in ("task", "log"):
+            return self._err(400, "invalid_kind", "kind 는 task · log 중 하나여야 합니다")
+        action = body.get("action")
+        if not isinstance(action, str) or action not in ("add", "update", "delete"):
+            return self._err(400, "invalid_action", "action 은 add · update · delete 중 하나여야 합니다")
+        item_id = body.get("id", body.get("task_id", body.get("log_id")))
+        try:
+            if kind == "task":
+                if action == "add":
+                    state = ai_office.add_studio_task(
+                        body.get("title"), owner=body.get("owner"), status=body.get("status", "todo"),
+                        priority=body.get("priority", "normal"), due=body.get("due", ""),
+                        note=body.get("note", ""), data_dir=DATA)
+                elif action == "update":
+                    state = ai_office.update_studio_task(
+                        item_id, title=body.get("title"), owner=body.get("owner"), status=body.get("status"),
+                        priority=body.get("priority"), due=body.get("due"), note=body.get("note"), data_dir=DATA)
+                else:
+                    state = ai_office.delete_studio_task(item_id, data_dir=DATA)
+            else:
+                if action == "add":
+                    state = ai_office.add_studio_log(
+                        body.get("text"), from_=body.get("from"), date=body.get("date"), data_dir=DATA)
+                elif action == "update":
+                    return self._err(400, "invalid_action", "협업 로그는 추가 · 지우기만 할 수 있어요")
+                else:
+                    state = ai_office.delete_studio_log(item_id, data_dir=DATA)
+        except ai_office.OfficeNotFound as exc:
+            return self._err(404, "not_found", str(exc))
+        except ValueError as exc:
+            return self._err(400, "invalid_body", str(exc))
+        return self._json(state)
+
+    def _api_ai_office_reply(self):
+        """POST /api/ai-office/reply — 피클(아리 · 레몬 · 피클3)에게 보낼 답장(pickle_replies) 기록."""
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "invalid_body", "JSON 객체를 보내 주세요")
+        action = body.get("action")
+        if not isinstance(action, str) or action not in ("add", "update", "delete"):
+            return self._err(400, "invalid_action", "action 은 add · update · delete 중 하나여야 합니다")
+        reply_id = body.get("id", body.get("reply_id"))
+        try:
+            if action == "add":
+                state = ai_office.add_pickle_reply(
+                    body.get("who"), body.get("message"), name=body.get("name"), handle=body.get("handle"),
+                    context=body.get("context"), status=body.get("status"), data_dir=DATA)
+            elif action == "update":
+                state = ai_office.update_pickle_reply(
+                    reply_id, message=body.get("message"), status=body.get("status"),
+                    context=body.get("context"), data_dir=DATA)
+            else:
+                state = ai_office.delete_pickle_reply(reply_id, data_dir=DATA)
         except ai_office.OfficeNotFound as exc:
             return self._err(404, "not_found", str(exc))
         except ValueError as exc:

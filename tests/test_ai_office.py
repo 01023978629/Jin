@@ -4,8 +4,10 @@
 
 · 단위: 기본 시드(2026-12-21) · 협업 담당자(assignee)/분담 대화(channel) · 팀 수정 ·
         할 일 추가·토글·수정·삭제 · 브리핑 수정 · 검증(ValueError/OfficeNotFound) ·
-        UTF-8 한글 왕복 · tmp+replace 원자 저장 · cp949 콘솔 CLI
+        UTF-8 한글 왕복 · tmp+replace 원자 저장 · cp949 콘솔 CLI ·
+        협업 스튜디오(studio_tasks · studio_logs) · 피클 답장(pickle_replies) · 종합 진행률(가중치 · 승인 대기)
 · 통합: 저장소 사본에서 server.py 를 실제로 띄워 /api/ai-office* 를 HTTP 로만 확인
+· 화면 연결: 구역 서브탭 · 쪽 넘김 바 · 진행률 · 오피스 평면도 · 협업 스튜디오 · 피클 답장 배선(정적)
 """
 
 import json
@@ -356,6 +358,254 @@ class AiOfficeUnitTest(unittest.TestCase):
         self.assertEqual(text_run.returncode, 0)
         self.assertIn("AI 비서실", text_run.stdout.decode("cp949"))
 
+
+    # ── 협업 스튜디오 · 피클 답장 · 종합 진행률 ──
+    def test_studio_seed_included(self):
+        state = self.state()
+        self.assertEqual(len(state["studioTasks"]), 5)
+        self.assertEqual(len(state["studioLogs"]), 4)
+        self.assertEqual(len(state["pickleFeedback"]), 3)
+        self.assertEqual(state["pickleReplies"], [])
+        self.assertEqual(state["studioStatuses"], ["todo", "doing", "review", "done"])
+        self.assertEqual(state["studioPriorities"], ["high", "normal"])
+        self.assertEqual([f["who"] for f in state["pickleFeedback"]], ["ari", "lemon", "pickle3"])
+        for task in state["studioTasks"]:
+            for field in ("id", "title", "owner", "status", "priority", "due", "note"):
+                self.assertIn(field, task)
+            self.assertIn(task["status"], ai_office.STUDIO_STATUSES)
+            self.assertIn(task["priority"], ai_office.STUDIO_PRIORITIES)
+        for log in state["studioLogs"]:
+            for field in ("id", "from", "date", "text"):
+                self.assertIn(field, log)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(len(saved["studio_tasks"]), 5)
+        self.assertEqual(len(saved["studio_logs"]), 4)
+        self.assertEqual(saved["pickle_replies"], [])
+
+    def test_studio_task_add_update_delete_and_validation(self):
+        state = ai_office.add_studio_task("새 협업 작업", owner="아리(@sagwa16)", priority="high",
+                                          due="2026-12-23", note="진행 메모", data_dir=self.data)
+        first = state["studioTasks"][0]
+        self.assertEqual(first["id"], "st6")
+        self.assertEqual(first["title"], "새 협업 작업")
+        self.assertEqual(first["owner"], "아리(@sagwa16)")
+        self.assertEqual(first["status"], "todo")
+        self.assertEqual(first["priority"], "high")
+        self.assertEqual(first["due"], "2026-12-23")
+        self.assertEqual(first["note"], "진행 메모")
+        self.assertEqual(len(state["studioTasks"]), 6)
+        self.assertEqual(list(self.data.glob("*.tmp")), [])
+
+        state = ai_office.update_studio_task("st6", status="review", priority="normal", note="검토 중",
+                                             data_dir=self.data)
+        updated = state["studioTasks"][0]
+        self.assertEqual(updated["status"], "review")
+        self.assertEqual(updated["priority"], "normal")
+        self.assertEqual(updated["note"], "검토 중")
+        self.assertEqual(updated["owner"], "아리(@sagwa16)")
+
+        # 담당자 기본값 · 빈 마감일은 허용
+        state = ai_office.add_studio_task("담당 없는 작업", data_dir=self.data)
+        self.assertEqual(state["studioTasks"][0]["owner"], "미지정")
+        self.assertEqual(state["studioTasks"][0]["due"], "")
+
+        state = ai_office.delete_studio_task("st6", data_dir=self.data)
+        self.assertEqual([t["id"] for t in state["studioTasks"]], ["st7", "st1", "st2", "st3", "st4", "st5"])
+        with self.assertRaises(ai_office.OfficeNotFound):
+            ai_office.delete_studio_task("st6", data_dir=self.data)
+
+        for kwargs in ({"title": ""}, {"title": "x" * 201}, {"title": 12},
+                       {"title": "제목", "status": "blocked"}, {"title": "제목", "priority": "low"},
+                       {"title": "제목", "due": "2026-02-30"}, {"title": "제목", "note": "x" * 501},
+                       {"title": "제목", "owner": 5}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    ai_office.add_studio_task(data_dir=self.data, **kwargs)
+        with self.assertRaises(ValueError):
+            ai_office.update_studio_task("st1", data_dir=self.data)
+        with self.assertRaises(ValueError):
+            ai_office.update_studio_task("st1", status="nope", data_dir=self.data)
+        with self.assertRaises(ai_office.OfficeNotFound):
+            ai_office.update_studio_task("nope", status="done", data_dir=self.data)
+
+    def test_studio_log_add_and_delete(self):
+        state = ai_office.add_studio_log("협업 결정 내용", from_="아리(@sagwa16)", date="2026-12-22",
+                                         data_dir=self.data)
+        first = state["studioLogs"][0]
+        self.assertEqual(first["id"], "lg5")
+        self.assertEqual(first["from"], "아리(@sagwa16)")
+        self.assertEqual(first["date"], "2026-12-22")
+        self.assertEqual(first["text"], "협업 결정 내용")
+        self.assertEqual(len(state["studioLogs"]), 5)
+
+        state = ai_office.add_studio_log("기본값 로그", data_dir=self.data)
+        self.assertEqual(state["studioLogs"][0]["from"], "피클")
+        self.assertRegex(state["studioLogs"][0]["date"], r"^\d{4}-\d{2}-\d{2}$")
+
+        state = ai_office.delete_studio_log("lg5", data_dir=self.data)
+        self.assertNotIn("lg5", [l["id"] for l in state["studioLogs"]])
+        with self.assertRaises(ai_office.OfficeNotFound):
+            ai_office.delete_studio_log("lg5", data_dir=self.data)
+
+        for kwargs in ({"text": ""}, {"text": "x" * 501}, {"text": "내용", "date": "2026-13-01"},
+                       {"text": "내용", "from_": ""}, {"text": "내용", "from_": 3}, {"text": 7}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    ai_office.add_studio_log(data_dir=self.data, **kwargs)
+
+    def test_pickle_reply_add_update_delete_and_validation(self):
+        state = ai_office.add_pickle_reply(
+            "ari", "그대로 진행해 줘",
+            context={"at": "2026-12-22T03:12", "title": "아리 회신", "summary": "요약"},
+            data_dir=self.data)
+        first = state["pickleReplies"][0]
+        self.assertEqual(first["id"], "rp1")
+        self.assertEqual(first["who"], "ari")
+        self.assertEqual(first["name"], "아리")
+        self.assertEqual(first["handle"], "@sagwa16")
+        self.assertEqual(first["message"], "그대로 진행해 줘")
+        self.assertEqual(first["status"], "saved")
+        self.assertIn("아리 회신", first["context"])
+        self.assertIn("요약", first["context"])
+        self.assertRegex(first["createdAt"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+        state = ai_office.add_pickle_reply("lemon", "리뷰 반영 부탁해", context="레몬 회신",
+                                           status="draft", data_dir=self.data)
+        self.assertEqual(state["pickleReplies"][0]["id"], "rp2")
+        self.assertEqual(state["pickleReplies"][0]["name"], "레몬")
+        self.assertEqual(state["pickleReplies"][0]["handle"], "@pikeul251")
+        self.assertEqual(state["pickleReplies"][0]["status"], "draft")
+        self.assertEqual([r["id"] for r in state["pickleReplies"]], ["rp2", "rp1"])
+
+        state = ai_office.update_pickle_reply("rp1", status="sent", data_dir=self.data)
+        self.assertEqual(state["pickleReplies"][1]["status"], "sent")
+        state = ai_office.update_pickle_reply("rp1", message="고친 답장", data_dir=self.data)
+        self.assertEqual(state["pickleReplies"][1]["message"], "고친 답장")
+
+        state = ai_office.delete_pickle_reply("rp1", data_dir=self.data)
+        self.assertEqual([r["id"] for r in state["pickleReplies"]], ["rp2"])
+        with self.assertRaises(ai_office.OfficeNotFound):
+            ai_office.delete_pickle_reply("rp1", data_dir=self.data)
+
+        for kwargs in ({"who": "nobody", "message": "안녕"},
+                       {"who": "ari", "message": ""},
+                       {"who": "ari", "message": "x" * 1001},
+                       {"who": "ari", "message": "안녕", "status": "done"},
+                       {"who": "ari", "message": "안녕", "context": 5}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    ai_office.add_pickle_reply(data_dir=self.data, **kwargs)
+        with self.assertRaises(ValueError):
+            ai_office.update_pickle_reply("rp2", data_dir=self.data)
+        with self.assertRaises(ai_office.OfficeNotFound):
+            ai_office.update_pickle_reply("nope", status="sent", data_dir=self.data)
+
+    def test_progress_weights_and_approvals(self):
+        state = self.state()
+        prog = state["progress"]
+        # 보드 21건 중 7건 완료 · 협업 5건: 완료 1 · 검토 2 · 진행 0 · 대기 2 → 가중 2.5
+        self.assertEqual(prog["board"], {"done": 7, "total": 21, "pct": 33})
+        self.assertEqual(prog["studio"]["done"], 1)
+        self.assertEqual(prog["studio"]["review"], 2)
+        self.assertEqual(prog["studio"]["doing"], 0)
+        self.assertEqual(prog["studio"]["todo"], 2)
+        self.assertEqual(prog["studio"]["total"], 5)
+        self.assertEqual(prog["studio"]["weighted"], 2.5)
+        self.assertEqual(prog["studio"]["pct"], 50)
+        self.assertEqual(prog["total"], 26)
+        self.assertEqual(prog["pct"], 37)                 # 9.5 / 26 = 36.54% → 37
+        self.assertEqual(prog["done"], 8)
+        self.assertEqual(prog["active"], 2)
+        self.assertEqual(prog["wait"], 16)
+        self.assertEqual(prog["teams"]["lead"], {"done": 7, "total": 21, "pct": 33})
+        self.assertEqual(prog["teams"]["D"], {"done": 1, "total": 2, "pct": 50})
+        self.assertEqual(prog["teams"]["F"], {"done": 2, "total": 3, "pct": 67})
+        # 대표님 승인 대기: 브리핑 2 · B · D · E · F · 협업 st4 = 7건
+        self.assertEqual(prog["approvalCount"], 7)
+        self.assertEqual(len(prog["approvals"]), 7)
+        tags = [a["tag"] for a in prog["approvals"]]
+        self.assertEqual(tags.count("총괄 브리핑"), 2)
+        self.assertIn("협업 스튜디오", tags)
+        for item in prog["approvals"]:
+            self.assertIn(item["field"], ("dev", "ops", "collab"))
+            self.assertTrue(item["text"])
+
+    def test_progress_recalculates_as_work_changes(self):
+        # 협업 작업을 완료로 더하면 가중 완료 +1, 전체 +1 → 10.5 / 27 = 38.89% → 39
+        state = ai_office.add_studio_task("완료된 협업 작업", status="done", data_dir=self.data)
+        self.assertEqual(state["progress"]["pct"], 39)
+        self.assertEqual(state["progress"]["done"], 9)
+        self.assertEqual(state["progress"]["studio"]["done"], 2)
+        self.assertEqual(state["progress"]["wait"], 16)
+        # 보드 할 일 하나를 완료로 → 11.5 / 27 = 42.59% → 43
+        state = ai_office.toggle_todo("A", "a2", done=True, data_dir=self.data)
+        self.assertEqual(state["progress"]["pct"], 43)
+        self.assertEqual(state["progress"]["done"], 10)
+        self.assertEqual(state["progress"]["wait"], 15)
+        self.assertEqual(state["progress"]["teams"]["A"]["done"], 2)
+        # 하고 있음(0.5)으로 되돌리면 8 + 1 + 2*0.75 + 0.5 + 1 = 11 / 27 = 40.74% → 41
+        task_id = state["studioTasks"][0]["id"]
+        state = ai_office.update_studio_task(task_id, status="doing", data_dir=self.data)
+        self.assertEqual(state["progress"]["pct"], 41)
+        self.assertEqual(state["progress"]["active"], 3)
+
+    def test_old_file_migrates_and_empty_lists_stay_empty(self):
+        # PR #89 형식(새 칸이 없는 파일)을 읽으면 협업 스튜디오 · 피드백은 시드로, 답장은 빈 목록으로 채웁니다
+        old = ai_office.default_seed("2026-12-21")
+        for key in ("studio_tasks", "studio_logs", "pickle_feedback", "pickle_replies"):
+            old.pop(key)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+        state = ai_office.get_office_state(data_dir=self.data)
+        self.assertEqual(len(state["studioTasks"]), 5)
+        self.assertEqual(len(state["studioLogs"]), 4)
+        self.assertEqual(len(state["pickleFeedback"]), 3)
+        self.assertEqual(state["pickleReplies"], [])
+
+        # 사용자가 전부 지운 빈 목록은 시드로 되돌리지 않습니다 · 잘못된 값은 안전한 값으로
+        doc = json.loads(self.path.read_text(encoding="utf-8"))
+        doc["studio_tasks"] = []
+        doc["studio_logs"] = []
+        doc["pickle_replies"] = [{"id": "rp9", "who": "ari", "message": "남긴 답장", "status": "bogus"}]
+        doc["pickle_feedback"] = [{"who": "ari", "name": "아리", "title": "최신"}]
+        self.path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        state = ai_office.get_office_state(data_dir=self.data)
+        self.assertEqual(state["studioTasks"], [])
+        self.assertEqual(state["studioLogs"], [])
+        self.assertEqual(len(state["pickleReplies"]), 1)
+        self.assertEqual(state["pickleReplies"][0]["status"], "saved")
+        self.assertEqual(len(state["pickleFeedback"]), 1)
+
+        # 잘못된 항목은 걸러내고 상태 · 마감일은 안전한 값으로 맞춥니다
+        doc["studio_tasks"] = [
+            {"id": "x1", "title": "  제목  ", "status": "weird", "priority": "urgent", "due": "2026-02-30"},
+            {"id": "x2", "title": ""},
+            "문자열",
+        ]
+        doc["studio_logs"] = [{"id": "l1", "text": ""}, {"id": "l2", "text": "남는 로그", "from": 5, "date": "nope"}]
+        self.path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        state = ai_office.get_office_state(data_dir=self.data)
+        self.assertEqual(len(state["studioTasks"]), 1)
+        task = state["studioTasks"][0]
+        self.assertEqual((task["title"], task["status"], task["priority"], task["due"]), ("제목", "todo", "normal", ""))
+        self.assertEqual(len(state["studioLogs"]), 1)
+        self.assertEqual(state["studioLogs"][0]["from"], "피클")
+
+    def test_studio_and_reply_state_are_deep_copied(self):
+        ai_office.add_pickle_reply("pickle3", "확인 부탁해", data_dir=self.data)
+        state = self.state()
+        state["studioTasks"][0]["title"] = "바깥에서 고침"
+        state["studioLogs"][0]["text"] = "오염"
+        state["pickleFeedback"][0]["summary"] = "오염"
+        state["pickleReplies"][0]["message"] = "오염"
+        state["progress"]["approvals"].clear()
+        again = self.state()
+        self.assertNotEqual(again["studioTasks"][0]["title"], "바깥에서 고침")
+        self.assertNotEqual(again["studioLogs"][0]["text"], "오염")
+        self.assertNotEqual(again["pickleFeedback"][0]["summary"], "오염")
+        self.assertNotEqual(again["pickleReplies"][0]["message"], "오염")
+        self.assertTrue(again["progress"]["approvals"])
+
     def _todo(self, state, team, todo_id):
         for todo in state["teams"][team]["todos"]:
             if todo["id"] == todo_id:
@@ -534,6 +784,138 @@ class AiOfficeApiTest(unittest.TestCase):
         self.assertEqual(status, 200, doc)
         self.assertEqual(doc["briefing"]["title"], before["title"])
 
+
+    def test_05_studio_task_and_log_actions_and_errors(self):
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {
+            "kind": "task", "action": "add", "title": "HTTP 협업 작업",
+            "owner": "레몬(@pikeul251)", "priority": "high", "due": "2026-12-23", "note": "HTTP 메모"})
+        self.assertEqual(status, 200, doc)
+        task = doc["studioTasks"][0]
+        self.assertEqual(task["title"], "HTTP 협업 작업")
+        self.assertEqual(task["owner"], "레몬(@pikeul251)")
+        self.assertEqual(task["status"], "todo")
+        self.assertEqual(task["priority"], "high")
+        self.assertEqual(task["due"], "2026-12-23")
+        tid = task["id"]
+        self.assertIn("progress", doc)
+        self.assertEqual(doc["progress"]["studio"]["total"], len(doc["studioTasks"]))
+
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {
+            "kind": "task", "action": "update", "id": tid, "status": "review", "priority": "normal"})
+        self.assertEqual(status, 200, doc)
+        self.assertEqual(doc["studioTasks"][0]["status"], "review")
+        self.assertEqual(doc["studioTasks"][0]["priority"], "normal")
+
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {
+            "kind": "log", "action": "add", "from": "아리(@sagwa16)", "text": "HTTP 협업 로그"})
+        self.assertEqual(status, 200, doc)
+        self.assertEqual(doc["studioLogs"][0]["text"], "HTTP 협업 로그")
+        self.assertEqual(doc["studioLogs"][0]["from"], "아리(@sagwa16)")
+        lid = doc["studioLogs"][0]["id"]
+
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {"kind": "log", "action": "delete", "id": lid})
+        self.assertEqual(status, 200, doc)
+        self.assertNotIn(lid, [l["id"] for l in doc["studioLogs"]])
+
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {"kind": "task", "action": "delete", "id": tid})
+        self.assertEqual(status, 200, doc)
+        self.assertNotIn(tid, [t["id"] for t in doc["studioTasks"]])
+
+        bad = ()
+        for payload, err in (
+            ({"kind": "memo", "action": "add", "title": "x"}, "invalid_kind"),
+            ({"kind": "task", "action": "toggle", "id": tid}, "invalid_action"),
+            ({"kind": "task", "action": "add", "title": ""}, "invalid_body"),
+            ({"kind": "task", "action": "add", "title": "제목", "status": "blocked"}, "invalid_body"),
+            ({"kind": "task", "action": "add", "title": "제목", "priority": "low"}, "invalid_body"),
+            ({"kind": "task", "action": "add", "title": "제목", "due": "2026-02-30"}, "invalid_body"),
+            ({"kind": "task", "action": "update", "id": tid}, "invalid_body"),
+            ({"kind": "log", "action": "add", "text": ""}, "invalid_body"),
+            ({"kind": "log", "action": "update", "id": lid, "text": "x"}, "invalid_action"),
+        ):
+            with self.subTest(payload=payload):
+                status, doc = self.srv.json("/api/ai-office/studio", "POST", payload)
+                self.assertEqual(status, 400, doc)
+                self.assertEqual(doc["error"], err)
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {"kind": "task", "action": "update", "id": "nope", "status": "done"})
+        self.assertEqual((status, doc["error"]), (404, "not_found"), doc)
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {"kind": "log", "action": "delete", "id": "nope"})
+        self.assertEqual((status, doc["error"]), (404, "not_found"), doc)
+        status, doc = self.srv.json("/api/ai-office/studio")
+        self.assertEqual((status, doc["error"]), (405, "method_not_allowed"), doc)
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {"kind": "task", "action": "add", "title": "외부"},
+                                    headers={"Origin": "http://evil.example"})
+        self.assertEqual((status, doc["error"]), (403, "local_origin_required"), doc)
+
+    def test_06_pickle_reply_actions_and_errors(self):
+        status, doc = self.srv.json("/api/ai-office/reply", "POST", {
+            "action": "add", "who": "lemon", "message": "리뷰 반영 부탁해", "context": "레몬 회신 요약"})
+        self.assertEqual(status, 200, doc)
+        reply = doc["pickleReplies"][0]
+        self.assertEqual(reply["who"], "lemon")
+        self.assertEqual(reply["name"], "레몬")
+        self.assertEqual(reply["handle"], "@pikeul251")
+        self.assertEqual(reply["message"], "리뷰 반영 부탁해")
+        self.assertEqual(reply["status"], "saved")
+        self.assertIn("레몬 회신 요약", reply["context"])
+        rid = reply["id"]
+
+        status, doc = self.srv.json("/api/ai-office/reply", "POST", {"action": "update", "id": rid, "status": "sent"})
+        self.assertEqual(status, 200, doc)
+        self.assertEqual(doc["pickleReplies"][0]["status"], "sent")
+
+        status, doc = self.srv.json("/api/ai-office/reply", "POST", {"action": "delete", "id": rid})
+        self.assertEqual(status, 200, doc)
+        self.assertNotIn(rid, [r["id"] for r in doc["pickleReplies"]])
+
+        for payload, err in (
+            ({"action": "add", "who": "nobody", "message": "안녕"}, "invalid_body"),
+            ({"action": "add", "who": "ari", "message": ""}, "invalid_body"),
+            ({"action": "add", "who": "ari", "message": "안녕", "status": "done"}, "invalid_body"),
+            ({"action": "update", "id": rid}, "invalid_body"),
+            ({"action": "send", "id": rid}, "invalid_action"),
+        ):
+            with self.subTest(payload=payload):
+                status, doc = self.srv.json("/api/ai-office/reply", "POST", payload)
+                self.assertEqual(status, 400, doc)
+                self.assertEqual(doc["error"], err)
+        status, doc = self.srv.json("/api/ai-office/reply", "POST", {"action": "update", "id": "nope", "status": "sent"})
+        self.assertEqual((status, doc["error"]), (404, "not_found"), doc)
+        status, doc = self.srv.json("/api/ai-office/reply")
+        self.assertEqual((status, doc["error"]), (405, "method_not_allowed"), doc)
+
+    def test_07_progress_exposed_and_recomputed(self):
+        status, before = self.srv.json("/api/ai-office")
+        self.assertEqual(status, 200, before)
+
+        def expected(doc):
+            board = doc["progress"]["board"]
+            st = doc["progress"]["studio"]
+            done_w = board["done"] + st["done"] + st["review"] * 0.75 + st["doing"] * 0.5
+            total = board["total"] + st["total"]
+            return int(done_w / total * 100 + 0.5) if total else 0
+
+        self.assertEqual(before["progress"]["pct"], expected(before))
+        self.assertEqual(before["progress"]["approvalCount"], len(before["progress"]["approvals"]))
+        self.assertEqual(set(before["progress"]["teams"]), set(SEED_TEAM_KEYS))
+        self.assertEqual(before["progress"]["total"], before["progress"]["board"]["total"] + before["progress"]["studio"]["total"])
+
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {
+            "kind": "task", "action": "add", "title": "진행률 시험", "status": "doing"})
+        self.assertEqual(status, 200, doc)
+        tid = doc["studioTasks"][0]["id"]
+        self.assertEqual(doc["progress"]["studio"]["doing"], before["progress"]["studio"]["doing"] + 1)
+        self.assertEqual(doc["progress"]["pct"], expected(doc))
+
+        status, doc = self.srv.json("/api/ai-office/studio", "POST", {"kind": "task", "action": "delete", "id": tid})
+        self.assertEqual(status, 200, doc)
+        self.assertEqual(doc["progress"]["pct"], before["progress"]["pct"])
+
+        # 저장된 파일에도 새 칸이 UTF-8 로 남습니다
+        raw = (self.base / "data" / "ai_office.json").read_text(encoding="utf-8")
+        for key in ("studio_tasks", "studio_logs", "pickle_feedback", "pickle_replies"):
+            self.assertIn('"%s"' % key, raw)
+
     def _todo(self, doc, team, todo_id):
         for todo in doc["teams"][team]["todos"]:
             if todo["id"] == todo_id:
@@ -560,11 +942,24 @@ class AiOfficeFrontendWiringTest(unittest.TestCase):
         self.assertIn("office: { title: 'AI 비서실'", app)
         self.assertIn("office: viewOffice", app)
         for needle in ("/api/ai-office", "/api/ai-office/team", "/api/ai-office/todo",
-                       "/api/ai-office/briefing", "data-ofc-form", 'data-ofc="filter"',
+                       "/api/ai-office/briefing", "/api/ai-office/studio", "/api/ai-office/reply",
+                       "/api/actions/command", "data-ofc-form", 'data-ofc="filter"',
                        "officeAssigneeSelect", "officeMatches", "officeRowsByAssignee",
                        "brief-todo", "function officeReadOnly()", "OF.saving",
                        "if (OF.saving) return Promise.resolve(null);",
-                       "officeAssigneeList(OF.doc || {})", "officeAssigneeList(doc).map"):
+                       "officeAssigneeList(OF.doc || {})", "officeAssigneeList(doc).map",
+                       # 구역 서브탭 · 쪽 넘김 바 · 진행률 · 오피스 평면도 · 협업 스튜디오 · 피클 답장
+                       'data-ofc="subtab"', 'data-ofc="page-prev"', 'data-ofc="page-next"',
+                       'id="ofc-pager"', "ofc-pager-label", "AI 오피스", "팀별 보드 A~F",
+                       "협업 스튜디오·로그·피클 답장", "대표 진행률·팀 한눈에",
+                       "지금 돌아가는 일·승인 대기", "오피스 평면도·일시키기",
+                       "function officeProgress(doc)", "officeProgress(doc)",
+                       "function officeSetSubtab(id)", "function officeGoPage(delta)",
+                       "studioTasks", "studioLogs", "pickleFeedback", "pickleReplies",
+                       'data-ofc-form="studio-task"', 'data-ofc-form="studio-log"',
+                       'data-ofc-form="reply"', 'data-ofc-form="order"',
+                       'data-ofc="order-toggle"', 'data-ofc="reply-pick"', 'data-ofc-input="reply-msg"',
+                       "officeFastMode", "officeFastChip", "officeFeedbackContext", 'id="ofc-seat-detail"'):
             self.assertIn(needle, app, needle)
         # 바꾸는 요청(officePost · 체크 변경)은 officeReadOnly() 가드 뒤에 있습니다
         post_body = app.split("function officePost(path, body, okMsg) {", 1)[1].split("\n  }", 1)[0]
@@ -584,11 +979,21 @@ class AiOfficeFrontendWiringTest(unittest.TestCase):
         self.assertIn(".tabbar{display:flex", narrow)
         self.assertIn("overflow-x:auto", narrow)
         self.assertIn(".tabbar .tab-item{flex:1 0 auto;min-width:42px", narrow)
+        # 비서실 확장 CSS — 하단 고정 넘김 바(44px 이상 · safe-area) · 구역 탭 · 평면도 · 스튜디오 · 답장
+        for needle in (".ofc-subnav{", ".ofc-pager{position:fixed", "min-height:44px",
+                       "env(safe-area-inset-bottom)", "body.office-pager-on .view",
+                       "body.office-pager-on .fab", ".ofc-page{display:flex",
+                       ".ofc-ovteams{display:grid", ".ofc-seat-grid{display:grid",
+                       ".ofc-map{", ".ofc-pf-card{", ".ofc-rp-msg{", ".ofc-strow{"):
+            self.assertIn(needle, css, needle)
 
         for route in ('"/api/ai-office"', '"/api/ai-office/team"',
                       '"/api/ai-office/todo"', '"/api/ai-office/briefing"',
+                      '"/api/ai-office/studio"', '"/api/ai-office/reply"',
                       '"ai_office.json"', '"ai_office.json.broken"'):
             self.assertIn(route, server, route)
+        self.assertIn("def _api_ai_office_studio", server)
+        self.assertIn("def _api_ai_office_reply", server)
 
 
 if __name__ == "__main__":
