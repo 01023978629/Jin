@@ -3506,4 +3506,17 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
   .ofc-edit-row{grid-template-columns:minmax(0,1fr)}
   .ofc-stats span{height:25px;padding:0 8px}
   .ofc-team-meta .ofc-chip{max-width:100%}
+  .ofc-grid{grid-template-columns:minmax(0,1fr)}
+  .ofc-team{padding:12px}
+}
+
+/* 아주 좁은 휴대폰(320~380px) — 7칸 탭바가 넘치지 않게 간격·글자를 줄이고, 더 좁아지면 가로로 밀어 봅니다 */
+@media (max-width:380px){
+  .tabbar{display:flex;gap:1px;overflow-x:auto;padding-left:2px;padding-right:2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .tabbar::-webkit-scrollbar{display:none}
+  .tabbar .tab-item{flex:1 0 auto;min-width:42px;padding-left:2px;padding-right:2px;font-size:10px;letter-spacing:-.02em}
+  .tabbar .tab-item svg{width:20px;height:20px}
+  .tabbar .tab-item span{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .tab-badge{right:calc(50% - 18px)}
+  .toast-stack{bottom:calc(72px + env(safe-area-inset-bottom))}
 }

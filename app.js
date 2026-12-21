@@ -2622,7 +2622,7 @@
 
 
   /* ── AI 비서실 (#office) — scripts/ai_office.py · /api/ai-office* ── */
-  var OF = { doc: null, at: 0, busy: false, error: false, filter: '', editTeam: '', editTodo: '', editBrief: false };
+  var OF = { doc: null, at: 0, busy: false, saving: false, error: false, filter: '', editTeam: '', editTodo: '', editBrief: false };
   var OF_STATUSES = ['가동', '대기', '점검', '보류', '중지'];
 
   function officeReadOnly() { return viewOnly() || BK.state !== 'server'; }
@@ -2645,11 +2645,13 @@
   }
 
   function officePost(path, body, okMsg) {
-    if (BK.state !== 'server') {
-      toast('PC의 Jin 서버에서만 비서실을 바꿀 수 있어요', 'alert');
+    if (officeReadOnly()) {
+      if (viewOnly()) viewStop();
+      else toast('PC의 Jin 서버에서만 비서실을 바꿀 수 있어요', 'alert');
       return Promise.resolve(null);
     }
-    if (viewOnly()) { viewStop(); return Promise.resolve(null); }
+    if (OF.saving) return Promise.resolve(null);      /* 연타 · 더블 클릭 중복 제출 방지 */
+    OF.saving = true;
     return bkJson(path, { method: 'POST', body: JSON.stringify(body) }).then(function (doc) {
       if (!doc || !doc.ok) {
         toast((doc && doc.message) || '비서실에 저장하지 못했어요', 'alert');
@@ -2663,6 +2665,9 @@
     }).catch(function () {
       toast('Jin 서버에 닿지 못했어요', 'alert');
       return null;
+    }).then(function (doc) {
+      OF.saving = false;
+      return doc;
     });
   }
 
@@ -2700,12 +2705,13 @@
   }
 
   function officeAssigneeList(doc) {
+    doc = doc || {};
     var list = (doc.assignees || []).slice();
     function add(v) {
       officeTokens(v).forEach(function (x) { if (list.indexOf(x) < 0) list.push(x); });
     }
     officeTeamKeys(doc).forEach(function (k) {
-      var team = doc.teams[k] || {};
+      var team = (doc.teams && doc.teams[k]) || {};
       add(team.assignee);
       (team.todos || []).forEach(function (todo) { add(todo.assignee); });
     });
@@ -2739,8 +2745,7 @@
   }
 
   function officeAssigneeSelect(current, attrs) {
-    var doc = OF.doc || {};
-    var list = (doc.assignees || []).slice();
+    var list = officeAssigneeList(OF.doc || {});       /* 기본 담당자 + 팀·할 일에 쓰인 담당자까지 */
     if (current && list.indexOf(current) < 0) list.push(current);
     if (!list.length) list = ['미지정'];
     return '<select class="input ofc-select" ' + (attrs || '') + '>' + list.map(function (a) {
@@ -2930,7 +2935,7 @@
         (OF.error ? '비서실을 읽지 못했어요. 잠시 뒤 다시 확인해 주세요.' : 'AI 비서실을 읽고 있습니다…') +
         ' <button type="button" class="btn btn-sm btn-ghost" data-ofc="refresh"' + (OF.busy ? ' disabled' : '') + '>' + icon('refresh') + '새로 읽기</button></p></section></div>';
     }
-    var options = (doc.assignees || []).map(function (a) { return '<option value="' + esc(a) + '"></option>'; }).join('');
+    var options = officeAssigneeList(doc).map(function (a) { return '<option value="' + esc(a) + '"></option>'; }).join('');
     var teams = officeTeamKeys(doc).map(function (key) { return officeTeamCard(doc, key); }).join('');
     if (!teams) teams = '<p class="ofc-empty">' + esc(OF.filter) + ' 님이 맡은 팀·할 일이 아직 없어요.</p>';
     var updated = String(doc.updatedAt || '').slice(0, 16).replace('T', ' ');
@@ -3066,6 +3071,12 @@
     var t = e.target;
     if (!t || !t.getAttribute || ui.tab !== 'office' || !OF.doc) return;
     var kind = t.getAttribute('data-ofc-check');
+    if (kind !== 'todo' && kind !== 'brief-todo') return;
+    if (officeReadOnly()) {
+      if (viewOnly()) viewStop();
+      if (ui.tab === 'office') render();             /* 잠금 상태에서 바뀐 체크 표시를 되돌립니다 */
+      return;
+    }
     if (kind === 'todo') {
       var team = t.getAttribute('data-team');
       var id = t.getAttribute('data-id');

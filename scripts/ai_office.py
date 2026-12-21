@@ -14,6 +14,7 @@ Jin 웹 UI 의 'AI 비서실'(#office) 탭과 /api/ai-office* API 가 함께 쓰
 """
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -149,11 +150,11 @@ def _seed_teams():
             "name": "E팀 · 전략",
             "role": "아이디어·숨고 개선",
             "status": "가동",
-            "memo": "숨고 '전병덕 고수' 부진 원인을 찾았고, 포트폴리오 등록과 홍보 개선 규칙 적용을 준비하고 있어요.",
+            "memo": "숨고 프로필 부진 원인을 찾았고, 포트폴리오 등록과 홍보 개선 규칙 적용을 준비하고 있어요.",
             "assignee": "피클",
             "channel": "숨고 개선",
             "todos": [
-                {"id": "e1", "text": "숨고 '전병덕 고수' 공개 프로필·부진 원인 점검 완료", "done": True,
+                {"id": "e1", "text": "숨고 공개 프로필·부진 원인 점검 완료", "done": True,
                  "assignee": "피클", "channel": "숨고 프로필 점검"},
                 {"id": "e2", "text": "숨고 소셜 계정 로그인 후 첫 포트폴리오·로켓응답 세팅", "done": False,
                  "assignee": "대표님", "channel": "숨고 프로필"},
@@ -208,15 +209,15 @@ def _seed_briefing(day):
 
 
 def default_seed(today=None):
-    """파일이 없을 때 처음 저장할 비서실 문서."""
+    """파일이 없을 때 처음 저장할 비서실 문서 — 깊은 복사로 내보내 시드가 바깥에서 바뀌지 않게 합니다."""
     day = today or _today_kst()
-    return {
+    return copy.deepcopy({
         "version": VERSION,
         "date": day,
         "updatedAt": _now_iso(),
         "briefing": _seed_briefing(day),
         "teams": _seed_teams(),
-    }
+    })
 
 
 # ── 검증 · 정규화 ──────────────────────────────────────────────────────────
@@ -370,7 +371,7 @@ def _normalize(raw, today=None):
         "teams": {},
     }
     raw_brief = raw.get("briefing") if isinstance(raw.get("briefing"), dict) else {}
-    brief = seed["briefing"]
+    brief = copy.deepcopy(seed["briefing"])          # 시드와 같은 dict 를 고치지 않게 복사
     if isinstance(raw_brief.get("date"), str) and DATE_RE.match(raw_brief.get("date", "")):
         try:
             brief["date"] = _date(raw_brief["date"])
@@ -390,7 +391,7 @@ def _normalize(raw, today=None):
     for key in TEAM_KEYS:
         base = seed["teams"][key]
         raw_team = raw_teams.get(key) if isinstance(raw_teams.get(key), dict) else {}
-        team = dict(base)
+        team = copy.deepcopy(base)                   # todos 목록까지 따로 갖도록 깊은 복사
         for field, max_len in (("name", MAX_NAME), ("role", MAX_ROLE), ("status", MAX_STATUS),
                                ("memo", MAX_MEMO), ("assignee", MAX_ASSIGNEE), ("channel", MAX_CHANNEL)):
             value = raw_team.get(field)
@@ -414,13 +415,14 @@ def _stats(doc):
 
 
 def public_state(doc):
+    """바깥에 돌려주는 상태 — 문서를 그대로 넘기지 않고 깊은 복사해, 반환값을 고쳐도 내부 상태가 오염되지 않습니다."""
     state = {
         "ok": True,
         "version": VERSION,
         "date": doc["date"],
         "updatedAt": doc["updatedAt"],
-        "briefing": doc["briefing"],
-        "teams": doc["teams"],
+        "briefing": copy.deepcopy(doc["briefing"]),
+        "teams": copy.deepcopy(doc["teams"]),
         "teamOrder": list(TEAM_KEYS),
         "assignees": list(ASSIGNEE_PRESETS),
     }
@@ -438,10 +440,18 @@ def _save(doc, data_dir=None):
     path = office_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(doc, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        # 쓰다 실패하면 반쯤 쓴 임시 파일을 남기지 않고 원래 오류를 그대로 올립니다.
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _load(data_dir=None, today=None):

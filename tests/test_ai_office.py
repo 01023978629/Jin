@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")]
@@ -100,6 +101,46 @@ class AiOfficeUnitTest(unittest.TestCase):
         # 다시 읽을 때는 저장된 날짜를 그대로 씁니다
         again = ai_office.get_office_state(data_dir=data, today="2027-02-01")
         self.assertEqual(again["date"], "2027-01-05")
+
+    def test_seed_masks_account_and_name(self):
+        state = self.state()
+        e = state["teams"]["E"]
+        self.assertIn("숨고 프로필", e["memo"])                       # 실명 대신 일반 표현
+        self.assertTrue(e["todos"][0]["text"].startswith("숨고 공개 프로필"))
+        self.assertIn("숨고 소셜 계정", e["todos"][1]["text"])       # 계정명은 일반 표현으로 마스킹
+        raw = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("qudejr", raw)
+
+    def test_returned_state_does_not_share_internal_data(self):
+        state = self.state()
+        state["teams"]["A"]["name"] = "바깥에서 고침"
+        state["teams"]["A"]["todos"].append({"id": "zz", "text": "오염", "done": False})
+        state["briefing"]["points"].append("오염 항목")
+        state["briefing"]["todos"].clear()
+        state["assignees"].append("오염")
+        again = self.state()                           # 반환값을 고쳐도 다시 읽은 상태는 원래 그대로
+        self.assertEqual(again["teams"]["A"]["name"], "A팀 · Jin")
+        self.assertEqual(len(again["teams"]["A"]["todos"]), 3)
+        self.assertEqual(len(again["briefing"]["todos"]), 4)
+        self.assertNotIn("오염 항목", again["briefing"]["points"])
+        self.assertNotIn("오염", again["assignees"])
+        # 기본 시드도 부를 때마다 서로 독립된 깊은 복사
+        seed = ai_office.default_seed(DAY)
+        seed["teams"]["B"]["todos"][0]["text"] = "오염"
+        seed["briefing"]["points"].clear()
+        fresh = ai_office.default_seed(DAY)
+        self.assertNotEqual(fresh["teams"]["B"]["todos"][0]["text"], "오염")
+        self.assertTrue(fresh["briefing"]["points"])
+
+    def test_failed_save_cleans_tmp_and_keeps_original(self):
+        ai_office.update_team("A", memo="원본 메모", data_dir=self.data)
+        before = self.path.read_bytes()
+        with mock.patch.object(ai_office.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                ai_office.update_team("A", memo="실패할 저장", data_dir=self.data)
+        self.assertEqual(list(self.data.glob("*.tmp")), [])      # 반쯤 쓴 임시 파일이 남지 않음
+        self.assertEqual(self.path.read_bytes(), before)         # 원본은 그대로
+        self.assertEqual(self.state()["teams"]["A"]["memo"], "원본 메모")
 
     def test_corrupt_file_keeps_broken_copy_and_reseeds(self):
         self.data.mkdir(parents=True)
@@ -348,8 +389,11 @@ class AiOfficeApiTest(unittest.TestCase):
         saved = self.base / "data" / "ai_office.json"
         self.assertTrue(saved.is_file())
         self.assertIn("총괄 피클", saved.read_text(encoding="utf-8"))
-        # 저장 파일은 정적 서빙으로 내보내지 않습니다
-        for path in ("/data/ai_office.json", "/data/ai_office.json.tmp", "/data/AI_OFFICE.json"):
+        # 깨진 사본(.broken)도 정적 서빙으로 내보내지 않습니다
+        broken = self.base / "data" / "ai_office.json.broken"
+        broken.write_text("총괄 피클 유출 표지 {broken", encoding="utf-8")
+        for path in ("/data/ai_office.json", "/data/ai_office.json.tmp", "/data/ai_office.json.broken",
+                     "/data/AI_OFFICE.JSON.BROKEN", "/data/ai_office.json.broken.", "/data/AI_OFFICE.json"):
             sub, raw = self.srv.get(path)
             self.assertIn(sub, (403, 404), path)
             self.assertNotIn("총괄 피클", raw.decode("utf-8", "replace"))
@@ -451,6 +495,13 @@ class AiOfficeApiTest(unittest.TestCase):
         status, doc = self.srv.json("/api/ai-office/todo", "POST",
                                     {"team": "F", "action": "update", "id": "f1", "assignee": 9})
         self.assertEqual((status, doc["error"]), (400, "invalid_body"), doc)
+        # 다른 기기(Origin)에서는 읽기 전용 — 바꾸는 요청은 403
+        status, doc = self.srv.json("/api/ai-office/todo", "POST",
+                                    {"team": "F", "action": "add", "text": "외부에서 시도"},
+                                    headers={"Origin": "http://evil.example"})
+        self.assertEqual((status, doc["error"]), (403, "local_origin_required"), doc)
+        status, doc = self.srv.json("/api/ai-office", "POST", {"x": 1})
+        self.assertEqual((status, doc["error"]), (405, "method_not_allowed"), doc)
 
     def test_04_briefing_update_and_errors(self):
         before = self.srv.json("/api/ai-office")[1]["briefing"]
@@ -511,17 +562,32 @@ class AiOfficeFrontendWiringTest(unittest.TestCase):
         for needle in ("/api/ai-office", "/api/ai-office/team", "/api/ai-office/todo",
                        "/api/ai-office/briefing", "data-ofc-form", 'data-ofc="filter"',
                        "officeAssigneeSelect", "officeMatches", "officeRowsByAssignee",
-                       "brief-todo"):
+                       "brief-todo", "function officeReadOnly()", "OF.saving",
+                       "if (OF.saving) return Promise.resolve(null);",
+                       "officeAssigneeList(OF.doc || {})", "officeAssigneeList(doc).map"):
             self.assertIn(needle, app, needle)
+        # 바꾸는 요청(officePost · 체크 변경)은 officeReadOnly() 가드 뒤에 있습니다
+        post_body = app.split("function officePost(path, body, okMsg) {", 1)[1].split("\n  }", 1)[0]
+        self.assertIn("if (officeReadOnly()) {", post_body)
+        self.assertIn("if (OF.saving) return Promise.resolve(null);", post_body)
+        change_tail = app.split("document.addEventListener('change', function (e) {", 1)[1]
+        change_body = change_tail.split("var kind = t.getAttribute('data-ofc-check');", 1)[1].split("if (kind === 'todo') {", 1)[0]
+        self.assertIn("if (officeReadOnly()) {", change_body)
 
         self.assertIn(".ofc-grid", css)
         self.assertIn(".ofc-assign-grid", css)
         self.assertIn("repeat(7,minmax(0,1fr))", css)
         self.assertIn("@media (max-width:860px)", css)
+        # 320~380px 좁은 화면: 탭바 가로 스크롤 · 간격 축소
+        self.assertIn("@media (max-width:380px)", css)
+        narrow = css.split("@media (max-width:380px)", 1)[1]
+        self.assertIn(".tabbar{display:flex", narrow)
+        self.assertIn("overflow-x:auto", narrow)
+        self.assertIn(".tabbar .tab-item{flex:1 0 auto;min-width:42px", narrow)
 
         for route in ('"/api/ai-office"', '"/api/ai-office/team"',
                       '"/api/ai-office/todo"', '"/api/ai-office/briefing"',
-                      '"ai_office.json"'):
+                      '"ai_office.json"', '"ai_office.json.broken"'):
             self.assertIn(route, server, route)
 
 

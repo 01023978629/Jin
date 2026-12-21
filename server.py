@@ -291,7 +291,7 @@ DENY_NAMES = {"attach.local.json", "attach.local.json.tmp", "worker.lock", ".liv
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
               "watchdog.json", "watchdog-state.json",                     # 감시 설정 · 마지막 점검 기록
               "briefing.json", "briefing-state.json", "routines.local.json", "routine-state.local.json",                    # 브리핑 설정 · 보낸 기록 · 미리보기
-              "ai_office.json", "ai_office.json.tmp"}                                                                   # AI 비서실 — API 로만 읽음
+              "ai_office.json", "ai_office.json.tmp", "ai_office.json.broken"}                                          # AI 비서실 — API 로만 읽음 · 깨진 사본
 
 
 def static_blocked(parts):
