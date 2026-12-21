@@ -8,9 +8,25 @@ import tempfile
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 EXTENSIONS = {".pdf", ".docx", ".xlsx", ".pptx", ".csv", ".txt", ".md"}
+TEXT_EXTENSIONS = {".csv", ".txt", ".md"}
 MAX_BYTES = 25 * 1024 * 1024
 MAX_CHARS = 60_000
 TIMEOUT = 60
+
+
+def _decode_text(raw):
+    """텍스트 파일 바이트를 UTF-8 문자열로 맞춥니다. UTF-8(BOM) → UTF-16(BOM) → CP949 → 대체 문자."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    for encoding in ("utf-8-sig", "cp949"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
 
 
 def validate_roots(values):
@@ -82,7 +98,14 @@ def convert(path):
             raise ValueError("첨부 허용 폴더를 먼저 설정하세요.")
         if not isinstance(path, str) or not path.strip():
             raise ValueError("파일 경로를 입력하세요.")
-        source = Path(path).resolve(strict=True)
+        if "\x00" in path:
+            raise ValueError("파일 경로를 확인하세요.")
+        try:
+            source = Path(path).resolve(strict=True)
+        except FileNotFoundError:
+            raise ValueError("파일을 찾을 수 없어요. 경로와 파일 이름을 확인하세요.") from None
+        except (OSError, RuntimeError):
+            raise ValueError("파일 경로를 확인하세요.") from None
         if not any(source.is_relative_to(root) for root in allowed) or not source.is_file():
             raise ValueError("허용 폴더 안의 파일만 첨부할 수 있어요.")
         ext = source.suffix.lower()
@@ -94,28 +117,49 @@ def convert(path):
             raw = stream.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise ValueError("파일은 25MB까지 첨부할 수 있어요.")
+        if not raw:
+            raise ValueError("빈 파일은 첨부할 수 없어요.")
         result.update(name=source.name, ext=ext, bytes=len(raw))
         cache = DATA / "convert-cache"
         cache.mkdir(parents=True, exist_ok=True)
         # 확장자에 따라 변환기가 달라집니다. 해시를 구한 바로 그 바이트만 넘깁니다.
         target = cache / (hashlib.sha256(raw).hexdigest() + ext + ".raw.txt")
+        text = None
         try:
             text = target.read_text(encoding="utf-8")
         except FileNotFoundError:
+            pass
+        except UnicodeDecodeError:
+            # 중간에 끊겨 깨진 캐시는 버리고 원본에서 다시 만듭니다.
+            text = None
+        if text is None:
             args, _ = _launcher()
             if not args:
                 raise ValueError("마크잇다운을 찾지 못했어요.")
-            with tempfile.TemporaryDirectory(dir=cache) as tmp:
-                file = Path(tmp) / ("document" + ext)
-                file.write_bytes(raw)
-                rc, text, _, _ = _run(args + [file.name], tmp, TIMEOUT)
-                if rc == 124:
-                    raise ValueError("변환 시간 60초를 넘겼어요.")
-                if rc:
-                    raise ValueError("변환하지 못했어요. 파일과 마크잇다운 설치를 확인하세요.")
-                staged = Path(tmp) / "result"
-                staged.write_bytes(text[:MAX_CHARS + 1].encode("utf-8"))
-                os.replace(staged, target)
+            with tempfile.TemporaryDirectory(dir=cache, prefix="convert-", ignore_cleanup_errors=True) as tmp:
+                tmp_path = Path(tmp)
+                try:
+                    file = tmp_path / ("document" + ext)
+                    if ext in TEXT_EXTENSIONS:
+                        # CP949·BOM이 섞인 텍스트도 변환기가 UTF-8로 읽도록 맞춥니다.
+                        file.write_bytes(_decode_text(raw).encode("utf-8"))
+                    else:
+                        file.write_bytes(raw)
+                    rc, text, _, _ = _run(args + [file.name], tmp, TIMEOUT)
+                    if rc == 124:
+                        raise ValueError("변환 시간 60초를 넘겼어요.")
+                    if rc:
+                        raise ValueError("변환하지 못했어요. 파일과 마크잇다운 설치를 확인하세요.")
+                    staged = tmp_path / "result.tmp"
+                    staged.write_bytes(text[:MAX_CHARS + 1].encode("utf-8"))
+                    os.replace(staged, target)
+                finally:
+                    # 변환이 실패해도 .tmp가 남지 않게 한 번 더 챙깁니다.
+                    for leftover in tmp_path.glob("*.tmp"):
+                        try:
+                            leftover.unlink()
+                        except OSError:
+                            pass
         cut = len(text) > MAX_CHARS
         text = text[:MAX_CHARS].strip() + ("\n(뒤는 잘림)" if cut else "")
         result.update(ok=True, text=text, chars=len(text), truncated=cut)
