@@ -291,7 +291,7 @@ DENY_NAMES = {"attach.local.json", "attach.local.json.tmp", "worker.lock", ".liv
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
               "watchdog.json", "watchdog-state.json",                     # 감시 설정 · 마지막 점검 기록
               "briefing.json", "briefing-state.json", "routines.local.json", "routine-state.local.json",
-              "fast-mode.json"}                                         # 브리핑 설정 · 보낸 기록 · 미리보기 · 고속 모드 설정
+              "fast-mode.json", "fast-mode.json.tmp"}                   # 브리핑 설정 · 보낸 기록 · 미리보기 · 고속 모드 설정(임시 파일 포함)
 
 
 def static_blocked(parts):
@@ -2399,6 +2399,27 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             record_swallowed_error("http_post", e)
             self._err(500, "server_error", "서버에서 예상하지 못한 오류가 났습니다")
 
+    def do_PUT(self):
+        self._route_unsupported("PUT")
+
+    def do_DELETE(self):
+        self._route_unsupported("DELETE")
+
+    def do_PATCH(self):
+        self._route_unsupported("PATCH")
+
+    def do_OPTIONS(self):
+        self._route_unsupported("OPTIONS")
+
+    def _route_unsupported(self, method):
+        """GET · HEAD · POST 외의 요청 방식 — 본문을 읽지 않고 405 로 거절합니다(연결은 끊습니다)."""
+        try:
+            self._route(method)
+        except Exception as e:                           # noqa: BLE001
+            traceback.print_exc()
+            record_swallowed_error("http_" + method.lower(), e)
+            self._err(500, "server_error", "서버에서 예상하지 못한 오류가 났습니다")
+
     def _route(self, method):
         parts = urlsplit(self.path)
         path = unquote(parts.path)
@@ -2418,6 +2439,11 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         if blocked:
             self.close_connection = True
             return self._err(*blocked)
+        if method not in ("GET", "HEAD", "POST"):
+            # PUT · DELETE · PATCH · OPTIONS 는 받지 않습니다 — 본문을 읽지 않고 연결을 끊어
+            # 남은 본문이 다음 요청(keep-alive)을 망치지 않게 합니다.
+            self.close_connection = True
+            return self._err(405, "method_not_allowed", "GET 또는 POST 로 불러 주세요")
         self._this_pc = self._is_this_pc(method, path)
         if method == "POST" and not self._this_pc:
             # 다른 기기(같은 와이파이의 휴대폰 등)는 보기만 됩니다 — 지시 · 승인 · 설정 · 동기화까지 전부.

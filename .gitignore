@@ -66,6 +66,7 @@ data/routines.local.json
 data/routine-state.local.json
 # ⚡ 고속 모드 설정(이 PC 전용)
 data/fast-mode.json
+data/fast-mode.json.tmp
 data/routine-prompts/
 data/atlas/
 data/muse-reviews/

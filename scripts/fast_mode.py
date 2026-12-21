@@ -65,14 +65,25 @@ def read(path):
 
 
 def write(path, state):
-    """UTF-8 원자적 저장 — 임시 파일에 다 쓴 뒤 바꿔치기."""
+    """UTF-8 원자적 저장 — 임시 파일에 다 쓴 뒤 바꿔치기.
+
+    저장 중 예외(json 직렬화 · 디스크 오류)가 나면 남은 .tmp 를 지우고 그대로 다시 던집니다.
+    원본 파일은 그대로 남고, 임시 파일이 정적 경로로 노출될 일도 없습니다.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(normalize(state), f, ensure_ascii=False, indent=1)
-        f.write("\n")
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(normalize(state), f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def apply_update(current, payload, now=None):

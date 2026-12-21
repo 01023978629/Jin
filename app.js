@@ -5176,10 +5176,12 @@
         if (okMsg) toast(okMsg);
       } else {
         toast((doc && doc.message) || '고속 모드를 바꾸지 못했어요', 'alert');
+        bkRenderSched();                    /* 먼저 바뀐 선택값을 저장된 설정으로 되돌립니다 */
         bkLoadFastMode();
       }
     }).catch(function () {
       BK.fastModeBusy = false;
+      bkRenderSched();                      /* 요청이 실패해도 드롭다운 · 토글을 저장된 값으로 되돌립니다 */
       toast('고속 모드를 바꾸지 못했어요 — 서버 연결을 확인해 주세요', 'alert');
     });
   }

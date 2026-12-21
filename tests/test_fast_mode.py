@@ -79,6 +79,60 @@ class FastModeUnitTest(unittest.TestCase):
         self.assertEqual(fast_mode.normal_interval_sec(None), 30 * 60)
         self.assertEqual(fast_mode.normal_interval_sec({"sync_interval_min": "bad"}), 30 * 60)
 
+    def test_corrupt_json_and_bad_types_fall_back_safely(self):
+        raw_cases = (
+            b"", b"{broken", b"\xff\xfe{}",                      # 빈 파일 · 깨진 JSON · UTF-8 아님
+            b"null", b"[]", b'"text"', b"60",                    # JSON 이지만 객체가 아님
+        )
+        for raw in raw_cases:
+            with self.subTest(raw=raw):
+                self.path.write_bytes(raw)
+                self.assertEqual(fast_mode.read(self.path), fast_mode.default_state())
+        doc_cases = (
+            ({"enabled": True, "interval_sec": True}, True, 60),     # bool 은 정수가 아닙니다
+            ({"enabled": True, "interval_sec": False}, True, 60),
+            ({"enabled": True, "interval_sec": 30.5}, True, 60),     # 실수도 거절
+            ({"enabled": True, "interval_sec": "180"}, True, 60),
+            ({"enabled": True, "interval_sec": None}, True, 60),
+            ({"enabled": True, "interval_sec": [60]}, True, 60),
+            ({"enabled": True, "interval_sec": 29}, True, 60),       # 범위 밖
+            ({"enabled": True, "interval_sec": 3601}, True, 60),
+            ({"enabled": 1, "interval_sec": 180}, False, 180),       # enabled 는 bool 만
+            ({"enabled": "true", "interval_sec": 180}, False, 180),
+            ({"enabled": None, "interval_sec": 180}, False, 180),
+            ({"enabled": True, "interval_sec": 300, "updatedAt": {"at": 1}}, True, 300),
+        )
+        for raw, enabled, interval in doc_cases:
+            with self.subTest(raw=raw):
+                self.path.write_text(json.dumps(raw), encoding="utf-8")
+                got = fast_mode.read(self.path)
+                self.assertIs(got["enabled"], enabled)
+                self.assertEqual(got["interval_sec"], interval)
+                self.assertEqual(got["schema"], fast_mode.SCHEMA)
+        # 손상된 값이 섞여도 켜져 있던 enabled 는 유지되고 간격만 기본값(60초)으로 돌아갑니다
+        self.path.write_text(json.dumps({"enabled": True, "interval_sec": True, "updatedAt": 7}),
+                             encoding="utf-8")
+        got = fast_mode.read(self.path)
+        self.assertEqual(got["updatedAt"], "")
+        self.assertEqual(fast_mode.effective_interval_sec({"sync_interval_min": 30}, got), 60)
+
+    def test_write_cleans_temp_file_when_save_fails(self):
+        fast_mode.write(self.path, {"enabled": True, "interval_sec": 180})
+        before = self.path.read_text(encoding="utf-8")
+        tmp = self.path.parent / (self.path.name + ".tmp")
+
+        with patch.object(fast_mode.os, "replace", side_effect=OSError("디스크 오류")):
+            with self.assertRaises(OSError):
+                fast_mode.write(self.path, {"enabled": False, "interval_sec": 300})
+        self.assertFalse(tmp.exists())                       # 임시 파일이 남지 않습니다
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+
+        with patch.object(fast_mode.json, "dump", side_effect=TypeError("직렬화 실패")):
+            with self.assertRaises(TypeError):
+                fast_mode.write(self.path, {"enabled": False, "interval_sec": 300})
+        self.assertFalse(tmp.exists())
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+
     def test_write_read_roundtrip_utf8_atomic(self):
         state = {"enabled": True, "interval_sec": 180, "updatedAt": "한글시각"}
         fast_mode.write(self.path, state)
@@ -417,10 +471,31 @@ class FastModeApiTest(unittest.TestCase):
     def test_saved_file_is_not_served_statically(self):
         self.srv.json("/api/fast-mode", "POST", {"enabled": True, "interval_sec": 300})
         self.assertTrue((self.base / "data" / "fast-mode.json").is_file())
-        for path in ("/data/fast-mode.json", "/data/Fast-Mode.json", "/data/fast-mode.json."):
+        # 저장 중 남을 수 있는 임시 파일도 정적 경로로 노출되지 않습니다
+        tmp_file = self.base / "data" / "fast-mode.json.tmp"
+        tmp_file.write_text('{"enabled": true, "interval_sec": 60, "mark": "FAST-TMP"}', encoding="utf-8")
+        for path in ("/data/fast-mode.json", "/data/Fast-Mode.json", "/data/fast-mode.json.",
+                     "/data/fast-mode.json.tmp", "/data/Fast-Mode.json.tmp", "/data/fast-mode.json.tmp."):
             status, raw = self.srv.get(path)
             self.assertIn(status, (403, 404), (path, status))
             self.assertNotIn(b"interval_sec", raw, path)
+            self.assertNotIn(b"FAST-TMP", raw, path)
+
+    def test_unsupported_methods_return_405(self):
+        status, doc = self.srv.json("/api/fast-mode", "POST", {"enabled": True, "interval_sec": 180})
+        self.assertEqual(status, 200, doc)
+        for method in ("PUT", "DELETE", "PATCH"):
+            with self.subTest(method=method):
+                status, doc = self.srv.json("/api/fast-mode", method, {"enabled": False, "interval_sec": 60})
+                self.assertEqual(status, 405, doc)
+                self.assertIs(doc["ok"], False)
+                self.assertEqual(doc["error"], "method_not_allowed")
+        status, doc = self.srv.json("/api/fast-mode", "OPTIONS")
+        self.assertEqual(status, 405, doc)
+        self.assertEqual(doc["error"], "method_not_allowed")
+        state = self.state()                                  # 거절된 요청은 설정을 바꾸지 않습니다
+        self.assertIs(state["enabled"], True)
+        self.assertEqual(state["interval_sec"], 180)
 
 
 class FastModeScreenWiringTest(unittest.TestCase):
@@ -455,6 +530,21 @@ class FastModeScreenWiringTest(unittest.TestCase):
         for marker in (".fast-mode", ".fast-toggle", ".fast-select", ".fast-row", ".fast-row-select"):
             self.assertIn(marker, CSS)
 
+    def test_mobile_hides_fast_label_matching_markup(self):
+        # 860px 이하 규칙(.fast-toggle b)이 실제 마크업(<b>고속</b>)과 어긋나지 않는지 확인합니다
+        self.assertIn(".fast-toggle b{display:none}", CSS)
+        self.assertIn("<b>고속</b>", HTML)
+        self.assertIn("fast-row.is-on", CSS)
+        self.assertIn("fast-row' + (fastOn ? ' is-on' : '')", APP)
+
+    def test_fast_post_failure_restores_controls(self):
+        body = js_function("bkFastPost")
+        catch = body[body.index(".catch(function"):]
+        self.assertIn("BK.fastModeBusy = false;", catch)
+        self.assertIn("bkRenderSched();", catch)               # 네트워크 실패 시 드롭다운 · 토글 원복
+        rejected = body[body.index("} else {"):body.index(".catch(function")]
+        self.assertIn("bkRenderSched();", rejected)             # 400 등 실패 응답에도 원복
+
 
 @unittest.skipUnless(NODE, "node 가 없어 화면 함수 실행 검사는 건너뜁니다")
 class FastModeJsHelpersTest(unittest.TestCase):
@@ -475,16 +565,24 @@ class FastModeJsHelpersTest(unittest.TestCase):
             "    options: [{ value: '60' }, { value: '180' }, { value: '300' }], appended: [],",
             "    appendChild: function (o) { this.appended.push(o); this.options.push(o); },",
             "    setAttribute: function (k, v) { this.attrs[k] = v; } },",
+            "  'sched-bar': { attrs: {}, innerHTML: '', setAttribute: function (k, v) { this.attrs[k] = v; } },",
+            "  'sched-card-body': { innerHTML: '' },",
             "};",
             "function el(id) { return nodes[id] || null; }",
             "function esc(s) { return String(s); }",
-            "function bkSchedDoc() { return { enabled: true }; }",
+            "function bkSchedDoc() { return (BK.sched && BK.sched.scheduler) || { enabled: true }; }",
+            "function bkSchedStage() { return (BK.sched && BK.sched.stage) || {}; }",
+            "function icon() { return ''; }",
+            "function bkDoctorBadge() { return ''; }",
+            "function bkAccountUsageSummary() { return ''; }",
             js_function("bkFastMode"),
             js_function("bkFastLabel"),
             js_function("bkFastPresets"),
             js_function("bkFastOptionsHtml"),
             js_function("bkFastModeNote"),
             js_function("bkRenderFastBadge"),
+            js_function("bkRenderSched"),
+            js_function("bkRenderSchedCard"),
             "var out = {};",
             "out.label60 = bkFastLabel(60); out.label180 = bkFastLabel(180); out.label45 = bkFastLabel(45);",
             "out.opts60 = bkFastOptionsHtml();",
@@ -503,6 +601,20 @@ class FastModeJsHelpersTest(unittest.TestCase):
             "bkRenderFastBadge();",
             "out.offChecked = nodes['fast-toggle'].attrs['aria-checked'];",
             "out.offText = nodes['fast-state'].textContent; out.offSel = nodes['fast-interval'].value;",
+            "BK.sched = { scheduler: { enabled: true, nextAt: '2026-12-21T23:30:00+09:00', sync_interval_min: 30 }, stage: {} };",
+            "BK.fastMode = { enabled: false, interval_sec: 60, presets: [60, 180, 300],",
+            "  effective_interval_sec: 1800, loop_interval_sec: 1800, nextAt: '' };",
+            "bkRenderSched();",
+            "out.schedOffHtml = nodes['sched-bar'].innerHTML; out.schedOffFast = nodes['sched-bar'].attrs['data-fast'];",
+            "out.cardOffHtml = nodes['sched-card-body'].innerHTML;",
+            "BK.fastMode = { enabled: true, interval_sec: 180, presets: [60, 180, 300],",
+            "  effective_interval_sec: 180, loop_interval_sec: 1800, nextAt: '2026-12-21T23:30:00+09:00' };",
+            "bkRenderSched();",
+            "out.schedOnHtml = nodes['sched-bar'].innerHTML; out.schedOnFast = nodes['sched-bar'].attrs['data-fast'];",
+            "out.cardOnHtml = nodes['sched-card-body'].innerHTML;",
+            "BK.sched.scheduler.enabled = false;",
+            "bkRenderSched();",
+            "out.schedStoppedHtml = nodes['sched-bar'].innerHTML;",
             "BK.state = 'static';",
             "bkRenderFastBadge();",
             "out.staticHidden = nodes['fast-mode'].hidden;",
@@ -542,6 +654,19 @@ class FastModeJsHelpersTest(unittest.TestCase):
         self.assertEqual(self.out["offText"], "OFF")
         self.assertEqual(self.out["offSel"], "300")
         self.assertIs(self.out["staticHidden"], True)
+
+    def test_render_sched_switches_between_normal_and_fast_wording(self):
+        # 고속 모드 OFF → 일반 주기 문구, ON → ⚡ 고속 문구, 스케줄러 OFF → 멈춤 문구
+        self.assertEqual(self.out["schedOffFast"], "off")
+        self.assertIn("30분마다 동기화", self.out["schedOffHtml"])
+        self.assertNotIn("고속 모드)", self.out["schedOffHtml"])
+        self.assertEqual(self.out["schedOnFast"], "on")
+        self.assertIn("⚡ 3분마다 반복 (고속 모드)", self.out["schedOnHtml"])
+        self.assertNotIn("30분마다 동기화", self.out["schedOnHtml"])
+        self.assertIn("자동 사이클 멈춤", self.out["schedStoppedHtml"])
+        # 설정 카드도 같은 문구로 바뀝니다
+        self.assertIn("30분 주기", self.out["cardOffHtml"])
+        self.assertIn("⚡ 고속 3분마다 반복", self.out["cardOnHtml"])
 
 
 if __name__ == "__main__":

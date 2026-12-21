@@ -27,6 +27,8 @@ SECRETS = {
     "data/keepawake.local.json": '{"note": "' + MARK + 'KEEP"}',
     "data/routines.local.json": '{"note": "' + MARK + 'ROUTINE"}',
     "data/routine-state.local.json": '{"note": "' + MARK + 'ROUTINE-STATE"}',
+    "data/fast-mode.json": '{"note": "' + MARK + 'FAST"}',
+    "data/fast-mode.json.tmp": MARK + "FAST-TMP",
     "data/routine-prompts/x.md": MARK + "ROUTINE-PROMPT",
     "data/telegram.json": '{"token": "' + MARK + 'TELEGRAM"}',
     "data/t3.json": '{"note": "' + MARK + 'T3"}',

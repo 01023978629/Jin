@@ -3376,6 +3376,7 @@ body[data-view="1"] .fast-mode{display:none}          /* 고속 모드는 PC 화
 [data-theme="dark"] .fast-toggle em{background:#1b2637;color:#9aabc0}
 [data-theme="dark"] .fast-mode[data-state="on"] .fast-toggle em{background:#5b4519;color:#ffe2a3}
 [data-theme="dark"] .fast-select{background:#141e2d;border-color:var(--line);color:var(--ink-2)}
+/* 좁은 화면에서는 '고속' 글자(index.html <b>고속</b>)를 숨기고 ⚡ + 상태만 남깁니다 — 다른 헤더 버튼과 같은 규칙 */
 @media (max-width:860px){
   .fast-toggle b{display:none}
   .fast-toggle{height:26px;padding:0 8px}
@@ -3384,6 +3385,8 @@ body[data-view="1"] .fast-mode{display:none}          /* 고속 모드는 PC 화
 /* 설정 안 고속 모드 줄 */
 .fast-row{align-items:center}
 .fast-row .rule-ico{background:var(--amber-soft);color:var(--amber);font-size:15px}
+.fast-row.is-on .rule-ico{background:#f6d58a;color:#6f4700}
+[data-theme="dark"] .fast-row.is-on .rule-ico{background:#5b4519;color:#ffe2a3}
 .fast-row .set-body small{white-space:normal}
 .fast-row-select{flex:none;height:30px}
 .sched-bar[data-fast="on"]{box-shadow:0 0 0 1px rgba(208,138,30,.28),var(--shadow-soft)}
