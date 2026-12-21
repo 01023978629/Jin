@@ -201,6 +201,47 @@ class ScreenFollowsNewDataTest(unittest.TestCase):
         self.assertIn("S = carryOwn(prev, JSON.parse(JSON.stringify(DEMO)));", js_function("refreshLive"))
 
 
+@unittest.skipUnless(NODE, "PC 진단 화면 검사에 Node.js가 필요합니다")
+class DoctorRefreshTest(unittest.TestCase):
+    def test_failure_then_retry(self):
+        functions = ("bkLoadDoctor", "bkRenderDoctor", "bkDoctorRow", "bkDoctorBadge")
+        script = "\n".join(js_function(name) for name in functions) + """
+const assert = require('node:assert/strict');
+const host = {}, button = {};
+const document = {querySelector: () => button};
+const el = () => host, bkClock = () => '', esc = String, icon = () => '';
+const bkRenderSched = () => {};
+const BK = {state: 'server', doctor: {summary: {ok: 1}}};
+let bkJson = () => Promise.reject(new Error('offline'));
+async function check() {
+  const pending = bkLoadDoctor(true);
+  assert.equal(bkLoadDoctor(true), pending);
+  assert.equal(button.disabled, true);
+  await pending;
+  assert.equal(button.disabled, false);
+  assert.equal(BK.doctor, null);
+  assert.match(host.innerHTML, /role="alert"/);
+  assert.match(bkDoctorBadge(), /조회 실패/);
+
+  const row = {id: 'disk', label: 'disk', status: 'warn', usedPct: 95};
+  bkJson = async () => ({__status: 200, ok: false, summary: {warn: 1, fail: 1},
+                         checks: [row, {id: 'guard', label: 'guard', status: 'fail'}]});
+  await bkLoadDoctor(true);
+  assert.match(host.innerHTML, /width:95%/);
+  assert.match(bkDoctorBadge(), /실패 1/);
+  assert.doesNotMatch(host.innerHTML, /role="alert"/);
+  assert.doesNotMatch(bkDoctorRow({...row, usedPct: null}), /doc-meter/);
+  bkJson = async () => ({__status: 200, summary: {}, checks: [null]});
+  await bkLoadDoctor(true);
+  assert.match(host.innerHTML, /role="alert"/);
+  assert.doesNotMatch(host.innerHTML, /doc-meter/);
+}
+check().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run([NODE, "-"], input=script.encode("utf-8"), capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+
+
 @unittest.skipUnless(NODE, "node 가 없어 화면 함수 실행 검사는 건너뜁니다")
 class CarryOverBehaviourTest(unittest.TestCase):
     """app.js 의 baseSig · carryOwn 을 node 로 실제로 돌려 봅니다 (두 함수는 화면 없이도 도는 계산입니다)."""

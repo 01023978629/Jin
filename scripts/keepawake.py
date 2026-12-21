@@ -20,16 +20,25 @@ class MemoryStatus(ctypes.Structure):
                 ("totalVirtual", ctypes.c_uint64), ("availVirtual", ctypes.c_uint64),
                 ("availExtendedVirtual", ctypes.c_uint64)]
 
+    def percentages(self):
+        return (100 * self.availPhys / self.totalPhys,
+                100 * (self.totalPageFile - self.availPageFile) / self.totalPageFile)
 
-def memory_percent(kernel=KERNEL):
+
+def memory_status(kernel=KERNEL):
+    """한 번 읽은 값으로 용량과 비율을 함께 계산합니다."""
     m = MemoryStatus()
     m.length = ctypes.sizeof(m)
     if kernel is None or not kernel.GlobalMemoryStatusEx(ctypes.byref(m)):
-        return None, None
-    if not m.totalPhys or not m.totalPageFile:
-        return None, None
-    return (100 * m.availPhys / m.totalPhys,
-            100 * (m.totalPageFile - m.availPageFile) / m.totalPageFile)
+        return None
+    if not m.totalPhys or not m.totalPageFile or m.availPhys > m.totalPhys or m.availPageFile > m.totalPageFile:
+        return None
+    return m
+
+
+def memory_percent(kernel=KERNEL):
+    status = memory_status(kernel)
+    return status.percentages() if status is not None else (None, None)
 
 
 def _minute(value):
