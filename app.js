@@ -1504,7 +1504,8 @@
         if (!doc.ok) { toast(doc.message || '저장하지 못했어요', 'alert'); return; }
         BK.health.manmulFolder = doc.manmulFolder;
         BK.manmulDraft = null;
-        BK.doctor = null;
+        BK.doctorRequest = null;
+        bkLoadDoctor(true);
         MM.doc = null;
         MM.at = 0;
         render();
@@ -2332,12 +2333,9 @@
             '<p class="order-hint">LIVE는 저장소의 <b>data/live-state.json</b> 하나만 읽습니다. 동·호수·고객 이름·금액은 이 파일에 넣지 않습니다.</p>' +
           '</section>' +
           '<section class="card doctor-card" id="doctor-card">' +
-            '<div class="card-head"><h2>' + icon('shield') + 'PC 환경 진단</h2><span class="sub">Doctor · 이 PC 가 24시간 돌 수 있는지</span></div>' +
+            '<div class="card-head"><h2>' + icon('shield') + 'PC 환경 진단</h2>' +
+              '<button class="btn btn-sm" data-act="doctor-run">' + icon('refresh') + '다시 점검</button></div>' +
             '<div id="doctor-body"></div>' +
-            '<div class="doc-acts">' +
-              '<button class="btn btn-sm" data-act="doctor-run">' + icon('shield') + '내 PC 연결 점검 (Doctor)</button>' +
-              '<span class="sc-hint">절대 경로 · 계정은 내보내지 않습니다</span>' +
-            '</div>' +
           '</section>' +
           '<section class="card">' +
             '<div class="card-head"><h2>' + icon('clock') + '5단계 일별 루프 시간표</h2><span class="sub">' +
@@ -4174,6 +4172,8 @@
     accountUsageAt: 0,
     doctor: null,           /* GET /api/doctor 결과 */
     doctorAt: 0,
+    doctorRequest: null,
+    doctorFailed: false,
     routines: null,
     routinesAt: 0,
     routinesVersion: 0,
@@ -4807,6 +4807,7 @@
 
   function bkDoctorBadge() {
     if (BK.state !== 'server') return '';
+    if (BK.doctorFailed) return ' · 조회 실패';
     if (!BK.doctor) return '';
     var s = BK.doctor.summary || {};
     if (s.fail) return ' · 실패 ' + s.fail;
@@ -5053,26 +5054,47 @@
   /* ── PC 진단 ── */
   function bkLoadDoctor(force) {
     if (BK.state !== 'server') return Promise.resolve(null);
+    if (BK.doctorRequest) return BK.doctorRequest;
     if (!force && BK.doctor && (Date.now() - (BK.doctorAt || 0)) < 20000) return Promise.resolve(BK.doctor);
-    bkRenderDoctor();
-    return bkJson('/api/doctor', { timeout: 30000 }).then(function (doc) {
-      if (doc && doc.checks) {
-        BK.doctor = doc;
-        BK.doctorAt = Date.now();
-        bkRenderDoctor();
-        bkRenderSched();
+    BK.doctor = null;
+    BK.doctorFailed = false;
+    var request = bkJson('/api/doctor', { timeout: 30000 }).then(function (doc) {
+      if (BK.doctorRequest !== request) return null;
+      /* 점검 항목 자체의 실패(ok: false)도 유효한 진단 결과입니다. */
+      if (!doc || doc.__status !== 200 || !doc.summary || !Array.isArray(doc.checks) ||
+          !doc.checks.length || doc.checks.some(function (c) { return !c || !c.id || !c.status; })) {
+        throw new Error('진단 응답 오류');
       }
+      BK.doctor = doc;
+      BK.doctorAt = Date.now();
       return doc;
-    }).catch(function () { bkRenderDoctor(); return null; });
+    }).catch(function () {
+      if (BK.doctorRequest === request) BK.doctorFailed = true;
+      return null;
+    }).finally(function () {
+      if (BK.doctorRequest !== request) return;
+      BK.doctorRequest = null;
+      bkRenderDoctor();
+      bkRenderSched();
+    });
+    BK.doctorRequest = request;
+    bkRenderDoctor();
+    bkRenderSched();
+    return request;
   }
 
   function bkDoctorRow(c) {
     var st = c.status === 'ok' ? 'ok' : c.status === 'warn' ? 'warn' : c.status === 'skip' ? 'skip' : 'fail';
     var mark = st === 'ok' ? icon('check') : st === 'warn' ? icon('alert') : st === 'skip' ? icon('clock') : icon('x');
     var tag = { ok: '정상', warn: '확인', skip: '건너뜀', fail: '실패' }[st];
+    var meter = '';
+    if ((c.id === 'memory' || c.id === 'disk') && Number.isFinite(c.usedPct) &&
+        c.usedPct >= 0 && c.usedPct <= 100) {
+      meter = '<span class="doc-meter" aria-hidden="true"><span style="width:' + c.usedPct + '%"></span></span>';
+    }
     return '<div class="doc-row ' + st + '">' +
       '<span class="doc-mark">' + mark + '</span>' +
-      '<span class="doc-body"><strong>' + esc(c.label) + '</strong><small>' + esc(c.detail || '') +
+      '<span class="doc-body"><strong>' + esc(c.label) + '</strong><small>' + esc(c.detail || '') + meter +
         (c.hint ? '<em class="doc-hint">' + esc(c.hint) + '</em>' : '') + '</small></span>' +
       '<span class="doc-tag">' + tag + '</span></div>';
   }
@@ -5080,9 +5102,16 @@
   function bkRenderDoctor() {
     var host = el('doctor-body');
     if (!host) return;
+    var retry = document.querySelector('#doctor-card [data-act="doctor-run"]');
+    if (retry) retry.disabled = BK.state !== 'server' || !!BK.doctorRequest;
     if (BK.state !== 'server') {
       host.innerHTML = '<p class="sq-static">' + icon('cloud') +
         '<span>server.py 를 켜면 이 PC 의 Python · Git · gh · Claude/Codex CLI · 저장소 쓰기 · 포트를 한 번에 점검합니다.</span></p>';
+      return;
+    }
+    if (BK.doctorFailed) {
+      host.innerHTML = '<p class="sq-static" role="alert">' + icon('alert') +
+        '<span>점검 결과를 받지 못했습니다. 서버 연결을 확인한 뒤 다시 점검하세요.</span></p>';
       return;
     }
     var doc = BK.doctor;
@@ -5108,10 +5137,9 @@
       return;
     }
     if (ui.tab !== 'settings') go('settings');
-    bkLoadDoctor(true).then(function () {
+    bkLoadDoctor(true).then(function (d) {
       var card = el('doctor-card');
-      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      var d = BK.doctor;
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
       if (d && d.summary) {
         toast('PC 진단 · 정상 ' + (d.summary.ok || 0) + ' · 확인 ' + (d.summary.warn || 0) + ' · 실패 ' + (d.summary.fail || 0));
       }
