@@ -17,11 +17,11 @@ def exhausted(result):
     return any(re.match(pattern,line.strip()) for line in (err.splitlines()[-2:] + out.splitlines()[:1]))
 
 
-def choose(first, resolve, invoke, paid):
+def choose(first, resolve, invoke, paid, *, first_agent=None):
     order = [first] + [a for a in SUBS if a != first]
     hits = []
     for name in order:
-        agent = resolve(name)
+        agent = first_agent if name == first and first_agent is not None else resolve(name)
         if not agent["ready"]:
             if name in ("codex2","codex3") and name != first:
                 continue

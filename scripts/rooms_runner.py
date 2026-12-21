@@ -148,7 +148,7 @@ def execute(account, prompt, timeout, workdir, model="", on_call=None, before_ca
             return code,output,error,elapsed
 
         chosen, result, hits = ai_runner.jin_switch.choose(account,ai_runner.resolve_agent,invoke,
-            lambda: ai_runner.paid_run(workdir,prompt,timeout,room=True))
+            lambda: ai_runner.paid_run(workdir, prompt, timeout, room=True), first_agent=agent)
         rc,out,err,ms = result
         if hits:
             label = ai_runner.AGENT_ACCOUNTS[chosen]["label"]

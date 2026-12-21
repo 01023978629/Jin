@@ -1099,7 +1099,7 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
                 return paid_run(path,prompt,timeout)
 
             if account in jin_switch.SUBS:
-                account, result, hits = jin_switch.choose(account,resolve_agent,invoke,api)
+                account, result, hits = jin_switch.choose(account, resolve_agent, invoke, api, first_agent=agent)
                 if hits:
                     label = AGENT_ACCOUNTS[account]["label"]
                     agent = resolve_agent(account)
