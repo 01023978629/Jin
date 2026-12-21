@@ -32,6 +32,8 @@ Python 3 하나로 바로 뜹니다.
   · GET/POST /api/phone-view  휴대폰 보기(같은 와이파이의 휴대폰에서 화면 보기) 상태 · 켜기/끄기 — 이 PC 화면에서만
   · GET/POST /api/watchdog    멈춘 작업방 · 연결 오류 자동 감시 상태 · 설정 · 지금 한 번 점검 (계획 2차)
   · GET/POST /api/briefing    아침 · 저녁 자동 브리핑 — 최근 브리핑 · 지금 만들기 · 설정 (계획 3차)
+  · GET  /api/ai-office        AI 비서실 — 총괄 브리핑 · A~F팀 할 일 · 협업 담당자 (data/ai_office.json)
+  · POST /api/ai-office/team · /todo · /briefing   팀 정보 · 팀별 할 일 · 총괄 브리핑 수정
 
 휴대폰 보기 — 같은 와이파이의 휴대폰에서 Jin 화면을 봅니다 (보기 전용)
   · 이 PC 의 Jin 화면 설정에서 스위치를 켜면 '포트 + 1'(기본 8766)에 보기 전용 문이 하나 더 열립니다.
@@ -167,6 +169,7 @@ import keeper
 import routines
 import manmul_board
 import manmul_paths
+import ai_office
 from account_usage import LiveCodexUsage, account_usage, read_live_limits, LiveError
 from error_log import SWALLOWED_ERRORS, SWALLOWED_LOCK, _ERR_PATH_RE, record_swallowed_error, swallowed_errors_summary
 from server_helpers import MAX_BODY, ResponseMixin
@@ -287,7 +290,8 @@ DENY_NAMES = {"attach.local.json", "attach.local.json.tmp", "worker.lock", ".liv
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
               "watchdog.json", "watchdog-state.json",                     # 감시 설정 · 마지막 점검 기록
-              "briefing.json", "briefing-state.json", "routines.local.json", "routine-state.local.json"}                    # 브리핑 설정 · 보낸 기록 · 미리보기
+              "briefing.json", "briefing-state.json", "routines.local.json", "routine-state.local.json",                    # 브리핑 설정 · 보낸 기록 · 미리보기
+              "ai_office.json", "ai_office.json.tmp", "ai_office.json.broken"}                                          # AI 비서실 — API 로만 읽음 · 깨진 사본
 
 
 def static_blocked(parts):
@@ -2424,6 +2428,16 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         if path == "/api/manmul" and method == "GET":
             return self._json(manmul_board.snapshot(
                 DATA, rooms.AGENT_NAME if rooms else {}, local=self._this_pc))
+        if path == "/api/ai-office" and method == "GET":
+            return self._json(ai_office.get_office_state(data_dir=DATA))
+        if path == "/api/ai-office/team" and method == "POST":
+            return self._api_ai_office_team()
+        if path == "/api/ai-office/todo" and method == "POST":
+            return self._api_ai_office_todo()
+        if path == "/api/ai-office/briefing" and method == "POST":
+            return self._api_ai_office_briefing()
+        if path in ("/api/ai-office", "/api/ai-office/team", "/api/ai-office/todo", "/api/ai-office/briefing"):
+            return self._err(405, "method_not_allowed", "요청 방식을 확인하세요")
         if path == "/api/health":
             return self._api_health()
         if path == "/api/keepawake" and method == "GET":
@@ -2727,6 +2741,69 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                                                 "보냄" if st["sendKakao"] else "미리보기만",
                                                 st["times"]["morning"], st["times"]["evening"]))
         return self._json({"ok": True, "briefing": st})
+
+    def _api_ai_office_team(self):
+        """POST /api/ai-office/team — 팀 이름 · 역할 · 상태 · 메모 · 협업 담당자 · 분담 대화 수정."""
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "invalid_body", "JSON 객체를 보내 주세요")
+        try:
+            state = ai_office.update_team(
+                body.get("team_key", body.get("team")),
+                name=body.get("name"), role=body.get("role"), status=body.get("status"),
+                memo=body.get("memo"), assignee=body.get("assignee"),
+                channel=body.get("channel"), data_dir=DATA)
+        except ai_office.OfficeNotFound as exc:
+            return self._err(404, "not_found", str(exc))
+        except ValueError as exc:
+            return self._err(400, "invalid_body", str(exc))
+        return self._json(state)
+
+    def _api_ai_office_todo(self):
+        """POST /api/ai-office/todo — action(add · toggle · update · delete)으로 팀별 할 일 관리."""
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "invalid_body", "JSON 객체를 보내 주세요")
+        team = body.get("team_key", body.get("team"))
+        action = body.get("action")
+        if not isinstance(action, str) or action not in ("add", "toggle", "update", "delete"):
+            return self._err(400, "invalid_action", "action 은 add · toggle · update · delete 중 하나여야 합니다")
+        tid = body.get("todo_id", body.get("id"))
+        try:
+            if action == "add":
+                state = ai_office.add_todo(team, body.get("text"), assignee=body.get("assignee"),
+                                           channel=body.get("channel", ""), data_dir=DATA)
+            elif action == "toggle":
+                state = ai_office.toggle_todo(team, tid, done=body.get("done"), data_dir=DATA)
+            elif action == "update":
+                state = ai_office.update_todo(team, tid, text=body.get("text"),
+                                              assignee=body.get("assignee"), channel=body.get("channel"),
+                                              done=body.get("done"), data_dir=DATA)
+            else:
+                state = ai_office.delete_todo(team, tid, data_dir=DATA)
+        except ai_office.OfficeNotFound as exc:
+            return self._err(404, "not_found", str(exc))
+        except ValueError as exc:
+            return self._err(400, "invalid_body", str(exc))
+        return self._json(state)
+
+    def _api_ai_office_briefing(self):
+        """POST /api/ai-office/briefing — 총괄 브리핑(제목 · 요약 · 핵심 항목 · 할 일 · 날짜) 수정."""
+        try:
+            body = self._body()
+        except ValueError:
+            return self._err(400, "invalid_body", "JSON 객체를 보내 주세요")
+        try:
+            state = ai_office.update_briefing(
+                title=body.get("title"), summary=body.get("summary"), points=body.get("points"),
+                todos=body.get("todos"), date=body.get("date"), data_dir=DATA)
+        except ai_office.OfficeNotFound as exc:
+            return self._err(404, "not_found", str(exc))
+        except ValueError as exc:
+            return self._err(400, "invalid_body", str(exc))
+        return self._json(state)
 
     def _api_telegram(self, method):
         """작업방 텔레그램 중계 설정 — 토큰은 받기만 하고 돌려주지 않습니다."""

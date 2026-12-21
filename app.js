@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var TABS = ['loop', 'team', 'outputs', 'rooms', 'settings', 'manmul'];
+  var TABS = ['loop', 'team', 'outputs', 'rooms', 'settings', 'manmul', 'office'];
   var STORAGE_BASE = 'manmul-jin.v5';          /* v5 초기 통합 키 — 모드가 섞여 저장되던 자리 */
   var MODE_KEY = 'manmul-jin.mode';
   var MODE = window.JIN_MODE === 'live' ? 'live' : 'demo';
@@ -37,6 +37,7 @@
     team: { title: 'AI 팀 체계', eyebrow: '대표 결정 → 총괄 팀장 → 실무 팀' },
     outputs: { title: '팀 결과 · 승인함', eyebrow: '팀이 만들어 낸 결과와 대표님 결정' },
     rooms: { title: '작업방 · 칸반', eyebrow: '에이전트 단계 · 단계마다 승인 · 수신함(파일 · MCP)' },
+    office: { title: 'AI 비서실', eyebrow: '총괄 브리핑 · A~F팀 할 일 · 협업 담당자 분담' },
     settings: { title: '루프 규칙 · 설정', eyebrow: '시간표 · 한도 · 연결 · 권한' }
   };
 
@@ -2620,7 +2621,486 @@
   }
 
 
-  var VIEWS = { manmul: viewManmul, loop: viewLoop, team: viewTeam, outputs: viewOutputs, rooms: viewRooms, settings: viewSettings };
+  /* ── AI 비서실 (#office) — scripts/ai_office.py · /api/ai-office* ── */
+  var OF = { doc: null, at: 0, busy: false, saving: false, error: false, filter: '', editTeam: '', editTodo: '', editBrief: false };
+  var OF_STATUSES = ['가동', '대기', '점검', '보류', '중지'];
+
+  function officeReadOnly() { return viewOnly() || BK.state !== 'server'; }
+
+  function refreshOffice(force) {
+    if (BK.state !== 'server' || OF.busy || (!force && Date.now() - OF.at < 30000)) return;
+    OF.busy = true;
+    if (force) render();
+    bkJson('/api/ai-office').then(function (doc) {
+      if (!doc || !doc.ok || !doc.teams) throw new Error('office');
+      OF.doc = doc;
+      OF.error = false;
+    }).catch(function () {
+      OF.error = true;
+    }).then(function () {
+      OF.at = Date.now();
+      OF.busy = false;
+      if (ui.tab === 'office' && !OF.editTeam && !OF.editTodo && !OF.editBrief) render();
+    });
+  }
+
+  function officePost(path, body, okMsg) {
+    if (officeReadOnly()) {
+      if (viewOnly()) viewStop();
+      else toast('PC의 Jin 서버에서만 비서실을 바꿀 수 있어요', 'alert');
+      return Promise.resolve(null);
+    }
+    if (OF.saving) return Promise.resolve(null);      /* 연타 · 더블 클릭 중복 제출 방지 */
+    OF.saving = true;
+    return bkJson(path, { method: 'POST', body: JSON.stringify(body) }).then(function (doc) {
+      if (!doc || !doc.ok) {
+        toast((doc && doc.message) || '비서실에 저장하지 못했어요', 'alert');
+        return null;
+      }
+      OF.doc = doc;
+      OF.error = false;
+      OF.at = Date.now();
+      if (okMsg) toast(okMsg);
+      return doc;
+    }).catch(function () {
+      toast('Jin 서버에 닿지 못했어요', 'alert');
+      return null;
+    }).then(function (doc) {
+      OF.saving = false;
+      return doc;
+    });
+  }
+
+  function officeTokens(v) {
+    return String(v == null ? '' : v).split(/[·,\/&]/).map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+
+  function officeMatches(assignee, target) {
+    if (!target) return true;
+    return officeTokens(assignee).indexOf(target) >= 0;
+  }
+
+  function officeTeamKeys(doc) {
+    return (doc && doc.teamOrder && doc.teamOrder.length) ? doc.teamOrder : ['lead', 'A', 'B', 'C', 'D', 'E', 'F'];
+  }
+
+  function officeKeyLabel(key) {
+    return key === 'lead' ? '총괄' : key + '팀';
+  }
+
+  function officeStatusTone(status) {
+    var s = String(status || '');
+    if (s.indexOf('가동') >= 0 || s.indexOf('진행') >= 0) return 'live';
+    if (s.indexOf('대기') >= 0) return 'wait';
+    if (s.indexOf('점검') >= 0 || s.indexOf('보류') >= 0) return 'hold';
+    if (s.indexOf('중지') >= 0 || s.indexOf('오류') >= 0) return 'error';
+    return 'idle';
+  }
+
+  function officeDateLabel(value) {
+    var s = String(value || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    var d = parseDate(s);
+    return s + ' (' + DOW[d.getDay()] + ')';
+  }
+
+  function officeAssigneeList(doc) {
+    doc = doc || {};
+    var list = (doc.assignees || []).slice();
+    function add(v) {
+      officeTokens(v).forEach(function (x) { if (list.indexOf(x) < 0) list.push(x); });
+    }
+    officeTeamKeys(doc).forEach(function (k) {
+      var team = (doc.teams && doc.teams[k]) || {};
+      add(team.assignee);
+      (team.todos || []).forEach(function (todo) { add(todo.assignee); });
+    });
+    ((doc.briefing && doc.briefing.todos) || []).forEach(function (todo) { add(todo.assignee); });
+    return list;
+  }
+
+  /* 담당자별로 맡은 할 일 — 브리핑 할 일 + 팀별 할 일을 한 줄씩 모읍니다. */
+  function officeRowsByAssignee(doc, who) {
+    var rows = [];
+    if (!doc) return rows;
+    ((doc.briefing && doc.briefing.todos) || []).forEach(function (todo) {
+      if (officeMatches(todo.assignee, who)) rows.push({ key: 'brief', label: '총괄 브리핑', todo: todo, brief: true });
+    });
+    officeTeamKeys(doc).forEach(function (key) {
+      var team = doc.teams[key];
+      if (!team) return;
+      (team.todos || []).forEach(function (todo) {
+        if (officeMatches(todo.assignee, who)) rows.push({ key: key, label: officeKeyLabel(key), todo: todo });
+      });
+    });
+    return rows;
+  }
+
+  function officeFindTodo(teamKey, todoId) {
+    var team = OF.doc && OF.doc.teams && OF.doc.teams[teamKey];
+    if (!team) return null;
+    var list = team.todos || [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === todoId) return list[i];
+    return null;
+  }
+
+  function officeAssigneeSelect(current, attrs) {
+    var list = officeAssigneeList(OF.doc || {});       /* 기본 담당자 + 팀·할 일에 쓰인 담당자까지 */
+    if (current && list.indexOf(current) < 0) list.push(current);
+    if (!list.length) list = ['미지정'];
+    return '<select class="input ofc-select" ' + (attrs || '') + '>' + list.map(function (a) {
+      return '<option value="' + esc(a) + '"' + (a === (current || '미지정') ? ' selected' : '') + '>' + esc(a) + '</option>';
+    }).join('') + '</select>';
+  }
+
+  function officeChip(text, cls) {
+    if (!text) return '';
+    return '<span class="ofc-chip' + (cls ? ' ' + cls : '') + '">' + esc(text) + '</span>';
+  }
+
+  function officeFieldValue(form, name) {
+    var x = form.querySelector('[name="' + name + '"]');
+    return x ? x.value : '';
+  }
+
+  function officeBriefCard(doc) {
+    var b = doc.briefing || {};
+    var stats = doc.stats || { teams: 0, todos: 0, done: 0, open: 0 };
+    var actions = '<div class="ofc-brief-acts">' +
+      (OF.editBrief ? '' :
+        '<button type="button" class="btn btn-sm btn-ghost" data-ofc="brief-edit"' + (officeReadOnly() ? ' disabled' : '') + '>' + icon('edit') + '브리핑 수정</button>') +
+      '<button type="button" class="btn btn-sm btn-ghost" data-ofc="refresh"' + (OF.busy ? ' disabled' : '') + '>' + icon('refresh') + (OF.busy ? '확인 중…' : '새로 읽기') + '</button>' +
+      '</div>';
+    var head = '<div class="card-head ofc-brief-head"><div class="ofc-brief-title">' +
+      '<p class="ofc-kicker">' + icon('brief') + '총괄 실장 브리핑 · ' + esc(officeDateLabel(b.date || doc.date)) + '</p>' +
+      '<h2>' + esc(b.title || '총괄 브리핑') + '</h2></div>' + actions + '</div>';
+    var edit = '';
+    if (OF.editBrief) {
+      edit = '<form class="ofc-edit ofc-brief-edit" data-ofc-form="brief">' +
+        '<label class="ofc-field"><span>제목</span><input class="input" name="title" value="' + esc(b.title || '') + '" required maxlength="120"></label>' +
+        '<label class="ofc-field"><span>요약</span><textarea class="input" name="summary" rows="3" required maxlength="2000">' + esc(b.summary || '') + '</textarea></label>' +
+        '<label class="ofc-field"><span>핵심 항목 <em>한 줄에 하나씩</em></span><textarea class="input" name="points" rows="5" maxlength="3000">' + esc((b.points || []).join('\n')) + '</textarea></label>' +
+        '<div class="ofc-edit-row"><label class="ofc-field"><span>날짜</span><input class="input" type="date" name="date" value="' + esc(b.date || doc.date || '') + '"></label></div>' +
+        '<div class="ofc-edit-acts"><button type="button" class="btn btn-sm btn-ghost" data-ofc="brief-cancel">취소</button>' +
+        '<button type="submit" class="btn btn-sm btn-primary">' + icon('check') + '브리핑 저장</button></div>' +
+        '<p class="ofc-hint">할 일은 카드 아래 목록에서 체크하고, 내용·담당자는 팀 카드에서 고칠 수 있어요.</p></form>';
+    }
+    var points = (b.points || []).length
+      ? '<ul class="ofc-points">' + b.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>'
+      : '';
+    var briefTodos = (b.todos || []).length
+      ? '<div class="ofc-brief-todos"><div class="ofc-subhead"><b>오늘 총괄 할 일</b><span>' +
+        (b.todos.filter(function (x) { return x.done; }).length) + ' / ' + b.todos.length + ' 완료</span></div><ul class="ofc-todos ofc-todos-brief">' +
+        b.todos.map(function (todo, idx) {
+          return '<li class="ofc-todo' + (todo.done ? ' done' : '') + '">' +
+            '<label class="ofc-check"><input type="checkbox" data-ofc-check="brief-todo" data-idx="' + idx + '"' + (todo.done ? ' checked' : '') + (officeReadOnly() ? ' disabled' : '') + ' aria-label="완료 표시">' +
+            '<span class="ofc-box">' + icon('check') + '</span></label>' +
+            '<div class="ofc-todo-body"><span class="ofc-todo-text">' + esc(todo.text) + '</span>' +
+            '<span class="ofc-todo-meta">' + officeChip(todo.assignee ? '담당 ' + todo.assignee : '', 'ofc-chip-who') +
+            (todo.channel ? officeChip(todo.channel, 'ofc-chip-ch') : '') + '</span></div></li>';
+        }).join('') + '</ul></div>'
+      : '';
+    return '<section class="card ofc-brief" id="ofc-brief">' + head +
+      '<div class="ofc-stats"><span>팀 <b>' + stats.teams + '</b></span><span>할 일 <b>' + stats.todos + '</b></span>' +
+      '<span>완료 <b>' + stats.done + '</b></span><span>남음 <b>' + stats.open + '</b></span></div>' +
+      (edit || ('<p class="ofc-summary">' + esc(b.summary || '') + '</p>' + points)) + briefTodos + '</section>';
+  }
+
+  function officeAssignCard(doc) {
+    var who = OF.filter;
+    var list = officeAssigneeList(doc);
+    var chips = '<div class="filters ofc-filters" role="group" aria-label="담당자별 필터">' +
+      '<button type="button" class="filter' + (!who ? ' active' : '') + '" data-ofc="filter" data-assignee="" aria-pressed="' + (!who) + '">전체</button>' +
+      list.map(function (a) {
+        var mine = officeRowsByAssignee(doc, a);
+        var open = mine.filter(function (r) { return !r.todo.done; }).length;
+        return '<button type="button" class="filter' + (who === a ? ' active' : '') + '" data-ofc="filter" data-assignee="' + esc(a) + '" aria-pressed="' + (who === a) + '">' +
+          esc(a) + (mine.length ? '<em>' + open + '/' + mine.length + '</em>' : '') + '</button>';
+      }).join('') + '</div>';
+    var body = '';
+    if (!who) {
+      body = '<div class="ofc-assign-grid">' + list.map(function (a) {
+        var mine = officeRowsByAssignee(doc, a);
+        if (!mine.length) return '';
+        var open = mine.filter(function (r) { return !r.todo.done; }).length;
+        var teams = [];
+        mine.forEach(function (r) { if (teams.indexOf(r.label) < 0) teams.push(r.label); });
+        return '<div class="ofc-assign-tile">' +
+          '<button type="button" class="ofc-assign-pick" data-ofc="filter" data-assignee="' + esc(a) + '">' +
+          '<b>' + esc(a) + '</b><em>남은 ' + open + '건 · 전체 ' + mine.length + '건</em>' + icon('arrow') + '</button>' +
+          '<div class="ofc-assign-teams">' + teams.map(function (t) { return officeChip(t, 'ofc-chip-team'); }).join('') + '</div>' +
+          '<ul class="ofc-assign-list">' + mine.slice(0, 3).map(function (r) {
+            return '<li' + (r.todo.done ? ' class="done"' : '') + '><i>' + esc(r.label) + '</i>' + esc(r.todo.text) + '</li>';
+          }).join('') + (mine.length > 3 ? '<li class="ofc-more">외 ' + (mine.length - 3) + '건</li>' : '') + '</ul></div>';
+      }).join('') + '</div>';
+    } else {
+      var mineWho = officeRowsByAssignee(doc, who);
+      var openWho = mineWho.filter(function (r) { return !r.todo.done; }).length;
+      var teamsWho = [];
+      mineWho.forEach(function (r) { if (teamsWho.indexOf(r.label) < 0) teamsWho.push(r.label); });
+      body = '<p class="ofc-filter-note"><b>' + esc(who) + '</b> 님이 맡은 할 일 <b>' + mineWho.length + '</b>건 · 남은 <b>' + openWho +
+        '</b>건 · ' + (teamsWho.length ? esc(teamsWho.join(' · ')) : '아직 맡은 일이 없어요') +
+        ' <button type="button" class="ofc-link" data-ofc="filter" data-assignee="">전체 보기</button></p>';
+    }
+    return '<section class="card ofc-assign" id="ofc-assign"><div class="card-head"><h2>' + icon('users') + '협업 담당자별 분담</h2>' +
+      '<span class="sub">누가 어떤 대화에서 무슨 일을 맡는지 한눈에</span></div>' + chips + body + '</section>';
+  }
+
+  function officeTodoRow(teamKey, todo) {
+    var editing = OF.editTodo === teamKey + ':' + todo.id;
+    if (editing) {
+      return '<li class="ofc-todo ofc-todo-edit" data-id="' + esc(todo.id) + '">' +
+        '<form class="ofc-edit" data-ofc-form="todo" data-team="' + esc(teamKey) + '" data-id="' + esc(todo.id) + '">' +
+        '<label class="ofc-field"><span>할 일</span><input class="input" name="text" value="' + esc(todo.text) + '" required maxlength="300"></label>' +
+        '<div class="ofc-edit-row"><label class="ofc-field"><span>담당자</span>' + officeAssigneeSelect(todo.assignee, 'name="assignee"') + '</label>' +
+        '<label class="ofc-field"><span>분담 대화 / 루프</span><input class="input" name="channel" value="' + esc(todo.channel || '') + '" maxlength="120" placeholder="선택"></label></div>' +
+        '<div class="ofc-edit-acts"><button type="button" class="btn btn-sm btn-ghost" data-ofc="todo-cancel">취소</button>' +
+        '<button type="submit" class="btn btn-sm btn-primary">' + icon('check') + '저장</button></div></form></li>';
+    }
+    return '<li class="ofc-todo' + (todo.done ? ' done' : '') + '" data-id="' + esc(todo.id) + '">' +
+      '<label class="ofc-check"><input type="checkbox" data-ofc-check="todo" data-team="' + esc(teamKey) + '" data-id="' + esc(todo.id) + '"' +
+      (todo.done ? ' checked' : '') + (officeReadOnly() ? ' disabled' : '') + ' aria-label="완료 표시">' +
+      '<span class="ofc-box">' + icon('check') + '</span></label>' +
+      '<div class="ofc-todo-body"><span class="ofc-todo-text">' + esc(todo.text) + '</span>' +
+      '<span class="ofc-todo-meta">' + officeChip(todo.assignee ? '담당 ' + todo.assignee : '', 'ofc-chip-who') +
+      (todo.channel ? officeChip(todo.channel, 'ofc-chip-ch') : '') + '</span></div>' +
+      '<span class="ofc-todo-acts">' +
+      '<button type="button" class="icon-btn" data-ofc="todo-edit" data-team="' + esc(teamKey) + '" data-id="' + esc(todo.id) + '" aria-label="할 일 수정" title="수정"' + (officeReadOnly() ? ' disabled' : '') + '>' + icon('edit') + '</button>' +
+      '<button type="button" class="icon-btn" data-ofc="todo-delete" data-team="' + esc(teamKey) + '" data-id="' + esc(todo.id) + '" aria-label="할 일 삭제" title="삭제"' + (officeReadOnly() ? ' disabled' : '') + '>' + icon('x') + '</button>' +
+      '</span></li>';
+  }
+
+  function officeTeamCard(doc, key) {
+    var team = doc.teams[key];
+    if (!team) return '';
+    var all = team.todos || [];
+    var matched = all.filter(function (todo) { return officeMatches(todo.assignee, OF.filter); });
+    var teamHit = officeMatches(team.assignee, OF.filter);
+    if (OF.filter && !teamHit && !matched.length) return '';
+    var editing = OF.editTeam === key;
+    var doneN = all.filter(function (todo) { return todo.done; }).length;
+    var lead = key === 'lead';
+    var statuses = OF_STATUSES.slice();
+    if (team.status && statuses.indexOf(team.status) < 0) statuses.unshift(team.status);
+    var head = '<div class="ofc-team-head">' +
+      '<span class="ofc-key' + (lead ? ' lead' : '') + '">' + esc(lead ? '총괄' : key) + '</span>' +
+      '<div class="ofc-team-name"><h3>' + esc(team.name) + '</h3><p>' + esc(team.role) + '</p></div>' +
+      '<span class="badge status ' + officeStatusTone(team.status) + '"><i class="badge-dot"></i>' + esc(team.status) + '</span></div>';
+    var meta = '<div class="ofc-team-meta">' +
+      officeChip('담당 ' + (team.assignee || '미지정'), 'ofc-chip-who') +
+      officeChip('대화 ' + (team.channel || '미지정'), 'ofc-chip-ch') +
+      '<span class="ofc-chip ofc-chip-count">할 일 <b>' + (all.length - doneN) + '</b> / ' + all.length + ' 남음</span></div>';
+    var memo = '<p class="ofc-memo' + (team.memo ? '' : ' ofc-memo-empty') + '">' + esc(team.memo || '메모가 없어요. [팀 정보 · 담당 수정]으로 적어 보세요.') + '</p>';
+    var editForm = editing
+      ? '<form class="ofc-edit" data-ofc-form="team" data-team="' + esc(key) + '">' +
+        '<label class="ofc-field"><span>팀 이름</span><input class="input" name="name" value="' + esc(team.name) + '" required maxlength="80"></label>' +
+        '<div class="ofc-edit-row"><label class="ofc-field"><span>역할</span><input class="input" name="role" value="' + esc(team.role) + '" required maxlength="80"></label>' +
+        '<label class="ofc-field"><span>상태</span><select class="input ofc-select" name="status">' + statuses.map(function (s) { return '<option value="' + esc(s) + '"' + (s === team.status ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('') + '</select></label></div>' +
+        '<div class="ofc-edit-row"><label class="ofc-field"><span>협업 담당자 <em>여러 명은 · 로 구분</em></span><input class="input" name="assignee" list="ofc-assignee-list" value="' + esc(team.assignee || '') + '" required maxlength="120"></label>' +
+        '<label class="ofc-field"><span>분담 대화 / 루프</span><input class="input" name="channel" value="' + esc(team.channel || '') + '" maxlength="120"></label></div>' +
+        '<label class="ofc-field"><span>메모</span><textarea class="input" name="memo" rows="2" maxlength="1000">' + esc(team.memo || '') + '</textarea></label>' +
+        '<div class="ofc-edit-acts"><button type="button" class="btn btn-sm btn-ghost" data-ofc="team-cancel">취소</button>' +
+        '<button type="submit" class="btn btn-sm btn-primary">' + icon('check') + '팀 정보 저장</button></div></form>'
+      : '';
+    var todoNote = '';
+    if (OF.filter && !matched.length) {
+      todoNote = '<p class="ofc-empty">' + esc(OF.filter) + ' 님이 맡은 할 일은 이 팀에 없어요.' + (teamHit ? ' 팀 담당에는 포함돼 있어요.' : '') + '</p>';
+    } else if (!all.length) {
+      todoNote = '<p class="ofc-empty">아직 할 일이 없어요. 아래에서 새 할 일을 더해 보세요.</p>';
+    }
+    var list = matched.map(function (todo) { return officeTodoRow(key, todo); }).join('');
+    var addForm = officeReadOnly() ? '' :
+      '<form class="ofc-add" data-ofc-form="add" data-team="' + esc(key) + '">' +
+      '<input class="input ofc-add-text" name="text" placeholder="' + esc(officeKeyLabel(key)) + ' 새 할 일을 적어 주세요" maxlength="300" required>' +
+      '<div class="ofc-add-row"><label class="ofc-field ofc-field-inline"><span>담당</span>' + officeAssigneeSelect(OF.filter || '피클', 'name="assignee"') + '</label>' +
+      '<label class="ofc-field ofc-field-inline ofc-field-grow"><span>대화</span><input class="input" name="channel" maxlength="120" placeholder="분담 대화/루프 (선택)"></label>' +
+      '<button type="submit" class="btn btn-sm btn-primary ofc-add-btn">' + icon('plus') + '추가</button></div></form>';
+    return '<article class="card ofc-team' + (lead ? ' ofc-team-lead' : '') + '" data-ofc-team="' + esc(key) + '">' +
+      head + meta + (editForm || memo) +
+      '<div class="ofc-team-acts">' + (editing ? '' :
+        '<button type="button" class="btn btn-sm btn-ghost" data-ofc="team-edit" data-team="' + esc(key) + '"' + (officeReadOnly() ? ' disabled' : '') + '>' + icon('edit') + '팀 정보 · 담당 수정</button>') +
+      '<span class="ofc-team-note">' + (OF.filter ? esc(OF.filter) + ' 담당 ' + matched.length + '건' : '남은 할 일 ' + (all.length - doneN) + '건') + '</span></div>' +
+      todoNote + (list ? '<ul class="ofc-todos">' + list + '</ul>' : '') + addForm + '</article>';
+  }
+
+  function viewOffice() {
+    if (BK.state !== 'server') {
+      return '<div class="ofc-view"><section class="card ofc-gate"><h2>' + icon('brief') + 'AI 비서실</h2>' +
+        '<p>AI 비서실은 PC의 Jin 서버(server.py)에 연결하면 열립니다. 총괄 브리핑과 A~F팀 할 일, 협업 담당자 분담이 여기에 모입니다.</p>' +
+        '<p class="ofc-hint">서버를 켜면 data/ai_office.json 에 이 PC의 비서실 기록이 저장되고, 휴대폰 보기에서는 보기만 됩니다.</p></section></div>';
+    }
+    var doc = OF.doc;
+    if (!doc) {
+      return '<div class="ofc-view"><section class="card ofc-gate" role="status"><p>' +
+        (OF.error ? '비서실을 읽지 못했어요. 잠시 뒤 다시 확인해 주세요.' : 'AI 비서실을 읽고 있습니다…') +
+        ' <button type="button" class="btn btn-sm btn-ghost" data-ofc="refresh"' + (OF.busy ? ' disabled' : '') + '>' + icon('refresh') + '새로 읽기</button></p></section></div>';
+    }
+    var options = officeAssigneeList(doc).map(function (a) { return '<option value="' + esc(a) + '"></option>'; }).join('');
+    var teams = officeTeamKeys(doc).map(function (key) { return officeTeamCard(doc, key); }).join('');
+    if (!teams) teams = '<p class="ofc-empty">' + esc(OF.filter) + ' 님이 맡은 팀·할 일이 아직 없어요.</p>';
+    var updated = String(doc.updatedAt || '').slice(0, 16).replace('T', ' ');
+    return '<div class="ofc-view" id="ofc-view">' +
+      '<datalist id="ofc-assignee-list">' + options + '</datalist>' +
+      officeBriefCard(doc) + officeAssignCard(doc) +
+      '<div class="ofc-teams-head"><h2>' + icon('users') + 'A~F팀 보드 <span>+ 총괄</span></h2>' +
+      '<span class="ofc-stamp">' + (updated ? '저장 ' + esc(updated) + ' · ' : '') + (viewOnly() ? '보기 전용' : 'PC 저장') + '</span></div>' +
+      '<div class="ofc-grid">' + teams + '</div>' +
+      (OF.error ? '<p class="ofc-err">최신 상태를 다시 읽지 못했어요 — 위 내용은 마지막으로 읽은 상태예요.</p>' : '') +
+      '</div>';
+  }
+
+  document.addEventListener('click', function (e) {
+    if (ui.tab !== 'office') return;
+    var t = e.target.closest && e.target.closest('[data-ofc]');
+    if (!t) return;
+    var act = t.getAttribute('data-ofc');
+    if (act === 'refresh') { refreshOffice(true); return; }
+    if (act === 'filter') {
+      var who = t.getAttribute('data-assignee') || '';
+      OF.filter = OF.filter === who ? '' : who;
+      render();
+      return;
+    }
+    if (officeReadOnly()) {
+      toast(viewOnly() ? '휴대폰 보기에서는 볼 수만 있어요' : 'PC의 Jin 서버에서만 바꿀 수 있어요', 'alert');
+      return;
+    }
+    if (act === 'brief-edit') { OF.editBrief = true; OF.editTeam = ''; OF.editTodo = ''; render(); return; }
+    if (act === 'brief-cancel') { OF.editBrief = false; render(); return; }
+    if (act === 'team-edit') {
+      var key = t.getAttribute('data-team');
+      OF.editTeam = OF.editTeam === key ? '' : key;
+      OF.editTodo = '';
+      OF.editBrief = false;
+      render();
+      var nameInput = document.querySelector('[data-ofc-form="team"] input[name="name"]');
+      if (nameInput) nameInput.focus();
+      return;
+    }
+    if (act === 'team-cancel') { OF.editTeam = ''; render(); return; }
+    if (act === 'todo-edit') {
+      OF.editTodo = t.getAttribute('data-team') + ':' + t.getAttribute('data-id');
+      OF.editTeam = '';
+      OF.editBrief = false;
+      render();
+      return;
+    }
+    if (act === 'todo-cancel') { OF.editTodo = ''; render(); return; }
+    if (act === 'todo-delete') {
+      var teamKey = t.getAttribute('data-team');
+      var todoId = t.getAttribute('data-id');
+      var found = officeFindTodo(teamKey, todoId);
+      if (!found) return;
+      if (!window.confirm('이 할 일을 지울까요?\n' + found.text)) return;
+      officePost('/api/ai-office/todo', { team: teamKey, action: 'delete', id: todoId }, '할 일을 지웠어요').then(function (doc) {
+        if (doc) render();
+      });
+    }
+  });
+
+  document.addEventListener('submit', function (e) {
+    var f = e.target && e.target.closest && e.target.closest('[data-ofc-form]');
+    if (!f || ui.tab !== 'office' || !OF.doc) return;
+    e.preventDefault();
+    if (officeReadOnly()) {
+      toast(viewOnly() ? '휴대폰 보기에서는 볼 수만 있어요' : 'PC의 Jin 서버에서만 바꿀 수 있어요', 'alert');
+      return;
+    }
+    var kind = f.getAttribute('data-ofc-form');
+    if (kind === 'add') {
+      var team = f.getAttribute('data-team');
+      var text = officeFieldValue(f, 'text').trim();
+      if (!text) { toast('새 할 일 내용을 적어 주세요', 'alert'); return; }
+      officePost('/api/ai-office/todo', {
+        team: team, action: 'add', text: text,
+        assignee: officeFieldValue(f, 'assignee') || '미지정',
+        channel: officeFieldValue(f, 'channel').trim()
+      }, officeKeyLabel(team) + ' 할 일을 추가했어요').then(function (doc) {
+        if (doc) render();
+      });
+      return;
+    }
+    if (kind === 'team') {
+      var tKey = f.getAttribute('data-team');
+      var payload = {
+        team: tKey,
+        name: officeFieldValue(f, 'name').trim(),
+        role: officeFieldValue(f, 'role').trim(),
+        status: officeFieldValue(f, 'status').trim(),
+        assignee: officeFieldValue(f, 'assignee').trim(),
+        channel: officeFieldValue(f, 'channel').trim(),
+        memo: officeFieldValue(f, 'memo').trim()
+      };
+      if (!payload.name || !payload.role || !payload.status || !payload.assignee) {
+        toast('팀 이름 · 역할 · 상태 · 담당자를 모두 채워 주세요', 'alert');
+        return;
+      }
+      officePost('/api/ai-office/team', payload, officeKeyLabel(tKey) + ' 팀 정보를 저장했어요').then(function (doc) {
+        if (doc) { OF.editTeam = ''; render(); }
+      });
+      return;
+    }
+    if (kind === 'todo') {
+      var eTeam = f.getAttribute('data-team');
+      var eId = f.getAttribute('data-id');
+      var eText = officeFieldValue(f, 'text').trim();
+      if (!eText) { toast('할 일 내용을 적어 주세요', 'alert'); return; }
+      officePost('/api/ai-office/todo', {
+        team: eTeam, action: 'update', id: eId, text: eText,
+        assignee: officeFieldValue(f, 'assignee') || '미지정',
+        channel: officeFieldValue(f, 'channel').trim()
+      }, '할 일을 저장했어요').then(function (doc) {
+        if (doc) { OF.editTodo = ''; render(); }
+      });
+      return;
+    }
+    if (kind === 'brief') {
+      var title = officeFieldValue(f, 'title').trim();
+      var summary = officeFieldValue(f, 'summary').trim();
+      var date = officeFieldValue(f, 'date').trim();
+      if (!title || !summary) { toast('브리핑 제목과 요약을 적어 주세요', 'alert'); return; }
+      var points = officeFieldValue(f, 'points').split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+      officePost('/api/ai-office/briefing', { title: title, summary: summary, points: points, date: date || undefined },
+        '총괄 브리핑을 저장했어요').then(function (doc) {
+        if (doc) { OF.editBrief = false; render(); }
+      });
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (!t || !t.getAttribute || ui.tab !== 'office' || !OF.doc) return;
+    var kind = t.getAttribute('data-ofc-check');
+    if (kind !== 'todo' && kind !== 'brief-todo') return;
+    if (officeReadOnly()) {
+      if (viewOnly()) viewStop();
+      if (ui.tab === 'office') render();             /* 잠금 상태에서 바뀐 체크 표시를 되돌립니다 */
+      return;
+    }
+    if (kind === 'todo') {
+      var team = t.getAttribute('data-team');
+      var id = t.getAttribute('data-id');
+      officePost('/api/ai-office/todo', { team: team, action: 'toggle', id: id, done: !!t.checked },
+        t.checked ? '완료로 표시했어요' : '다시 할 일로 돌렸어요').then(function (doc) {
+        if (ui.tab === 'office') render();
+      });
+      return;
+    }
+    if (kind === 'brief-todo') {
+      var idx = Number(t.getAttribute('data-idx'));
+      var todos = (OF.doc.briefing.todos || []).map(function (todo) {
+        return { id: todo.id, text: todo.text, done: todo.done, assignee: todo.assignee, channel: todo.channel };
+      });
+      if (!todos[idx]) return;
+      todos[idx].done = !!t.checked;
+      officePost('/api/ai-office/briefing', { todos: todos },
+        t.checked ? '총괄 할 일을 완료로 표시했어요' : '다시 할 일로 돌렸어요').then(function (doc) {
+        if (ui.tab === 'office') render();
+      });
+    }
+  });
+
+  var VIEWS = { manmul: viewManmul, loop: viewLoop, team: viewTeam, outputs: viewOutputs, rooms: viewRooms, office: viewOffice, settings: viewSettings };
 
   function render() {
     var tab = TABS.indexOf(ui.tab) >= 0 ? ui.tab : 'loop';
@@ -2707,6 +3187,7 @@
   /* 렌더 뒤 실제 폭을 재서 손보는 일들 */
   function afterRender(tab) {
     if (tab === 'manmul') refreshManmul(false);
+    if (tab === 'office') refreshOffice(false);
     if (tab === 'settings') loadAtlas(false);
     if (tab === 'team') layoutShiftPins();
     if (tab === 'rooms') roomsAfterRender();
@@ -4259,7 +4740,7 @@
 
   function bkSetState(state, note) {
     BK.state = state;
-    if (ui.tab === 'manmul' && state !== 'server') render();
+    if ((ui.tab === 'manmul' || ui.tab === 'office') && state !== 'server') render();
     var badge = el('conn-badge');
     if (badge) {
       badge.setAttribute('data-state', state);
@@ -4731,6 +5212,7 @@
     BK.pollTimer = window.setInterval(function () {
       if (BK.state !== 'server' || document.hidden) return;
       if (ui.tab === 'manmul') refreshManmul(false);
+      if (ui.tab === 'office') refreshOffice(false);
       bkLoadQueue();
       bkRenderRoutines();
       if (ui.tab === 'settings' && Date.now() - BK.museAt >= 30000) loadMuseReview();
