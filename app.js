@@ -4823,6 +4823,7 @@
 
   function accountUsageLabel(account) {
     if (account.provider === 'muse') return account.status;
+    if (account.limitWindowUnknown) return '한도 닿음(창 모름)';
     if (account.limitReached) return '한도 도달' + (account.usedPct != null ? ' ' + account.usedPct + '%' : '');
     if (account.usedPct != null) return (account.provider === 'claudeAgent' ? '사용 ' : '') + account.usedPct + '%';
     if (account.windows.length) return '새 기록 대기';
@@ -4833,12 +4834,22 @@
     return account.usedPct === 100 || !!account.limitReached;
   }
 
+  function accountUsageRetry(account) {
+    return account.limitResetsAt ? '재시도 ' + accountUsageTime(account.limitResetsAt) : '재시도 시각 미제공';
+  }
+
   /* 값이 어디서 왔는지 · 언제 본 값인지 — 실시간(코덱스 app-server) · 기록(rollout · T3) */
-  function accountUsageSource(account) {
+  function accountUsageLogLabel(account) {
+    return account.liveBusy ? '기록 기준 · 확인 중' : '기록 기준';
+  }
+
+  function accountUsageSource(account, detail) {
     var at = account.checkedAt ? accountUsageTime(account.checkedAt) : '';
-    if (account.source === 'live') return '실시간 ' + at;
+    if (account.source === 'live') return (detail ? '코덱스 계정에서 실시간 확인 · ' : '실시간 ') + at;
     if (account.source === 'log' || account.source === 't3') {
-      return '기록 ' + at + (account.stale ? ' · 오래됨' : '');
+      var label = account.source === 'log' ? (detail ? '코덱스 실행 ' : '') + accountUsageLogLabel(account)
+        : (detail ? 'T3 기록 기준' : '기록');
+      return label + ' · ' + at + (account.stale ? ' · 오래됨' : '');
     }
     return account.liveBusy ? '확인 중' : '';
   }
@@ -4877,7 +4888,8 @@
     var top = doc.accounts.reduce(function (highest, account) {
       return account.usedPct != null && (!highest || account.usedPct > highest.usedPct) ? account : highest;
     }, null);
-    var summary = top ? '최고 ' + top.label + ' ' + accountUsageLabel(top) : '최근 한도 기록 없음';
+    var summary = top ? '최고 ' + top.label + ' ' + accountUsageLabel(top) : '사용률 확인 불가';
+    if (top && top.source === 'log') summary += ' · ' + accountUsageLogLabel(top);
     var chips = doc.accounts.map(function (account) {
       var isClaude = account.provider === 'claudeAgent';
       var resets = account.windows.map(function (window) {
@@ -4888,6 +4900,7 @@
           (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
       }).join('');
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
+      if (account.limitWindowUnknown) resets = '<div class="sb-reset">' + esc(accountUsageRetry(account)) + '</div>';
       if (account.provider === 'muse') resets = '<div class="sb-reset">유료 · 작업방 · 코드 검토</div>';
       var source = accountUsageSource(account);
       return '<div class="sb-team' + (accountUsageAtLimit(account) ? ' hot' : '') + '">' +
@@ -5077,23 +5090,24 @@
         }
       }
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
-      var where = account.source === 'live' ? '코덱스 계정에서 실시간 확인 · ' + accountUsageTime(account.checkedAt)
-        : account.source === 'log' ? '코덱스 실행 기록 기준 · 마지막 기록 ' + accountUsageTime(account.checkedAt) +
-          (account.stale ? ' (오래됨)' : '')
-        : account.source === 't3' ? 'T3 기록 기준 · ' + accountUsageTime(account.checkedAt) +
-          (account.stale ? ' (오래됨)' : '')
-        : '';
-      if (account.limitReached) where = '한도에 닿았어요 — 초기화 때까지 이 계정은 쉬어요' + (where ? ' · ' + where : '');
+      var where = accountUsageSource(account, true);
+      if (account.limitWindowUnknown) {
+        where = accountUsageRetry(account) + (where ? ' · ' + where : '');
+      } else if (account.limitReached) {
+        where = '한도에 닿았어요 — 초기화 때까지 이 계정은 쉬어요' + (where ? ' · ' + where : '');
+      }
+      var previous = account.limitWindowUnknown && account.windows.length
+        ? '<p class="meter-note">아래 수치는 한도 오류 전 마지막 기록입니다.</p>' : '';
       detail = (where ? '<p class="meter-note' + (account.stale ? ' stale' : '') + '">' + esc(where) + '</p>' : '') +
         (account.liveError ? '<p class="meter-note">실시간 확인 못 함: ' + esc(account.liveError) + '</p>' : '') + detail;
       return '<article class="account-usage-card"><header><strong>' + esc(label) + '</strong>' +
         '<b class="' + (aboveLimit ? 'hot' : '') + '">' + esc(accountUsageLabel(account)) + '</b></header>' +
         (value == null ? '' : '<div class="meter"><i class="' + (aboveLimit ? 'hot' : '') + '" style="width:' +
           Math.max(0, Math.min(100, value)) + '%"></i></div>') +
-        '<ul>' + (account.windows.length ? account.windows.map(function (window) {
+        previous + '<ul>' + (account.windows.length ? account.windows.map(function (window) {
           return accountUsageWindow(window, isClaude);
         }).join('') :
-          account.provider === 'muse' ? '<li>작업방 또는 별도로 켠 코드 검토에서 실행합니다.</li>' : '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
+          account.provider === 'muse' ? '<li>작업방 또는 별도로 켠 코드 검토에서 실행합니다.</li>' : '<li>창별 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
     }).join('');
     host.innerHTML = '<p class="meter-note">한국시간 ' + esc(accountUsageTime(doc.checkedAt)) + ' 확인' +
       (doc.liveTtlSec ? ' · 코덱스는 ' + Math.round(doc.liveTtlSec / 60) + '분마다 실시간으로 묻고, [새로 확인]은 바로 물어요' : '') +
