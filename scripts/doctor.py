@@ -53,6 +53,7 @@ LIVE_LOCAL = DATA / "live-state.local.json"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kakaobot_status                                    # noqa: E402
 import keepawake
+import manmul_paths
 from console import fits, safe_console                     # noqa: E402
 
 NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -232,6 +233,11 @@ def check_sources():
         return _row("sources", "원천 자료", WARN, "sources/ 비어 있음",
                     "동기화를 한 번 돌리면 깃허브 PR · 검사 기록이 들어옵니다")
     return _row("sources", "원천 자료", OK, "원천 %d / %d종" % (len(found), len(SOURCE_MARKERS)), "")
+
+
+def check_manmul(local=False):
+    exists, detail = manmul_paths.diagnosis(DATA, local)
+    return _row("manmul", "만물 폴더", OK if exists else WARN, detail)
 
 
 def check_kakaobot():
@@ -582,6 +588,7 @@ def run_checks(port=8765, skip_cli=False):
         check_live(),
         check_sources(),
         check_kakaobot(),
+        check_manmul(),
         check_pickle_drive(health),
         check_watchdog(health),
         check_keeper(),
@@ -632,6 +639,8 @@ def main():
     print("Jin PC 환경 진단 · %s · 포트 %d" % (doc["at"][11:16], doc["port"]))
     print("─" * 52)
     for c in doc["checks"]:
+        if c["id"] == "manmul":
+            c = check_manmul(local=True)
         print(" %s %-14s %s" % (mark.get(c["status"], "?"), c["label"], c["detail"]))
         if c["hint"]:
             print("   └ %s" % c["hint"])

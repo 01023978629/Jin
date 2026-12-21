@@ -1486,6 +1486,33 @@
 
   /* ── 4-D. 루프 규칙 · 설정 ───────────────────────────────────────── */
   /* 휴대폰에서 Jin 화면 보기 — 이 PC 화면에서만 켜고 끕니다. 휴대폰(보기 전용)에는 이 카드를 그리지 않습니다. */
+  function manmulFolderCard() {
+    if (viewOnly() || BK.state !== 'server' || !BK.health) return '';
+    return '<section class="card"><div class="card-head"><h2>만물 폴더</h2></div>' +
+      '<div class="field"><input class="input" id="manmul-folder" aria-label="만물 폴더" value="' +
+      esc(BK.manmulDraft == null ? BK.health.manmulFolder || '' : BK.manmulDraft) + '">' +
+      '<button class="btn btn-sm" data-act="manmul-save">저장</button></div>' +
+      '<p class="order-hint">사례 작성 폴더가 들어 있는 폴더의 전체 경로를 입력하세요.</p></section>';
+  }
+
+  function saveManmulFolder() {
+    var input = el('manmul-folder');
+    if (!input || viewOnly() || BK.manmulSaving) return;
+    BK.manmulSaving = true;
+    bkJson('/api/manmul-folder', { method: 'POST', body: JSON.stringify({ manmulFolder: input.value }) })
+      .then(function (doc) {
+        if (!doc.ok) { toast(doc.message || '저장하지 못했어요', 'alert'); return; }
+        BK.health.manmulFolder = doc.manmulFolder;
+        BK.manmulDraft = null;
+        BK.doctor = null;
+        MM.doc = null;
+        MM.at = 0;
+        render();
+        toast(doc.envOverride ? '저장했어요. JIN_MANMUL_DIR 설정이 우선 적용됩니다.' : '만물 폴더를 저장했어요', 'check');
+      }).catch(function () { toast('저장 결과를 확인하지 못했어요', 'alert'); })
+      .finally(function () { BK.manmulSaving = false; });
+  }
+
   function phoneViewCard() {
     if (viewOnly()) return '';
     var pv = (BK.health && BK.health.phoneView) || null;
@@ -2379,6 +2406,7 @@
                 (BK.state !== 'server' ? ' disabled' : '') + ' data-act="live-ai-toggle"></button></div>' +
             agentSettingsRows() +
           '</section>' +
+          manmulFolderCard() +
           phoneViewCard() +
           pickleDriveCard() +
           watchdogCard() +
@@ -3681,6 +3709,7 @@
       case 'account-usage-open': openAccountUsage(); break;
       case 'account-usage-refresh': bkLoadAccountUsage(true); break;
       case 'atlas-rebuild': loadAtlas(true); break;
+      case 'manmul-save': saveManmulFolder(); break;
       case 'phone-view-toggle': bkPhoneViewToggle(); break;
       case 'drive-toggle': bkDriveToggle(); break;
       case 'drive-folder-save': bkDriveSaveFolder(); break;
@@ -3975,6 +4004,7 @@
 
   document.addEventListener('input', function (e) {
     var id = e.target && e.target.id;
+    if (id === 'manmul-folder') BK.manmulDraft = e.target.value;
     if (id === 'cmdk-input') {
       ui.paletteQuery = e.target.value;
       PAL.idx = 0;

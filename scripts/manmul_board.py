@@ -8,6 +8,7 @@ from pathlib import Path
 from statistics import median
 
 import kakaobot_status
+import manmul_paths
 
 KST = timezone(timedelta(hours=9))
 CHANNELS = ("만물웹", "블로그", "네이버지도", "네이버클립", "당근", "메타", "카카오맵", "스레드")
@@ -202,7 +203,7 @@ def snapshot(data, names, local=False, *, now=None, bot=None, journal=None, heal
     root = bot if bot is not None else kakaobot_status.find_bot_dir()
     base = root / "data" if root else None
     journal = journal or Path(os.environ.get("JIN_PROMO_JOURNAL") or
-                              Path.home() / "Desktop/만물/사례 작성/홍보_게시기록.md")
+                              manmul_paths.folder(data, root) / "사례 작성" / "홍보_게시기록.md")
     result = dict(ok=True, local=local, at=now.isoformat(timespec="seconds"), sources={})
     try:
         result["bot"] = bot_health(health if health is not None else kakaobot_status.summarize())
