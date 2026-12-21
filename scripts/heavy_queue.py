@@ -48,15 +48,10 @@ class HeavyQueue:
         out = dict(DEFAULTS)
         for k in DEFAULTS:
             v = raw.get(k)
-            if type(v) not in (int, float):
-                continue
             if k == "heavyWaitMin":
-                if 0 < v <= 1440:
+                if type(v) in (int, float) and 0 < v <= 1440:
                     out[k] = v
-            elif k.endswith("Pct"):
-                if 0 <= v <= 100:
-                    out[k] = v
-            elif 0 <= v <= 1440:
+            elif valid(k, v):
                 out[k] = v
         return out
 
@@ -89,7 +84,7 @@ class HeavyQueue:
         try:
             while True:
                 cfg = self._cfg()
-                if self.stopped() or (canceled and canceled()):
+                if (self.stopped and self.stopped()) or (canceled and canceled()):
                     raise Canceled()
                 with self.changed:
                     left = cfg["heavyWaitMin"] * 60 - (time.monotonic() - start)

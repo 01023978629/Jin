@@ -129,7 +129,13 @@ class HeavyTest(unittest.TestCase):
 
     def test_invalid_runtime_settings_fallback(self):
         bad_gate = heavy_queue.HeavyQueue(
-            lambda: {"heavyMax": "bad", "heavyWaitMin": True, "heavyMinFreePct": -5},
+            lambda: {
+                "heavyMax": 0,
+                "heavyWaitMin": True,
+                "heavyMinFreePct": 12.5,
+                "heavyMaxCommitPct": "bad",
+            },
+            stopped=None,
             memory=Mock(return_value=(30, 60)),
             poll=0,
         )
@@ -137,3 +143,6 @@ class HeavyTest(unittest.TestCase):
         with bad_gate.slot(canceled=None):
             self.assertEqual(bad_gate.snapshot()["running"], 1)
         self.assertEqual(bad_gate.snapshot()["running"], 0)
+
+        float_gate = heavy_queue.HeavyQueue(lambda: {"heavyMax": 1.5}, memory=Mock(return_value=(30, 60)), poll=0)
+        self.assertEqual(float_gate.snapshot()["max"], 2)
