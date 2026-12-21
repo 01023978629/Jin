@@ -57,6 +57,10 @@ data/rooms-kakao-notify.json
 # 아침·저녁 자동 브리핑(계획 3차) — 설정 · 보낸 기록 · 최근 미리보기
 data/briefing.json
 data/briefing-state.json
+# AI 비서실 — 총괄 브리핑 · 팀 할 일 · 협업 담당자 (이 PC에만, API 로만 읽음)
+data/ai_office.json
+data/ai_office.json.tmp
+data/ai_office.json.broken
 # 런타임 상태 자동 백업(계획 12차) — 백업 사본에는 토큰 · 경로가 들어갈 수 있어 Git 제외 · 정적 차단
 data/backups/
 data/pickle-drive.json

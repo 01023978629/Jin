@@ -861,7 +861,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 
   .tabbar{
     position:fixed;left:0;right:0;bottom:0;z-index:70;
-    display:grid;grid-template-columns:repeat(6,minmax(0,1fr));
+    display:grid;grid-template-columns:repeat(7,minmax(0,1fr));
     padding:7px 4px calc(6px + env(safe-area-inset-bottom));
     background:rgba(255,255,255,.94);backdrop-filter:blur(14px);
     border-top:1px solid var(--line);
@@ -3350,3 +3350,160 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
 }
 #muse-review summary { cursor: pointer; padding: 10px 0; font-size: 13px; font-weight: 600; }
 #muse-review pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; font: inherit; line-height: 1.65; }
+
+/* ==========================================================================
+   AI 비서실 (#office) — 총괄 브리핑 · A~F팀 할 일 · 협업 담당자 분담
+   scripts/ai_office.py · /api/ai-office* · data/ai_office.json
+   ========================================================================== */
+.ofc-view{display:flex;flex-direction:column;gap:14px;min-width:0}
+.ofc-gate{display:flex;flex-direction:column;gap:8px}
+.ofc-gate h2{font-size:17px;display:flex;align-items:center;gap:8px}
+.ofc-gate h2 svg{width:19px;height:19px;color:var(--brand)}
+.ofc-gate p{font-size:13px;line-height:1.65;color:var(--ink-2)}
+.ofc-hint{font-size:11.5px;color:var(--ink-3);line-height:1.55}
+.ofc-err{margin:0;padding:9px 12px;border-radius:10px;background:var(--amber-soft);color:var(--amber);font-size:12px;font-weight:600}
+
+/* 총괄 브리핑 */
+.ofc-brief{background:linear-gradient(125deg,var(--card) 52%,var(--brand-soft));border-left:4px solid var(--brand)}
+.ofc-brief-head{align-items:flex-start;margin-bottom:10px}
+.ofc-brief-title{min-width:0}
+.ofc-kicker{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:750;color:var(--brand-ink);letter-spacing:-.01em;margin-bottom:4px}
+.ofc-kicker svg{width:15px;height:15px}
+.ofc-brief-title h2{font-size:19px;letter-spacing:-.03em;line-height:1.35;word-break:keep-all}
+.ofc-brief-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.ofc-stats{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px}
+.ofc-stats span{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line);font-size:11.5px;font-weight:650;color:var(--ink-2)}
+.ofc-stats b{font-size:13px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.ofc-summary{font-size:13.5px;line-height:1.7;color:var(--ink-2);overflow-wrap:anywhere}
+.ofc-points{list-style:none;display:flex;flex-direction:column;gap:5px;margin:10px 0 0}
+.ofc-points li{position:relative;padding-left:14px;font-size:12.5px;line-height:1.55;color:var(--ink-2);overflow-wrap:anywhere}
+.ofc-points li::before{content:"";position:absolute;left:2px;top:7px;width:5px;height:5px;border-radius:50%;background:var(--brand)}
+.ofc-brief-todos{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.ofc-subhead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.ofc-subhead b{font-size:12px;color:var(--ink-2)}
+.ofc-subhead span{font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+
+/* 협업 담당자별 분담 · 필터 */
+.ofc-assign .card-head{margin-bottom:10px}
+.ofc-filters{flex-wrap:wrap;overflow:visible;padding:0;margin-bottom:12px}
+.ofc-filters .filter em{font-style:normal;font-size:10.5px;font-weight:700;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.ofc-filters .filter.active em{color:#93a6c2}
+.ofc-filter-note{font-size:12.5px;color:var(--ink-2);line-height:1.6}
+.ofc-filter-note b{color:var(--ink)}
+.ofc-link{margin-left:4px;font-size:12px;font-weight:700;color:var(--brand-ink);text-decoration:underline;background:none;padding:0;height:auto}
+.ofc-assign-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.ofc-assign-tile{background:var(--surface-2);border:1px solid var(--line);border-radius:13px;padding:11px 12px;min-width:0}
+.ofc-assign-pick{display:flex;align-items:center;gap:7px;width:100%;text-align:left;min-height:30px}
+.ofc-assign-pick b{font-size:13px;letter-spacing:-.02em;color:var(--ink);overflow-wrap:anywhere}
+.ofc-assign-pick em{font-style:normal;font-size:11px;color:var(--ink-3);margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
+.ofc-assign-pick svg{width:14px;height:14px;color:var(--ink-3);flex:none}
+.ofc-assign-pick:hover b,.ofc-assign-pick:hover svg{color:var(--brand-ink)}
+.ofc-assign-teams{display:flex;flex-wrap:wrap;gap:4px;margin:7px 0}
+.ofc-assign-list{list-style:none;display:flex;flex-direction:column;gap:3px}
+.ofc-assign-list li{font-size:11.5px;line-height:1.45;color:var(--ink-2);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ofc-assign-list li i{font-style:normal;font-weight:700;color:var(--brand-ink);margin-right:5px}
+.ofc-assign-list li.done{color:var(--ink-3);text-decoration:line-through}
+.ofc-assign-list li.ofc-more{color:var(--ink-3);font-weight:650}
+
+/* 팀 보드 */
+.ofc-teams-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-top:2px;padding:0 2px}
+.ofc-teams-head h2{font-size:15px;letter-spacing:-.02em;display:flex;align-items:center;gap:7px}
+.ofc-teams-head h2 svg{width:17px;height:17px;color:var(--brand)}
+.ofc-teams-head h2 span{font-size:11.5px;font-weight:600;color:var(--ink-3)}
+.ofc-stamp{font-size:11px;color:var(--ink-3);white-space:nowrap}
+.ofc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px;align-items:start}
+.ofc-team{padding:16px;min-width:0}
+.ofc-team-lead{grid-column:1/-1}
+.ofc-team-head{display:flex;align-items:center;gap:10px}
+.ofc-key{display:grid;place-items:center;flex:none;min-width:36px;height:36px;padding:0 7px;border-radius:11px;background:var(--active-fill);color:var(--active-ink);font-size:12.5px;font-weight:800;letter-spacing:-.01em}
+.ofc-key.lead{background:var(--violet);color:#fff}
+.ofc-team-name{flex:1;min-width:0}
+.ofc-team-name h3{font-size:14.5px;letter-spacing:-.02em;line-height:1.3;overflow-wrap:anywhere}
+.ofc-team-name p{font-size:12px;color:var(--ink-3);line-height:1.4;margin-top:1px;overflow-wrap:anywhere}
+.ofc-team-head .badge{flex:none}
+.ofc-team-meta{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0 8px}
+.ofc-chip{display:inline-flex;align-items:center;gap:3px;min-height:22px;padding:2px 8px;border-radius:7px;background:var(--surface-3);font-size:11px;font-weight:650;color:var(--ink-2);line-height:1.35;overflow-wrap:anywhere}
+.ofc-chip-who{background:var(--brand-soft);color:var(--brand-ink)}
+.ofc-chip-ch{background:var(--blue-soft);color:var(--blue)}
+.ofc-chip-count{background:var(--surface-2);border:1px solid var(--line)}
+.ofc-chip-count b{font-weight:800;color:var(--ink)}
+.ofc-chip-team{background:var(--surface-3);color:var(--ink-2);font-size:10.5px}
+.ofc-memo{margin:0 0 8px;padding:9px 11px;border-radius:10px;background:var(--surface-2);font-size:12.5px;line-height:1.55;color:var(--ink-2);overflow-wrap:anywhere}
+.ofc-memo-empty{color:var(--ink-3);font-style:italic}
+.ofc-team-acts{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0}
+.ofc-team-acts .btn{height:32px;font-size:12px}
+.ofc-team-note{font-size:11px;color:var(--ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ofc-empty{margin:6px 0;font-size:12px;color:var(--ink-3);line-height:1.5}
+
+/* 할 일 체크리스트 */
+.ofc-todos{list-style:none;display:flex;flex-direction:column;gap:1px;margin:4px 0 8px}
+.ofc-todo{display:flex;align-items:flex-start;gap:8px;padding:8px 2px;border-top:1px solid var(--line);min-width:0}
+.ofc-todo:first-child{border-top:0}
+.ofc-check{position:relative;flex:none;display:grid;place-items:center;width:28px;height:28px;margin-top:-1px;cursor:pointer;border-radius:8px}
+.ofc-check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.ofc-check input:disabled{cursor:default}
+.ofc-box{display:grid;place-items:center;width:21px;height:21px;border-radius:7px;border:1.5px solid var(--line);background:var(--surface-in);color:#fff;transition:background .12s ease,border-color .12s ease}
+.ofc-box svg{width:13px;height:13px;display:none;stroke-width:3}
+.ofc-check input:checked + .ofc-box{background:var(--brand);border-color:var(--brand)}
+.ofc-check input:checked + .ofc-box svg{display:block}
+.ofc-check input:focus-visible + .ofc-box{outline:2px solid rgba(15,123,99,.45);outline-offset:2px}
+.ofc-todo-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.ofc-todo-text{font-size:13px;line-height:1.45;color:var(--ink);overflow-wrap:anywhere}
+.ofc-todo.done .ofc-todo-text{color:var(--ink-3);text-decoration:line-through}
+.ofc-todo-meta{display:flex;flex-wrap:wrap;gap:4px}
+.ofc-todo-acts{display:flex;gap:4px;flex:none}
+.ofc-todo-acts .icon-btn{width:30px;height:30px;border-radius:8px}
+.ofc-todo-acts .icon-btn svg{width:15px;height:15px}
+.ofc-todo-edit{padding:4px 0 8px}
+.ofc-todo-edit .ofc-edit{flex:1;min-width:0}
+
+/* 인라인 편집 · 새 할 일 */
+.ofc-edit{display:flex;flex-direction:column;gap:8px;padding:10px;margin:6px 0 8px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line);min-width:0}
+.ofc-edit .input{height:38px;font-size:13px;background:var(--surface-in)}
+.ofc-edit textarea.input{height:auto;min-height:64px;padding:8px 11px;line-height:1.5;resize:vertical}
+.ofc-field{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:11.5px;font-weight:700;color:var(--ink-3)}
+.ofc-field > span em{font-style:normal;font-weight:500;color:var(--ink-3);opacity:.85}
+.ofc-edit-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ofc-edit-acts{display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap}
+.ofc-select{appearance:auto;padding-right:6px}
+.ofc-add{display:flex;flex-direction:column;gap:7px;margin-top:8px;padding:10px;border-radius:12px;background:var(--surface-2);border:1px dashed var(--line)}
+.ofc-add .input{height:36px;font-size:12.5px;background:var(--surface-in)}
+.ofc-add-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px}
+.ofc-field-inline{flex-direction:row;align-items:center;gap:5px;flex:none}
+.ofc-field-inline > span{white-space:nowrap}
+.ofc-field-inline .ofc-select{width:auto;max-width:158px}
+.ofc-field-grow{flex:1;min-width:130px}
+.ofc-field-grow .input{flex:1;width:100%}
+.ofc-add-btn{flex:none;height:36px}
+.ofc-add-btn svg{width:15px;height:15px}
+
+/* 모바일 · 좁은 화면 */
+@media (max-width:860px){
+  .ofc-brief-title h2{font-size:17px}
+  .ofc-brief-head{flex-wrap:wrap;row-gap:8px}
+  .ofc-brief-acts{width:100%;justify-content:flex-start}
+  .ofc-grid{grid-template-columns:minmax(0,1fr);gap:12px}
+  .ofc-team{padding:14px}
+  .ofc-assign-grid{grid-template-columns:minmax(0,1fr)}
+  .ofc-teams-head{flex-wrap:wrap;row-gap:2px}
+  .ofc-filters{overflow-x:auto;flex-wrap:nowrap;padding:2px 2px 6px;margin-bottom:8px;-webkit-overflow-scrolling:touch}
+  .ofc-filters .filter{height:36px}
+  .ofc-todo-acts .icon-btn{width:36px;height:36px}
+  .ofc-check{width:34px;height:34px}
+  .ofc-box{width:23px;height:23px}
+  .ofc-add .input,.ofc-edit .input{height:44px;font-size:14px}
+  .ofc-edit textarea.input{min-height:74px}
+  .ofc-add-row{align-items:stretch;flex-direction:column;gap:7px}
+  .ofc-field-inline{flex:none;width:100%}
+  .ofc-field-inline > span{min-width:34px}
+  .ofc-field-inline .ofc-select{flex:1;width:100%;max-width:none;height:44px}
+  .ofc-field-grow{flex:none;min-width:0;width:100%}
+  .ofc-add-btn{height:44px;flex:none;width:100%}
+  .ofc-team-acts .btn{height:38px}
+  .ofc-link{min-height:36px;padding:0 4px}
+}
+@media (max-width:400px){
+  .ofc-edit-row{grid-template-columns:minmax(0,1fr)}
+  .ofc-stats span{height:25px;padding:0 8px}
+  .ofc-team-meta .ofc-chip{max-width:100%}
+}
