@@ -235,7 +235,7 @@
     return next;
   }
 
-  function persist() {
+  function persist(opts) {
     try {
       var state = Object.assign({}, S);
       delete state.routines;
@@ -249,7 +249,7 @@
     } catch (e) { /* 시크릿 모드·file:// 제한이면 저장은 건너뜀 */ }
     /* 서버(server.py)가 붙어 있으면 같은 상태를 data/runtime-state.json 에도 남깁니다.
        없으면 그냥 localStorage 에만 남습니다 (정적 미리보기). */
-    bkPushRuntime();
+    if (!opts || !opts.localOnly) bkPushRuntime();
   }
 
   /* ── 2. 유틸 ─────────────────────────────────────────────────────── */
@@ -649,7 +649,8 @@
   }
   function teamDoneCount(dateKey, teamId) {
     var n = 0;
-    allTasks(dateKey).forEach(function (x) { if (x.task.team === teamId && x.task.status === '완료') n++; });
+    /* 지시에서 만든 단계 태스크는 아래 작업 큐에서 한 번만 셉니다. */
+    allTasks(dateKey).forEach(function (x) { if (!x.task.orderId && x.task.team === teamId && x.task.status === '완료') n++; });
     if (dateKey === ANCHOR) {
       n += (S.queue || []).filter(function (q) { return q.team === teamId && q.status === '완료'; }).length;
     }
@@ -691,7 +692,7 @@
     var curTasks = ensureLoop(ANCHOR).steps[cur - 1].tasks;
     curTasks.forEach(function (t) {
       if (found) return;
-      if (t.team === teamId && (t.status === '진행 중' || t.status === '대기')) found = { n: cur, text: t.t };
+      if (t.team === teamId && (t.status === '진행 중' || (!t.orderId && t.status === '대기'))) found = { n: cur, text: t.t };
     });
     if (found) return found;
     ensureLoop(ANCHOR).steps.forEach(function (st, i) {
@@ -1051,7 +1052,7 @@
         orgCard() +
         shiftTimeline() +
         handoffFeed() +
-        '<div class="team-grid">' + S.teams.map(teamCard).join('') + '</div>' +
+        '<div class="team-grid" id="team-grid">' + S.teams.map(teamCard).join('') + '</div>' +
         orderCard() +
         bkQueueCard(8, false, 'server-queue') +
         queueCard() +
@@ -1396,8 +1397,7 @@
 
     var list = S.queue.filter(function (q) { return ui.teamFilter === 'all' || q.team === ui.teamFilter; });
     var rows = list.length ? list.map(function (q) {
-      var srv = bkStatusOf(q.id);
-      var stTxt = srv || q.status;
+      var stTxt = q.status;
       var tone = stTxt === '진행 중' ? 'live' : stTxt === '완료' ? 'done' : stTxt === '오류' ? 'error' : 'idle';
       return '' +
         '<div class="queue-row' + (stTxt === '오류' ? ' is-error' : '') + '">' +
@@ -2748,6 +2748,16 @@
         : '데모 데이터 · ' + ANCHOR;
     }
 
+    renderBadges();
+    el('view').innerHTML = VIEWS[tab]();
+    afterRender(tab);
+    bkRenderSched();
+    bkRenderQueue();
+    bkRenderRuns();
+    bkRenderDoctor();
+  }
+
+  function renderBadges() {
     var badges = {
       loop: pendingApprovals(ui.date).length,
       team: S.queue.filter(function (q) { return q.status === '진행 중' || q.status === '오류'; }).length,
@@ -2763,13 +2773,6 @@
 
     var fabBadge = el('fab-badge');
     if (fabBadge) fabBadge.textContent = badges.outputs ? String(badges.outputs) : '';
-
-    el('view').innerHTML = VIEWS[tab]();
-    afterRender(tab);
-    bkRenderSched();
-    bkRenderQueue();
-    bkRenderRuns();
-    bkRenderDoctor();
   }
 
   /* 렌더 뒤 실제 폭을 재서 손보는 일들 */
@@ -2831,12 +2834,14 @@
   var sheetKicker = el('sheet-kicker');
   var sheetBody = el('sheet-body');
   var sheetFoot = el('sheet-foot');
+  var refreshOrderSheet = null;
   var palette = el('cmdk');
   var paletteInput = el('cmdk-input');
   var paletteList = el('cmdk-list');
 
   function openSheet(title, bodyHtml, footHtml, opts) {
     var o = opts || {};
+    refreshOrderSheet = o.onQueueChange || null;
     sheetTitle.textContent = title;
     sheetKicker.textContent = o.kicker || '';
     sheetKicker.style.display = o.kicker ? '' : 'none';
@@ -2848,6 +2853,7 @@
     sheetBody.scrollTop = 0;
   }
   function closeSheet() {
+    refreshOrderSheet = null;
     sheet.hidden = true;
     sheetBody.innerHTML = '';
     sheetFoot.innerHTML = '';
@@ -2897,7 +2903,8 @@
         : '<button class="btn btn-primary" data-act="task-rerun" data-date="' + esc(dateKey) + '" data-n="' + n + '" data-i="' + i + '">' +
             icon('refresh') + (d.task.status === '완료' ? '다시 실행' : '재실행') + '</button>');
 
-    openSheet('태스크 상세', body, foot, { kicker: fullLabel(dateKey) + ' · ' + n + '단계' });
+    openSheet('태스크 상세', body, foot, { kicker: fullLabel(dateKey) + ' · ' + n + '단계',
+      onQueueChange: d.task.added ? function () { openTaskSheet(dateKey, n, i); } : null });
   }
 
   function openTeamSheet(id) {
@@ -2948,13 +2955,14 @@
         icon(teamPaused(t.id) ? 'play' : 'pause') + (teamPaused(t.id) ? '다시 맡기기' : '일시정지') + '</button>';
 
     if (t.id === 'meta') foot = '<button class="btn btn-primary" data-act="go-close" data-tab="rooms">작업방에서 선택</button>';
-    openSheet(t.name + ' 상세', body, foot, { kicker: 'AI 팀 체계 · ' + t.who });
+    openSheet(t.name + ' 상세', body, foot, { kicker: 'AI 팀 체계 · ' + t.who,
+      onQueueChange: function () { openTeamSheet(id); } });
   }
 
   function teamToday(id) {
     var out = [];
     allTasks(ANCHOR).forEach(function (x) {
-      if (x.task.team === id && x.task.status === '완료') {
+      if (!x.task.orderId && x.task.team === id && x.task.status === '완료') {
         out.push({ at: timeAdd(stepRange(x.n).start, x.i * 22), text: x.task.t, kind: x.n + '단계' });
       }
     });
@@ -3194,6 +3202,7 @@
     var team = pickTeam(pool);
     var limited = limitAuto() && team.usage >= teamLimitPct();
     var orderId = 'q' + Date.now();
+    var status = BK.state === 'server' || limited ? '대기' : '진행 중';
     var repoId = repo || 'Jin';
     S.queue.unshift({
       id: orderId,
@@ -3204,13 +3213,14 @@
       run_kind: kindId,
       repo: repoId,
       loop: loopCfg,
-      status: limited ? '대기' : '진행 중',
+      status: status,
       waited: '방금',
       at: nowHM(),
       origin: 'rep'
     });
     var n = currentStepN() || 1;
-    ensureLoop(ANCHOR).steps[n - 1].tasks.push({ t: text, team: team.id, status: limited ? '대기' : '진행 중', added: true });
+    ensureLoop(ANCHOR).steps[n - 1].tasks.push({ t: text, team: team.id, status: status, added: true,
+                                                orderId: BK.state === 'server' ? orderId : '' });
     var bud = S.settings.budget;
     if (bud) bud.used = bud.limit ? Math.min(bud.limit, bud.used + 1) : bud.used + 1;
     pushShift('배정 · ' + team.who + ' ← "' + text + '" (' + n + '단계 루프에 추가)');
@@ -3437,6 +3447,7 @@
   function retryQueue(id) {
     var q = S.queue.filter(function (x) { return x.id === id; })[0];
     if (!q || q.status !== '오류') return;
+    if (BK.state === 'server' && q.origin === 'rep') return bkQueueAction(id, 'retry');
     q.status = '진행 중';
     q.error = '';
     pushShift('재시도 · ' + q.who + ' — ' + q.title);
@@ -4419,14 +4430,14 @@
       BK.savedAt = doc.runtime.savedAt || '';
       var changed = bkApplyRuntime(doc.runtime);
       bkUpdateBadges();
-      if (changed) { persist(); render(); } else if (BK.open) bkRenderLog();
+      if (changed) { persist({ localOnly: true }); render(); } else if (BK.open) bkRenderLog();
     }).catch(function () { BK.loaded = true; });
   }
 
   /* 서버에 두는 것 = 대표님이 만든 지시 · 설정 · 체크. 전부 작게 줄여 보냅니다. */
   function bkRuntimePayload() {
     var orders = S.queue.filter(function (q) { return q.origin === 'rep'; }).slice(0, 60).map(function (q) {
-      return { id: q.id, text: q.title, team: q.team, who: q.who, status: q.status, at: q.at,
+      return { id: q.id, text: q.title, team: q.team, who: q.who, status: bkCommandStatus(q.id) || q.status, at: q.at,
                run_kind: q.run_kind || '', repo: q.repo || '',
                loop: q.loop || { enabled: !!ui.loop.enabled, maxRounds: ui.loop.rounds } };
     });
@@ -4501,15 +4512,22 @@
 
     (rt.orders || []).forEach(function (o) {
       if (!o || !o.id) return;
-      var dup = S.queue.some(function (q) { return q.id === o.id; });
-      if (dup) return;
+      var existing = S.queue.find(function (q) { return q.id === o.id; });
+      var status = bkOrderLabel(bkCommandStatus(o.id) || o.status);
+      if (existing) {
+        if (existing.origin === 'rep' && existing.status !== status) {
+          existing.status = status;
+          changed = true;
+        }
+        return;
+      }
       S.queue.unshift({
         id: o.id,
         title: o.text || '',
         team: o.team || 'lead',
         who: o.who || '',
         kind: '지시',
-        status: o.status === 'queued' ? '진행 중' : (o.status || '진행 중'),
+        status: status,
         waited: '서버',
         at: o.at || nowHM(),
         added: true,
@@ -4605,24 +4623,68 @@
   /* ── 24시 엔진 : 작업 큐 · 자동 루프 · PC 진단 ─────────────────── */
   var Q_STATUS = {
     wait_timeout: { label: '대기 시간 초과', tone: 'idle' },
-    queued: { label: '대기 중', tone: 'idle' },
-    running: { label: '실행 중', tone: 'live' },
+    queued: { label: '대기 중', orderLabel: '대기', tone: 'idle' },
+    running: { label: '실행 중', orderLabel: '진행 중', tone: 'live' },
     done: { label: '완료', tone: 'done' },
-    failed: { label: '실패', tone: 'error' },
+    failed: { label: '실패', orderLabel: '오류', tone: 'error' },
     canceled: { label: '취소', tone: 'idle' }
   };
 
   function bkQueueItems() { return (BK.queue && BK.queue.items) || []; }
   function bkQueueStats() { return (BK.queue && BK.queue.stats) || {}; }
-  function bkQueueById(id) {
-    var hit = bkQueueItems().filter(function (i) { return i && i.id === id; })[0];
-    return hit || null;
+  function bkCommandStatus(id) {
+    return BK.queue.statusById && BK.queue.statusById[id];
   }
-  /* 대표님이 보낸 지시(S.queue)의 상태를 서버 큐의 실제 상태로 맞춥니다 */
-  function bkStatusOf(id) {
-    var it = bkQueueById(id);
-    if (!it) return '';
-    return ({ wait_timeout: '대기 시간 초과', queued: '대기', running: '진행 중', done: '완료', failed: '오류', canceled: '취소' })[it.status] || '';
+  function bkOrderLabel(status) {
+    var info = Q_STATUS[status];
+    return info ? (info.orderLabel || info.label) : (status || '대기');
+  }
+
+  /* 서버 상태 코드는 저장 요청에 쓰고, 팀별 큐와 단계 태스크에는 같은 한글 표시를 씁니다. */
+  function bkApplyQueue(doc) {
+    var items = doc.items || [];
+    var statuses = Object.assign(Object.create(null), doc.olderStatuses);
+    items.forEach(function (it) { if (it && it.id) statuses[it.id] = it.status; });
+    BK.queue = { items: items, statusById: statuses, stats: doc.stats || {}, at: doc.at || '',
+                 worker: doc.worker || BK.queue.worker };
+    var changed = false;
+    function update(row, id) {
+      if (!id || !statuses[id]) return;
+      var status = bkOrderLabel(statuses[id]);
+      if (row.status === status) return;
+      row.status = status;
+      changed = true;
+    }
+    S.queue.forEach(function (q) { if (q.origin === 'rep') update(q, q.id); });
+    allTasks(ANCHOR).forEach(function (x) {
+      var t = x.task;
+      if (t.orderId) update(t, t.orderId);
+      else if (MODE === 'live' && t.added && t.status === '진행 중') {
+        /* 예전 브라우저의 단계 사본에는 ID가 없습니다. 같은 제목의 다른 지시와 연결하지 않습니다. */
+        t.status = '상태 미확인';
+        changed = true;
+      }
+    });
+    if (changed) {
+      persist({ localOnly: true });
+      bkRenderOrders();
+    }
+    bkRenderQueue();
+  }
+
+  /* 작성 중인 지시 입력창은 그대로 두고, 상태를 보여 주는 부분만 갱신합니다. */
+  function bkRenderOrders() {
+    renderBadges();
+    var card = el('queue');
+    if (card) card.outerHTML = queueCard();
+    var grid = el('team-grid');
+    if (grid) grid.innerHTML = S.teams.map(teamCard).join('');
+    if (palette && !palette.hidden) { PAL.items = paletteData(); paletteRender(); }
+    if (refreshOrderSheet) {
+      var top = sheetBody.scrollTop;
+      refreshOrderSheet();
+      sheetBody.scrollTop = top;
+    }
   }
 
   function bkQueueRow(it) {
@@ -4734,9 +4796,8 @@
     return bkJson('/api/queue', { timeout: 5000 }).then(function (doc) {
       BK.pollBusy = false;
       if (!doc || !doc.ok) return;
-      BK.queue = { items: doc.items || [], stats: doc.stats || {}, at: doc.at || '', worker: doc.worker || null };
+      bkApplyQueue(doc);
       if (doc.scheduler) BK.sched = doc.scheduler;
-      bkRenderQueue();
       bkRenderSched();
       bkLiveCatchUp(doc.liveAt);
       if (Date.now() - (BK.runsAt || 0) > 5000) bkLoadRuns();
@@ -5244,8 +5305,7 @@
         } else {
           toast('재실행 대기열에 넣었어요 — 곧 워커가 집어 갑니다');
         }
-        if (doc.items) BK.queue = { items: doc.items, stats: doc.stats || {}, at: '', worker: BK.queue.worker };
-        bkRenderQueue();
+        if (doc.items) bkApplyQueue(doc);
         bkLoadQueue();
         bkLoadLogs();
       } else {

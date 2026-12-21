@@ -255,6 +255,41 @@ class LocalLiveFileTest(unittest.TestCase):
         self.assertIn("로컬 동기화 표시", json.dumps(doc, ensure_ascii=False))
 
 
+class OrderStatusTest(unittest.TestCase):
+    def test_queue_wins_over_saved_and_posted_orders_including_older_commands(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        base = make_copy(Path(folder.name))
+        queue = base / "data" / "command-queue.json"
+        runtime = base / "data" / "runtime-state.json"
+        items = [{"id": str(i), "status": "done"} for i in range(40)]
+        items.append({"id": "old", "status": "failed", "text": "older-command-body"})
+        queue.write_text(json.dumps({"items": items}), encoding="utf-8")
+        orders = [{"id": key, "status": "진행 중"} for key in ("old", "0", "local")]
+        rt = json.loads(runtime.read_text(encoding="utf-8"))
+        runtime.write_text(json.dumps(dict(rt, orders=orders)), encoding="utf-8")
+        srv = ServerProcess(base, worker=False)
+        self.addCleanup(srv.stop)
+
+        before = runtime.read_bytes()
+        status, doc = srv.json("/api/queue")
+        self.assertEqual(status, 200)
+        self.assertEqual((len(doc["items"]), doc["truncated"]), (40, 1))
+        self.assertEqual(doc["olderStatuses"], {"old": "failed"})
+        self.assertNotIn("older-command-body", str(doc))
+        expected = ["failed", "done", "진행 중"]
+        status, doc = srv.json("/api/runtime")
+        self.assertEqual(status, 200)
+        self.assertEqual([o["status"] for o in doc["runtime"]["orders"]], expected)
+        self.assertEqual(runtime.read_bytes(), before)
+        status, doc = srv.json("/api/runtime", "POST", {"orders": orders})
+        self.assertEqual(status, 200)
+        self.assertEqual([o["status"] for o in doc["runtime"]["orders"]], expected)
+        saved = json.loads(runtime.read_text(encoding="utf-8"))
+        self.assertEqual([o["status"] for o in saved["orders"]], expected)
+        self.assertEqual(json.loads(queue.read_text(encoding="utf-8"))["items"], items)
+
+
 class ApiWithoutWorkerTest(unittest.TestCase):
     """--no-worker 로 HTTP 만 띄워 API 모양 · 저장 · 정적 가드를 확인합니다."""
 
