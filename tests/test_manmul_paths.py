@@ -102,3 +102,27 @@ class ManmulPathsTest(unittest.TestCase):
     def test_static_denied(self):
         for name in ("paths.local.json", "paths.local.json.tmp", "PATHS.LOCAL.JSON."):
             self.assertEqual(server.static_blocked(("data", name))[0], 404)
+
+    def test_normalize_quotes_and_whitespace(self):
+        self.assertEqual(paths.normalize(f'  "{self.company}"  '), str(self.company))
+        self.assertEqual(paths.normalize(f"  '{self.company}'  "), str(self.company))
+        self.assertEqual(paths.normalize(f' " {self.company} " '), str(self.company))
+        self.assertEqual(paths.normalize('"/only/left'), '"/only/left')
+        for empty in ("", "   ", '""', "''", '  "  "  ', "\x00/bad", None, 123):
+            self.assertEqual(paths.normalize(empty), "")
+
+    def test_quotes_and_empty_fallback(self):
+        config = self.bot / "config.json"
+        config.write_text(json.dumps({"manmulFolder": f'"{self.company}"'}), "utf-8")
+        self.local.write_text(json.dumps({"manmulFolder": ' "  " '}), "utf-8")
+        os.environ["JIN_MANMUL_DIR"] = " '' "
+        self.assertEqual(paths.folder(self.data), self.company)
+
+        os.environ["JIN_MANMUL_DIR"] = f"  '{self.bot}'  "
+        self.assertEqual(paths.folder(self.data), self.bot)
+
+        os.environ["JIN_MANMUL_DIR"] = ""
+        self.local.write_text(json.dumps({"manmulFolder": None}), "utf-8")
+        config.write_text(json.dumps({"manmulFolder": '""'}), "utf-8")
+        with patch.object(paths, "desktop", return_value=self.data):
+            self.assertEqual(paths.folder(self.data), self.data / "만물")
