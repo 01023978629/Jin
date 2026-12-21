@@ -232,13 +232,51 @@ def snapshot(data, names, local=False, *, now=None, bot=None, journal=None, heal
         except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
             result["sources"][key] = dict(error="자료 확인 필요")
 
-    add("field", base and base / "ledger.json", lambda d: field(d, today))
-    export = os.environ.get("JIN_FIELD_SNAPSHOT") if bot is None else None
-    add("projects", Path(export) if export else base and base / "app_sites.json",
-        lambda d: projects(d, today))
+    cfg_file = os.environ.get("JIN_COMPANY_CONFIG") if bot is None else None
+    if cfg_file:
+        cfg = json.loads(Path(cfg_file).read_text("utf-8"))
+        folder = Path(cfg["root"])
+        journal = folder / "사례 작성/홍보_게시기록.md"
+        # Only read historical records. Keep the bot's message and approval queues separate.
+        histories = {}
+        def previous(name):
+            for old in (Path(cfg["previous"]), Path(cfg_file).parent / "manmul"):
+                try:
+                    record = json.loads((old / name).read_text("utf-8-sig"))
+                    if isinstance(record,dict):
+                        histories[name] = old / name
+                        return record
+                except (ValueError,OSError):
+                    continue
+            return {}
+        def ledger(d):
+            history = previous("ledger.json").get("jobs", {})
+            return field(dict(jobs={**history, **d["jobs"]}),today)
+        def agreements(d):
+            return contracts(d if d.get("contracts") else previous("contracts.json") or d,today,local)
+        add("field",base / "ledger.json" if base else None,ledger)
+        add("contracts",base / "contracts.json" if base else None,agreements)
+        if "contracts.json" in histories:
+            add("contracts",histories["contracts.json"],lambda d: contracts(d,today,local))
+        if "ledger.json" in histories:
+            stamp = datetime.fromtimestamp(histories["ledger.json"].stat().st_mtime,KST)
+            if stamp.isoformat(timespec="minutes") > result["sources"]["field"].get("at",""):
+                result["sources"]["field"].update(at=stamp.isoformat(timespec="minutes"),stale=now-stamp>timedelta(hours=48))
+        best = None
+        for source, file in (("회사 폴더",folder / "_현장.json"),("Google Drive",Path(cfg["drive"]))):
+            add("projects",file,lambda d: dict(projects(d,today),total=len(rows(d,"projects")),origin=source))
+            item = result["sources"]["projects"]
+            if item.get("value",{}).get("total") and (not best or item["at"] >= best["at"]):
+                best = item
+        if best:
+            result["sources"]["projects"] = best
+    else:
+        add("field", base and base / "ledger.json", lambda d: field(d, today))
+        export = os.environ.get("JIN_FIELD_SNAPSHOT") if bot is None else None
+        add("projects", Path(export) if export else base and base / "app_sites.json",lambda d: projects(d,today))
+        add("contracts", base and base / "contracts.json", lambda d: contracts(d,today,local))
     add("quotes", base and base / "docs.json",
         lambda d: sum(row.get("kind") == "estimate" for row in rows(d, "docs")))
-    add("contracts", base and base / "contracts.json", lambda d: contracts(d, today, local))
     add("promo", journal, lambda text: publicity(text, today, local), True)
     if "value" in result["sources"]["promo"]:
         try:

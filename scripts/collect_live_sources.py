@@ -56,6 +56,10 @@ def run(cmd, timeout=120):
     if os.name == "nt":
         kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
+        if cmd[0] == "gh" and os.name == "nt":
+            from jin_local_github import GH, github_env
+            kw["env"] = github_env()
+            cmd = [GH, *cmd[1:]]
         # 윈도우 기본 인코딩(cp949)으로 읽으면 한글 PR 제목에서 깨지므로 UTF-8 로 읽습니다.
         p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace", **kw)

@@ -297,7 +297,9 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
         self.assertEqual(doc["cliTimeoutSec"], 600)
         self.assertEqual(doc["agentAccounts"], DEFAULT_ACCOUNTS)
         self.assertEqual([(a["id"], a["label"], a["cli"], a["ready"]) for a in doc["accounts"]], [
-            ("claude", "클로드", "claude", True), ("codex", "코덱스1", "codex", False),
+            ("claude", "클로드", "claude", True),
+            ("claude-api", "클로드 API (사용량 과금)", "claude", ai_runner.claude_api_credential.is_registered()),
+            ("codex", "코덱스1", "codex", False),
             ("codex2", "코덱스2", "codex", True), ("codex3", "코덱스3", "codex", False),
             ("muse", "뮤즈", "muse", False),
             ("dots1", "다츠1", "", True), ("dots2", "다츠2", "", True), ("dots3", "다츠3", "", True),

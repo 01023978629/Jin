@@ -104,6 +104,18 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 SCRIPTS = ROOT / "scripts"
 SOURCES = ROOT / "sources"
+COMPANY_FILE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Jin" / "company.json"
+def company_install():
+    try:
+        return Path(json.loads(COMPANY_FILE.read_text("utf8"))["jin"]).resolve() == ROOT
+    except (KeyError, ValueError, OSError, TypeError):
+        return False
+
+
+if company_install():
+    os.environ["JIN_ROUTINES_OFF"] = "1"
+    os.environ["JIN_BRIEFING_OFF"] = "1"
+    os.environ["JIN_COMPANY_CONFIG"] = str(COMPANY_FILE)
 
 LIVE_REPO = DATA / "live-state.json"           # 저장소에 커밋된 파일 (공개)
 LIVE_LOCAL = DATA / "live-state.local.json"    # 이 PC 의 동기화 결과 (Git 제외 · 카톡봇 상태 포함)
@@ -182,6 +194,7 @@ def guarded_limits(home, now):
 
 USAGE_LIVE = None if os.environ.get("JIN_USAGE_LIVE") == "0" else LiveCodexUsage(reader=guarded_limits)
 try:
+    import claude_key_form
     import ai_runner                                        # noqa: E402
     AI_ENGINE = True
 except Exception as _ai_err:                                # noqa: BLE001
@@ -1239,6 +1252,64 @@ def enqueue_command(text, team="auto", who="", source="api", kind="지시", ref=
         write_json(QUEUE_FILE, doc)
     WAKE.set()
     return item
+
+
+def revise_commands(body):
+    """Validate the entire batch under the same lock as claim_next before publishing."""
+    import uuid
+    rows = body.get("rows") if isinstance(body,dict) else None
+    mode = body.get("mode") if rows else None
+    if mode not in ("create","edit") or not isinstance(rows,list) or not 1 <= len(rows) <= 20:
+        raise ValueError("한 번에 1~20건만 처리할 수 있습니다")
+    with STATE_LOCK:
+        doc = queue_doc()
+        rt = load_runtime()
+        index = {row["id"]: row for row in doc["items"]}
+        stamp = now_iso()
+        group = uuid.uuid4().hex[:12]
+        changed = {}
+        for row in rows:
+            if not isinstance(row,dict) or not isinstance(row.get("text"),str) or not 1 <= len(row["text"].strip()) <= 500:
+                raise ValueError("명령마다 1~500자로 입력해 주세요")
+            text = row["text"].strip()
+            if mode == "edit":
+                ident = row.get("id")
+                old = index.get(ident)
+                if not old or old["status"] != "queued" or old["text"] != row.get("original") or ident in changed:
+                    raise ValueError("이미 실행됐거나 바뀐 지시가 있어 전체 수정을 취소했습니다. 목록을 다시 확인해 주세요.")
+                old.update(text=text, editedAt=stamp)
+                changed[ident] = old
+            else:
+                repo = row.get("repo")
+                team = body.get("team","auto")
+                loop = normalize_loop_request(body.get("loop"))
+                if repo not in ("Jin","manmool","hyeonjang","mm-kakaobot") or team not in ["auto"] + TEAM_CHAIN or not loop:
+                    raise ValueError("대상 저장소와 팀, 루프 설정을 확인하세요")
+                ident = "c" + uuid.uuid4().hex[:16]
+                changed[ident] = dict(id=ident,at=stamp,text=text,team=team,who=TEAM_WHO.get(team,"자동"),
+                    source="revision",kind="수정",run_kind="coding",repo=repo,loop=loop,
+                    status="queued",attempts=0,batch=group)
+        if mode == "create":
+            new = list(reversed(list(changed.values())))
+            merged = new + doc["items"]
+            if any(r["status"] in ("queued","running") for r in merged[RUNTIME_KEEP:]):
+                raise ValueError("대기 중인 작업이 많아 새 지시를 받지 못했습니다")
+            doc["items"] = merged[:RUNTIME_KEEP]
+            rt["orders"] = ([dict(id=r["id"],at=stamp[11:16],text=r["text"],team=r["team"],
+                who=r["who"],status="queued",origin="rep",run_kind="coding",repo=r["repo"],loop=r["loop"])
+                for r in new] + rt["orders"])[:RUNTIME_KEEP]
+        else:
+            for order in rt["orders"]:
+                if order.get("id") in changed:
+                    order["text"] = changed[order["id"]]["text"]
+        doc["updatedAt"] = rt["savedAt"] = stamp
+        write_json(QUEUE_FILE,doc)
+        try:
+            write_json(RUNTIME_FILE,rt)
+        except OSError as exc:
+            record_swallowed_error("revisions.runtime",exc)
+    WAKE.set()
+    return list(changed.values())
 
 
 def claim_next():
@@ -2413,6 +2484,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             refresh = (query.get("refresh") or [""])[0] == "1"
             report = account_usage(DATA / "t3.json", live=USAGE_LIVE, refresh=refresh)
             if ai_runner:
+                report["claudeApi"] = ai_runner.claude_meter.summary()
                 muse = ai_runner.resolve_agent("muse", wait=False)
                 status = "로그인 필요" if muse["reason"] == ai_runner.MUSE_LOGIN else muse["reason"] or "로그인됨"
                 report["accounts"].append({"provider": "muse", "label": "뮤즈", "status": status,
@@ -2421,6 +2493,9 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         if path == "/api/manmul" and method == "GET":
             return self._json(manmul_board.snapshot(
                 DATA, rooms.AGENT_NAME if rooms else {}, local=self._this_pc))
+
+        if path == "/api/claude-api-key":
+            return self._api_claude_api_key(method, parts)
         if path == "/api/health":
             return self._api_health()
         if path == "/api/keepawake" and method == "GET":
@@ -2441,6 +2516,13 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._api_live_agents()
         if path == "/api/agent-settings":
             return self._api_agent_settings(method)
+        if path == "/api/actions/revisions" and method == "POST":
+            if not self._this_pc:
+                return self._err(403, "local_only", "이 PC에서만 가능합니다")
+            try:
+                return self._json({"ok":True, "items": revise_commands(self._body())})
+            except (ValueError, TypeError, KeyError) as exc:
+                return self._err(400, "bad_revision", str(exc))
         if path == "/api/actions/command" and method == "POST":
             return self._api_command()
         if path.startswith("/api/actions/command/") and method == "POST":
@@ -2529,6 +2611,38 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         except Exception as e:
             record_swallowed_error("routines.api", RuntimeError(type(e).__name__))
             return self._err(500, "server_error", "반복 예약을 처리하지 못했습니다")
+
+
+    def _api_claude_api_key(self, method, parts):
+        headers = {"Referrer-Policy": "no-referrer"}
+        if (not self._this_pc or self.server.server_address[0] != "127.0.0.1"
+                or parts.query):
+            return self._err(403, "local_only", "이 PC의 Jin 화면에서만 등록할 수 있습니다")
+        if method == "GET":
+            return self._send(200, claude_key_form.PAGE.encode("utf-8"), "text/html; charset=utf-8",
+                              {**headers, "Content-Security-Policy": claude_key_form.CSP})
+        if (self.headers.get_all("Origin", []) != ["http://" + self.headers.get("Host", "")]
+                or self.headers.get_all("Sec-Fetch-Site", []) != ["same-origin"]
+                or self.headers.get_content_type() != "application/json"):
+            return self._err(403, "local_only", "Jin의 키 등록 화면에서 다시 시도해 주세요")
+        try:
+            if not self._raw or len(self._raw) > 2048:
+                return self._err(400, "invalid_key", "키 형식을 확인해 주세요")
+            data = self._body()
+            key = data.get("key")
+            if set(data) != {"key"} or not isinstance(key, str) or not ai_runner.claude_api_credential.valid_api_key(key):
+                return self._err(400, "invalid_key", "키 형식을 확인해 주세요")
+            with STATE_LOCK:
+                store = ai_runner.claude_api_credential
+                if store.is_registered():
+                    return self._err(409, "already_registered", "이미 등록된 키가 있습니다")
+                if not store._save(key):
+                    return self._err(503, "save_failed", "Windows 자격 증명에 저장하지 못했습니다")
+            return self._send(200, b'{"ok":true}', "application/json; charset=utf-8", headers)
+        except (ValueError, TypeError, AttributeError, OSError):
+            return self._err(400, "invalid_key", "키를 등록하지 못했습니다")
+        finally:
+            self._raw = None
 
     def _api_phone_view(self, method):
         """휴대폰 보기 스위치 — 보기도 바꾸기도 이 PC 의 Jin 화면에서만 됩니다."""
@@ -2962,7 +3076,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         if run_kind not in ("auto", "coding", "sync", "doctor", "dry-run"):
             return self._err(400, "bad_kind", "kind 는 auto · coding · sync · doctor · dry-run 중 하나입니다")
         repo = str(body.get("repo") or "Jin").strip()
-        if repo not in ("Jin", "manmool", "hyeonjang"):
+        if repo not in ("Jin", "manmool", "hyeonjang", "mm-kakaobot"):
             return self._err(400, "bad_repo", "repo 는 Jin · manmool · hyeonjang 중 하나입니다")
         loop_cfg = normalize_loop_request(body.get("loop"))
         if body.get("loop") is not None and loop_cfg is None:
@@ -3262,6 +3376,12 @@ def main():
     # 포트 0은 바인딩할 때 OS가 빈 포트를 배정하므로 공유할 잠금 대상이 없다.
     if args.port == 0:
         return run_hub(args)
+    # 시작 프로그램으로 켜지면 PATH 에 codex 가 없습니다 — Codex 앱에 딸린 codex 를 찾아 PATH 에 붙입니다.
+    if ai_runner is not None:
+        try:
+            ai_runner.ensure_codex_on_path()
+        except Exception as e:                           # noqa: BLE001
+            record_swallowed_error("codex_path", e)
     with keeper.hub_lock(DATA, args.port) as acquired:
         if not acquired:
             keeper.log_result(DATA / "keeper.log", "duplicate-hub port=%d" % args.port)

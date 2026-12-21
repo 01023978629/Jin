@@ -133,14 +133,28 @@ def execute(account, prompt, timeout, workdir, model="", on_call=None, before_ca
                                                  env=env, input_text="", answer_limit=rooms.MAX_TEXT, on_started=started)
         finally:
             _clean_prompt(tmp)
+    elif account in ai_runner.jin_switch.SUBS:
+        def invoke(active):
+            answer = workdir / ANSWER_FILE
+            _remove(answer)
+            current = {"CI":"1","NO_COLOR":"1",**active["env"]}
+            callback = (lambda: on_call(active.get("account",account))) if on_call else None
+            code, output, error, elapsed = ai_runner.run_cmd(
+                cli_args(active,workdir,answer),workdir,timeout=timeout,env=current,
+                input_text=prompt,answer_limit=rooms.MAX_TEXT,on_started=callback)
+            if not code and active["cli"] == "codex":
+                output = _read(answer).strip() or output
+            _remove(answer)
+            return code,output,error,elapsed
+
+        chosen, result, hits = ai_runner.jin_switch.choose(account,ai_runner.resolve_agent,invoke,
+            lambda: ai_runner.paid_run(workdir,prompt,timeout,room=True))
+        rc,out,err,ms = result
+        if hits:
+            label = ai_runner.AGENT_ACCOUNTS[chosen]["label"]
+        out = out[:rooms.MAX_TEXT]
     else:
-        answer = workdir / ANSWER_FILE
-        _remove(answer)
-        rc, out, err, ms = ai_runner.run_cmd(cli_args(agent, workdir, answer), workdir, timeout=timeout,
-                                             env=env, input_text=prompt, answer_limit=rooms.MAX_TEXT, on_started=started)
-        if agent["cli"] == "codex":
-            text = _read(answer).strip()
-        _remove(answer)
+        return {"ok":False,"text":"","reason":"지원하지 않는 계정","ms":0,"label":label}
     text = text or (out or "").strip()
     if rc != 0:
         tail = ai_runner.mask_text(" ".join((err or out or "").split()))[-ERR_KEEP:]
@@ -247,6 +261,8 @@ class RoomRunner:
                                   ai_runner.normalize_cli_timeout(cfg.get("timeout")), self.workdir, on_call=self.on_call, **options)
         except Exception as e:                       # noqa: BLE001
             result = {"ok": False, "text": "", "reason": "실행 중 오류: %s" % type(e).__name__, "ms": 0}
+        if result.get("label") and result["label"] != job["agentName"]:
+            where += " → " + result["label"]
         text = str(result.get("text") or "").strip()
         if result.get("ok") and text:
             outcome = self.store.auto_finish(job["room"], job["step"], job["rev"], text)

@@ -352,6 +352,21 @@ class PickleDrive:
         self._retry_sec = min(max(RETRY_MAX, poll), max(poll, self._retry_sec * 2))
         return float(self._retry_sec)
 
+    def _read_cloud_answers(self, doc, result):
+        if (self.data.resolve() != Path(__file__).resolve().parents[1] / "data"
+                or not (self.data / "jin-reader.enabled").is_file()
+                or Path(doc["folder"]) != Path(r"H:\내 드라이브\Jin_피클")):
+            return
+        try:
+            from jin_drive_reader import poll
+            result["answers"] += poll(self, self._waiting())
+            self._reader_error = ""
+        except Exception as exc:
+            result["readOnlyError"] = type(exc).__name__
+            if getattr(self, "_reader_error", "") != type(exc).__name__:
+                self._reader_error = type(exc).__name__
+                self._note("피클 보조 수신 확인 필요", self._reader_error)
+
     def tick(self):
         """요청 복사 → 답 넘기기 → 끝난 요청 정리. 다음 확인까지 기다릴 초를 돌려줍니다."""
         doc = self.settings()
@@ -364,12 +379,15 @@ class PickleDrive:
             return self._retry(result, "작업방(rooms)을 불러오지 못해 드라이브로 보내지 못합니다", doc["pollSec"])
         ok, why, dirs = self.probe(doc["folder"], write=False)
         if not ok:
+            self._read_cloud_answers(doc, result)
             return self._retry(result, why, doc["pollSec"], folder=True)
         req_dir, ans_dir, done_dir = dirs
         try:
             waiting = self._waiting()
             result["copied"] = self._copy_requests(waiting, req_dir)
             result["answers"] = self._take_answers(waiting, ans_dir, done_dir, result)
+            if waiting:
+                self._read_cloud_answers(doc, result)
             result["moved"] = self._sweep_requests(waiting, req_dir, done_dir)
         except OSError as e:
             why = "드라이브 폴더를 읽거나 쓰지 못했습니다 (%s)" % (getattr(e, "strerror", None) or type(e).__name__)

@@ -177,6 +177,13 @@ def check_gh():
     if rc != 0:
         return _row("gh", "GitHub CLI", WARN, _first_line(out or err) or "버전 확인 실패",
                     "gh 실행을 확인해 주세요")
+    if os.name == "nt":
+        from jin_local_github import ACCOUNT, github_env
+        try:
+            github_env()
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return _row("gh", "GitHub CLI", WARN, "Git 계정 인증 실패", "Git Credential Manager 계정을 확인하세요")
+        return _row("gh", "GitHub CLI", OK, "Git Credential Manager · " + ACCOUNT + " 인증 확인")
     # 동기화는 gh 로 PR 을 읽으므로, 설치만이 아니라 로그인까지 확인합니다.
     auth_rc, _, _ = _run([exe, "auth", "status", "--hostname", "github.com"], timeout=10)
     if auth_rc != 0:

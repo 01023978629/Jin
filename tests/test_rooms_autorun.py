@@ -73,8 +73,10 @@ def make_fake_cli(folder, names=("claude", "codex")):
     script.write_text(FAKE_CLI, encoding="utf-8")
     for name in names:
         if os.name == "nt":
-            (folder / (name + ".cmd")).write_text('@"%s" "%s" %s %%*\r\n' % (sys.executable, script, name),
-                                                  encoding="utf-8")
+            # Keep the batch file ASCII even when Python or TEMP has a Korean path.
+            os.environ["JIN_TEST_PYTHON"] = sys.executable
+            (folder / (name + ".cmd")).write_text(
+                f'@"%JIN_TEST_PYTHON%" "%~dp0fake_cli.py" {name} %*\n', encoding="ascii")
         else:
             exe = folder / name
             exe.write_text('#!/bin/sh\nexec "%s" "%s" %s "$@"\n' % (sys.executable, script, name), encoding="utf-8")

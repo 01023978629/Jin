@@ -424,10 +424,13 @@ def build(sources, anchor, now, public=True, data_dir=None):
             sub = "%s #%s · 초안 PR · 깃허브에서 검토" % (short, n)
         else:
             sub = "%s #%s · 검토 대기 · 병합은 깃허브에서" % (short, n)
+        safe_title = short_text(mask(title, deny), 80)
+        if privacy_issues(safe_title, deny):
+            safe_title = "%s #%s · 제목 비공개" % (short, n)
         return {
             "id": "pr-%s-%s" % (short.lower(), n),
             "type": "pr", "team": REPO_TEAM.get(short, "lead"),
-            "title": short_text(mask(title, deny), 80), "sub": sub,
+            "title": safe_title, "sub": sub,
             "status": "done" if merged else "working",
             "at": ("%d/%d %s" % (when.month, when.day, when.strftime("%H:%M"))) if when else "",
             "step": 5 if merged else 4,

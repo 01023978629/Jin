@@ -3350,3 +3350,9 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
 }
 #muse-review summary { cursor: pointer; padding: 10px 0; font-size: 13px; font-weight: 600; }
 #muse-review pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; font: inherit; line-height: 1.65; }
+
+.rev-actions,.rev-target{display:flex;flex-wrap:wrap;gap:10px;margin:6px 0 14px;align-items:center}
+.rev-row,.rev-target label,.rev-join{display:block;font-size:13px;font-weight:600;color:var(--ink-2);margin:10px 0}
+.rev-row textarea.input{display:block;width:100%;height:auto;min-height:88px;line-height:1.6;padding:12px;margin-top:8px;resize:vertical;font:inherit;box-sizing:border-box}
+.rev-target select{max-width:100%}
+#rev-note{color:var(--amber)}
