@@ -107,7 +107,7 @@ SOURCES = ROOT / "sources"
 COMPANY_FILE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Jin" / "company.json"
 def company_install():
     try:
-        return Path(json.loads(COMPANY_FILE.read_text("utf8"))["jin"]).resolve() == ROOT
+        return Path(json.loads(COMPANY_FILE.read_text("utf-8-sig"))["jin"]).resolve() == ROOT
     except (KeyError, ValueError, OSError, TypeError):
         return False
 

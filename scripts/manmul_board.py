@@ -202,8 +202,9 @@ def snapshot(data, names, local=False, *, now=None, bot=None, journal=None, heal
     today = now.date()
     root = bot if bot is not None else kakaobot_status.find_bot_dir()
     base = root / "data" if root else None
+    folder = manmul_paths.folder(data, root)
     journal = journal or Path(os.environ.get("JIN_PROMO_JOURNAL") or
-                              manmul_paths.folder(data, root) / "사례 작성" / "홍보_게시기록.md")
+                              folder / "사례 작성" / "홍보_게시기록.md")
     result = dict(ok=True, local=local, at=now.isoformat(timespec="seconds"), sources={})
     try:
         result["bot"] = bot_health(health if health is not None else kakaobot_status.summarize())
@@ -235,9 +236,7 @@ def snapshot(data, names, local=False, *, now=None, bot=None, journal=None, heal
 
     cfg_file = os.environ.get("JIN_COMPANY_CONFIG") if bot is None else None
     if cfg_file:
-        cfg = json.loads(Path(cfg_file).read_text("utf-8"))
-        folder = Path(cfg["root"])
-        journal = folder / "사례 작성/홍보_게시기록.md"
+        cfg = manmul_paths.read_settings(Path(cfg_file))
         # Only read historical records. Keep the bot's message and approval queues separate.
         histories = {}
         def previous(name):

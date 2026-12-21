@@ -26,7 +26,8 @@ class ManmulPathsTest(unittest.TestCase):
         self.company = self.data / "회사"
         self.company.mkdir()
         env = patch.dict(os.environ, JIN_MANMUL_DIR="", JIN_PROMO_JOURNAL="",
-                         JIN_KAKAOBOT_DIR=str(self.bot))
+                         JIN_KAKAOBOT_DIR=str(self.bot), LOCALAPPDATA=str(self.data),
+                         JIN_COMPANY_CONFIG="")
         env.start()
         self.addCleanup(env.stop)
 
@@ -40,6 +41,28 @@ class ManmulPathsTest(unittest.TestCase):
         self.assertEqual(paths.folder(self.data), self.data)
         os.environ["JIN_MANMUL_DIR"] = str(self.bot)
         self.assertEqual(paths.folder(self.data), self.bot)
+
+    def test_company_folder(self):
+        folder = self.company / "만물"
+        folder.mkdir()
+        config = self.data / "Jin" / "company.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"jin": str(self.data), "root": str(folder),
+                                     "previous": str(self.data), "drive": str(self.data / "drive")}),
+                          "utf-8-sig")
+        (self.bot / "config.json").write_text(json.dumps({"manmulFolder": str(self.bot)}), "utf-8")
+        with patch.object(doctor, "DATA", self.data):
+            self.assertIn(str(folder), doctor.check_manmul(True)["detail"])
+            self.assertNotIn(str(folder), doctor.check_manmul(False)["detail"])
+        self.assertFalse(self.local.exists())
+        os.environ["JIN_COMPANY_CONFIG"] = str(config)
+        self.local.write_text(json.dumps({"manmulFolder": str(self.company)}), "utf-8")
+        self.assertEqual(paths.folder(self.data), self.company)
+        journal = self.company / "사례 작성" / "홍보_게시기록.md"
+        journal.parent.mkdir()
+        journal.write_text("| 날짜 | 현장·공정 | 채널 | 링크 | 비고 |", "utf-8")
+        board = manmul_board.snapshot(self.data, {}, health={})
+        self.assertIn("value", board["sources"]["promo"])
 
     def test_board(self):
         os.environ["JIN_MANMUL_DIR"] = str(self.company)
