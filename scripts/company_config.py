@@ -1,0 +1,29 @@
+"""서버와 독립 진단이 함께 쓰는 회사 설치 판정 (읽기 전용)."""
+
+import json
+import os
+from pathlib import Path
+
+
+def company_file():
+    return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Jin" / "company.json"
+
+
+def installed_file(root):
+    """같은 PC의 개발용 사본에는 설치본의 설정을 적용하지 않습니다."""
+    path = company_file()
+    try:
+        if Path(json.loads(path.read_text("utf-8-sig"))["jin"]).resolve() == root:
+            return path
+    except (KeyError, ValueError, OSError, TypeError):
+        pass
+    return None
+
+
+def briefing_disabled_by(root=None):
+    """서버는 시작할 때 적용한 환경을, 독립 진단은 설치 경로까지 확인합니다."""
+    if root is not None and installed_file(root) is not None:
+        return "company"
+    if not os.environ.get("JIN_BRIEFING_OFF"):
+        return ""
+    return "company" if os.environ.get("JIN_COMPANY_CONFIG") else "server"

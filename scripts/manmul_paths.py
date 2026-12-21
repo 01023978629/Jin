@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 
+import company_config
 import kakaobot_status
 
 LOCAL = "paths.local.json"
@@ -43,8 +44,7 @@ def folder(data, bot=None):
     value = os.environ.get("JIN_MANMUL_DIR", "").strip() or _configured(data / LOCAL)
     if not value:
         # 폴더 기본값은 PC에서 공유한다. 회사 모드 활성화는 server.py에서 설치 경로로 제한한다.
-        company = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Jin" / "company.json"
-        value = _configured(Path(os.environ.get("JIN_COMPANY_CONFIG") or company), "root")
+        value = _configured(Path(os.environ.get("JIN_COMPANY_CONFIG") or company_config.company_file()), "root")
     if not value:
         bot = bot if bot is not None else kakaobot_status.find_bot_dir()
         if bot:

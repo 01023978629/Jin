@@ -51,6 +51,7 @@ LIVE_REPO = DATA / "live-state.json"
 LIVE_LOCAL = DATA / "live-state.local.json"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import company_config
 import kakaobot_status                                    # noqa: E402
 import keepawake
 import manmul_paths
@@ -361,6 +362,17 @@ def _briefing_slot_word(slot, sent, queued, off):
 def check_briefing(health=None):
     """아침·저녁 브리핑 — 켜짐 · 슬롯 시각 · 오늘 발송 · 마지막 점검 (읽기만 합니다)."""
     live = _health_part(health, "briefing")
+    # 설정 파일의 enabled와 별개로 서버가 브리핑 스레드를 막을 수 있습니다.
+    # 새 서버가 보낸 빈 값도 존중하고, 구버전 서버의 '켜짐' 경고는 가리지 않습니다.
+    if isinstance(health, dict) and "briefingDisabledBy" in health:
+        disabled_by = health["briefingDisabledBy"]
+    elif live is None or live.get("enabled") is False:
+        disabled_by = company_config.briefing_disabled_by(ROOT)
+    else:
+        disabled_by = ""
+    if disabled_by in ("company", "server"):
+        reason = "회사 설정(루틴 제거)" if disabled_by == "company" else "서버 설정"
+        return _row("briefing", "아침·저녁 브리핑", OK, "꺼짐 · " + reason)
     times = {}
     sent = {}
     queued = {}
@@ -386,9 +398,6 @@ def check_briefing(health=None):
         kakao = saved.get("sendKakao") is not False
         tick = state.get("lastTickAt") or ""
     if not enabled:
-        if os.environ.get("JIN_BRIEFING_OFF") == "1":
-            reason = "회사 설정(루틴 제거)" if os.environ.get("JIN_COMPANY_CONFIG") else "서버 설정"
-            return _row("briefing", "아침·저녁 브리핑", OK, "꺼짐 · " + reason)
         return _row("briefing", "아침·저녁 브리핑", WARN, "꺼짐",
                     "켜면 아침 점검 · 저녁 검수 시각에 맞춰 카톡 한 장을 남깁니다")
     at = _clock_text(tick)

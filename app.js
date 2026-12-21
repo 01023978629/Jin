@@ -295,8 +295,12 @@
       return;
     }
     if (BK.state === 'server' && BK.loaded) {
+      BK.pendingTheme = '';
       bkJson('/api/runtime', { method: 'POST', body: JSON.stringify({ ui: { theme: next } }) })
         .catch(function () { /* 저장은 다음 변화에서 다시 시도 */ });
+    } else if (!BK.loaded && BK.state !== 'static') {
+      BK.pendingTheme = next;
+      bkPushRuntime();
     }
     toast(next === 'dark' ? '다크 모드로 바꿨어요 — 이 브라우저와 서버에 저장됩니다'
       : '라이트 모드로 바꿨어요 — 이 브라우저와 서버에 저장됩니다');
@@ -338,6 +342,7 @@
     S.settings.loopRules = merged;
     if (patch && patch.maxRounds) ui.loop.rounds = merged.maxRounds;
     if (BK.state === 'server' && BK.loaded) {
+      BK.pendingRules = null;
       setLoopSaved('local', '서버에 저장하는 중…');
       bkJson('/api/runtime', { method: 'POST', body: JSON.stringify({ loop_rules: merged }) }).then(function (doc) {
         if (doc && doc.ok) {
@@ -351,6 +356,9 @@
         setLoopSaved('local', '서버에 연결하지 못했습니다 — 브라우저에만 남았습니다');
       });
     } else {
+      if (!BK.loaded && !BK.viewOnly && BK.state !== 'static') {
+        BK.pendingRules = Object.assign(BK.pendingRules || {}, patch);
+      }
       persist();
       setLoopSaved('local', '브라우저 임시 저장 · server.py 를 켜면 서버에 남습니다');
       if (okMsg) toast(okMsg + ' · 브라우저 임시 저장');
@@ -405,7 +413,7 @@
 
   function setT3Rule(key, on) {
     if (LOOP_RULE_KEYS.indexOf(key) < 0) return;
-    var rules = loopRules();
+    var rules = {};
     rules[key] = !!on;
     var label = (LOOP_RULE_META.filter(function (m) { return m.key === key; })[0] || {}).label || key;
     /* 누른 즉시 화면에 반영 (서버 응답을 기다리지 않음) */
@@ -3204,8 +3212,11 @@
     var orderId = 'q' + Date.now();
     var status = BK.state === 'server' || limited ? '대기' : '진행 중';
     var repoId = repo || 'Jin';
+    var n = currentStepN() || 1;
     S.queue.unshift({
       id: orderId,
+      step: n,
+      stepDate: ANCHOR,
       title: text,
       team: team.id,
       who: team.who,
@@ -3218,9 +3229,8 @@
       at: nowHM(),
       origin: 'rep'
     });
-    var n = currentStepN() || 1;
     ensureLoop(ANCHOR).steps[n - 1].tasks.push({ t: text, team: team.id, status: status, added: true,
-                                                orderId: BK.state === 'server' ? orderId : '' });
+                                                orderId: orderId });
     var bud = S.settings.budget;
     if (bud) bud.used = bud.limit ? Math.min(bud.limit, bud.used + 1) : bud.used + 1;
     pushShift('배정 · ' + team.who + ' ← "' + text + '" (' + n + '단계 루프에 추가)');
@@ -3238,7 +3248,7 @@
     S.handoffs = S.handoffs.slice(0, 12);
     persist();
     render();
-    var stored = bkQueueCommand(orderId, text, team, kindId, repoId, loopCfg);
+    var stored = bkQueueCommand(orderId, text, team, kindId, repoId, loopCfg, n);
     return { team: team, n: n, limited: limited, stored: stored, kind: kindId };
   }
 
@@ -3651,7 +3661,8 @@
         ui.date = ANCHOR;
         ui.teamFilter = 'all';
         ui.outFilter = 'all';
-        persist();
+        bkApplyRuntime({ decisions: BK.runtime && BK.runtime.decisions });
+        persist({ localOnly: true });
         render();
         toast('LIVE · ' + (META.generatedLabel || '새 데이터') + ' 로 맞췄어요');
       })
@@ -4244,6 +4255,10 @@
     open: false,
     savedAt: '',
     loaded: false,          /* 서버 상태를 한 번이라도 읽었는지 — 읽기 전에는 서버에 덮어쓰지 않음 */
+    pendingPush: false,
+    pendingRules: null,
+    pendingTheme: '',
+    initialSettings: null,
     pushTimer: 0,
     queue: { items: [], stats: {}, at: '', worker: null },
     runs: [],               /* GET /api/runs — 최근 AI 실행 기록 */
@@ -4378,6 +4393,7 @@
       bkLog('static', '정적 모드로 시작했어요', 'python3 server.py --port 8765 로 열면 서버 저장 · 실시간 실행 로그가 켜집니다');
       return;
     }
+    BK.initialSettings = JSON.parse(JSON.stringify(S.settings));
     bkSetState('checking');
     bkJson('/api/health').then(function (doc) {
       if (!doc || !doc.ok || doc.mode !== 'local-backend') throw new Error('백엔드 아님');
@@ -4424,21 +4440,31 @@
   function bkLoadRuntime() {
     if (BK.state !== 'server') { BK.loaded = true; return Promise.resolve(); }
     return bkJson('/api/runtime').then(function (doc) {
-      BK.loaded = true;
-      if (!doc || !doc.ok || !doc.runtime) return;
+      if (!doc || !doc.ok || !doc.runtime) throw new Error('runtime');
+      var pending = BK.pendingPush && !BK.viewOnly;
       BK.runtime = doc.runtime;
       BK.savedAt = doc.runtime.savedAt || '';
-      var changed = bkApplyRuntime(doc.runtime);
+      if (pending && BK.pendingRules) {
+        BK.runtime.loop_rules = Object.assign({}, BK.runtime.loop_rules, BK.pendingRules);
+      }
+      var changed = bkApplyRuntime(doc.runtime, pending ? BK.initialSettings : null);
+      BK.loaded = true;
+      BK.initialSettings = null;
+      BK.pendingPush = false;
+      if (pending) bkPushRuntime();
       bkUpdateBadges();
       if (changed) { persist({ localOnly: true }); render(); } else if (BK.open) bkRenderLog();
-    }).catch(function () { BK.loaded = true; });
+    }).catch(function () {
+      // 최초 조회가 실패해도 브라우저 기본값으로 서버를 덮지 않습니다.
+      if (!BK.loaded) window.setTimeout(bkLoadRuntime, 5000);
+    });
   }
 
   /* 서버에 두는 것 = 대표님이 만든 지시 · 설정 · 체크. 전부 작게 줄여 보냅니다. */
   function bkRuntimePayload() {
     var orders = S.queue.filter(function (q) { return q.origin === 'rep'; }).slice(0, 60).map(function (q) {
       return { id: q.id, text: q.title, team: q.team, who: q.who, status: bkCommandStatus(q.id) || q.status, at: q.at,
-               run_kind: q.run_kind || '', repo: q.repo || '',
+               run_kind: q.run_kind || '', repo: q.repo || '', step: q.step, stepDate: q.stepDate,
                loop: q.loop || { enabled: !!ui.loop.enabled, maxRounds: ui.loop.rounds } };
     });
     var st = S.settings || {};
@@ -4457,16 +4483,24 @@
   function bkPushRuntime() {
     /* 서버 상태를 읽기 전(BK.loaded=false)에는 보내지 않습니다 —
        막 새로고침한 화면이 빈 지시 목록으로 서버 기록을 덮어쓰지 않도록. */
-    if (BK.state !== 'server' || !BK.loaded || BK.viewOnly) return;    /* 휴대폰 보기는 서버에 쓰지 않습니다 */
+    if (BK.viewOnly || BK.state === 'static') return;
+    if (!BK.loaded) { BK.pendingPush = true; return; }
+    if (BK.state !== 'server') return;
     window.clearTimeout(BK.pushTimer);
     BK.pushTimer = window.setTimeout(bkPushNow, 450);
   }
 
   function bkPushNow() {
-    if (BK.state !== 'server' || BK.viewOnly) return;
+    if (BK.state !== 'server' || !BK.loaded || BK.viewOnly) return;
     window.clearTimeout(BK.pushTimer);
-    bkJson('/api/runtime', { method: 'POST', body: JSON.stringify(bkRuntimePayload()) }).then(function (doc) {
+    BK.pushTimer = 0;
+    var payload = bkRuntimePayload();
+    if (BK.pendingRules) payload.loop_rules = BK.pendingRules;
+    if (BK.pendingTheme) payload.ui.theme = BK.pendingTheme;
+    bkJson('/api/runtime', { method: 'POST', body: JSON.stringify(payload) }).then(function (doc) {
       if (doc && doc.ok) {
+        BK.pendingRules = null;
+        BK.pendingTheme = '';
         BK.savedAt = doc.savedAt || BK.savedAt;
         BK.runtime = doc.runtime || BK.runtime;
         bkUpdateBadges();
@@ -4476,67 +4510,51 @@
   }
 
   /* 새로고침·다른 브라우저에서도 서버에 남은 상태를 되살립니다. */
-  function bkApplyRuntime(rt) {
+  function bkApplyRuntime(rt, initial) {
     if (!rt) return false;
     var changed = false;
-    var i, k;
-
+    // 최초 응답을 기다리는 동안 직접 바꾼 항목만 남기고 나머지는 서버 값을 받습니다.
+    function edited(key, row, field) {
+      if (!initial) return false;
+      var prev = initial[key];
+      if (Array.isArray(prev)) {
+        var id = key === 'schedule' ? 'n' : 'id';
+        prev = prev.find(function (v) { return v[id] === row[id]; });
+      }
+      return prev && prev[field] !== row[field];
+    }
     var s = rt.settings || {};
     if (Array.isArray(s.autonomy)) {
       s.autonomy.forEach(function (row) {
         var t = (S.settings.autonomy || []).filter(function (x) { return x.id === row.id; })[0];
-        if (t && row.mode && t.mode !== row.mode) { t.mode = row.mode; changed = true; }
+        if (t && row.mode && t.mode !== row.mode && !edited('autonomy', t, 'mode')) { t.mode = row.mode; changed = true; }
       });
     }
-    if (s.limit && typeof s.limit.threshold === 'number' && S.settings.limit && S.settings.limit.threshold !== s.limit.threshold) {
+    if (s.limit && typeof s.limit.threshold === 'number' && S.settings.limit && S.settings.limit.threshold !== s.limit.threshold &&
+        !edited('limit', S.settings.limit, 'threshold')) {
       S.settings.limit.threshold = s.limit.threshold;
       changed = true;
     }
     /* 교대 스위치도 서버에 남은 값을 따릅니다 — 전에는 기준(%)만 되살아나고 스위치는 브라우저마다 따로였습니다 */
-    if (s.limit && typeof s.limit.autoSwitch === 'boolean' && S.settings.limit && S.settings.limit.autoSwitch !== s.limit.autoSwitch) {
+    if (s.limit && typeof s.limit.autoSwitch === 'boolean' && S.settings.limit && S.settings.limit.autoSwitch !== s.limit.autoSwitch &&
+        !edited('limit', S.settings.limit, 'autoSwitch')) {
       S.settings.limit.autoSwitch = s.limit.autoSwitch;
       changed = true;
     }
     if (Array.isArray(s.schedule)) {
       s.schedule.forEach(function (row) {
         var t = ((S.settings.schedule) || []).filter(function (x) { return x.n === row.n; })[0];
-        if (t && row.start && t.start !== row.start) { t.start = row.start; changed = true; }
-        if (t && typeof row.on === 'boolean' && t.on !== row.on) { t.on = row.on; changed = true; }
+        if (t && row.start && t.start !== row.start && !edited('schedule', t, 'start')) { t.start = row.start; changed = true; }
+        if (t && typeof row.on === 'boolean' && t.on !== row.on && !edited('schedule', t, 'on')) { t.on = row.on; changed = true; }
       });
     }
-    if (Array.isArray(s.pausedTeams)) {
+    if (Array.isArray(s.pausedTeams) && (!initial || (initial.pausedTeams || []).join(',') === pausedTeams().join(','))) {
       var known = (S.teams || []).map(function (x) { return x.id; });
       var pt = s.pausedTeams.filter(function (x) { return known.indexOf(x) >= 0; });
       if (pt.join(',') !== pausedTeams().join(',')) { S.settings.pausedTeams = pt; changed = true; }
     }
 
-    (rt.orders || []).forEach(function (o) {
-      if (!o || !o.id) return;
-      var existing = S.queue.find(function (q) { return q.id === o.id; });
-      var status = bkOrderLabel(bkCommandStatus(o.id) || o.status);
-      if (existing) {
-        if (existing.origin === 'rep' && existing.status !== status) {
-          existing.status = status;
-          changed = true;
-        }
-        return;
-      }
-      S.queue.unshift({
-        id: o.id,
-        title: o.text || '',
-        team: o.team || 'lead',
-        who: o.who || '',
-        kind: '지시',
-        status: status,
-        waited: '서버',
-        at: o.at || nowHM(),
-        added: true,
-        origin: 'rep',
-        run_kind: o.run_kind || '',
-        repo: o.repo || ''
-      });
-      changed = true;
-    });
+    if (bkMergeOrders(rt.orders || [], false)) changed = true;
 
     /* 결정은 상태가 아직 그대로일 때만 되살립니다 (이미 처리한 건은 건드리지 않음) */
     (rt.decisions || []).slice(0, 40).reverse().forEach(function (d) {
@@ -4581,7 +4599,7 @@
     return changed;
   }
 
-  function bkQueueCommand(id, text, team, runKind, repo, loopCfg) {
+  function bkQueueCommand(id, text, team, runKind, repo, loopCfg, step) {
     var kindId = runKind || 'auto';
     var repoId = repo || 'Jin';
     var loop = loopCfg || { enabled: !!ui.loop.enabled, maxRounds: ui.loop.rounds };
@@ -4593,7 +4611,7 @@
     bkJson('/api/actions/command', {
       method: 'POST',
       body: JSON.stringify({ id: id, text: text, team: team.id, who: team.who, source: 'team-order',
-                             kind: kindId, repo: repoId, loop: loop })
+                             kind: kindId, repo: repoId, loop: loop, step: step, stepDate: ANCHOR })
     }).then(function (doc) {
       if (doc && doc.ok) {
         BK.savedAt = (doc.item && doc.item.at) || BK.savedAt;
@@ -4615,7 +4633,12 @@
       method: 'POST',
       body: JSON.stringify({ targetId: targetId, action: action, title: title || '', kind: kind || '', source: 'approval' })
     }).then(function (doc) {
-      if (doc && doc.ok) { BK.savedAt = (doc.entry && doc.entry.at) || BK.savedAt; bkUpdateBadges(); bkLoadLogs(); }
+      if (doc && doc.ok) {
+        BK.savedAt = (doc.entry && doc.entry.at) || BK.savedAt;
+        if (BK.runtime && doc.entry) BK.runtime.decisions = [doc.entry].concat(BK.runtime.decisions || []).slice(0, 40);
+        bkUpdateBadges();
+        bkLoadLogs();
+      }
     }).catch(function () { bkLog('error', '결정을 서버에 기록하지 못했어요', title || targetId); });
     return '서버 기록됨';
   }
@@ -4637,7 +4660,77 @@
   }
   function bkOrderLabel(status) {
     var info = Q_STATUS[status];
-    return info ? (info.orderLabel || info.label) : (status || '대기');
+    if (info) return info.orderLabel || info.label;
+    return ({ '대기 중': '대기', '실행 중': '진행 중', '실패': '오류' })[status] || status || '대기';
+  }
+
+  /* 처음 읽은 runtime과 이후 큐 폴링에서 같은 지시를 한 번만 표시합니다.
+     다른 탭에서 접수·수정한 지시도 반영하되 결정에서 생긴 후속 명령은 추가하지 않습니다. */
+  function bkMergeOrders(rows, fromQueue) {
+    var changed = false;
+    var orders = Object.create(null);
+    S.queue.forEach(function (q) {
+      if (q.origin !== 'rep') return;
+      orders[q.id] = q;
+      var code = bkCommandStatus(q.id);   // 상세 40건 밖의 지시도 포함합니다.
+      if (code && q.status !== bkOrderLabel(code)) { q.status = bkOrderLabel(code); changed = true; }
+    });
+    rows.slice().reverse().forEach(function (o) {
+      if (!o || !o.id) return;
+      if (fromQueue && o.kind !== '지시' && o.source !== 'team-order' && o.source !== 'revision') return;
+      var q = orders[o.id];
+      if (!q) {
+        q = { id: o.id, title: o.text || '', team: o.team || 'lead', who: o.who || '', kind: '지시',
+              waited: '서버', at: bkClock(o.at) || o.at || nowHM(), added: true, origin: 'rep',
+              run_kind: o.run_kind || '', repo: o.repo || '', loop: o.loop };
+        orders[o.id] = q;
+        S.queue.unshift(q);
+        changed = true;
+      }
+      // 먼저 도착한 큐가 있으면 늦게 도착한 runtime으로 수정 전 문구를 되살리지 않습니다.
+      if (o.text && q.title !== o.text && (fromQueue || !bkQueueItems().some(function (it) { return it.id === o.id; }))) {
+        q.title = o.text;
+        changed = true;
+      }
+      if (Number.isInteger(o.step) && o.step >= 1 && o.step <= 5 && o.stepDate &&
+          (q.step !== o.step || q.stepDate !== o.stepDate)) {
+        q.step = o.step;
+        q.stepDate = o.stepDate;
+        changed = true;
+      }
+      var status = bkOrderLabel(bkCommandStatus(o.id) || o.status);
+      if (q.status !== status) { q.status = status; changed = true; }
+    });
+
+    var linked = Object.create(null);
+    Object.keys(S.loops).forEach(function (date) {
+      (S.loops[date].steps || []).forEach(function (step) {
+        (step.tasks || []).forEach(updateTask);
+      });
+    });
+    function updateTask(t) {
+      if (t.orderId) {
+        linked[t.orderId] = true;
+        var q = orders[t.orderId];
+        var status = q ? q.status : bkCommandStatus(t.orderId);
+        if (status && t.status !== bkOrderLabel(status)) { t.status = bkOrderLabel(status); changed = true; }
+        if (q && q.title && t.t !== q.title) { t.t = q.title; changed = true; }
+      } else if (fromQueue && MODE === 'live' && t.added && t.status === '진행 중') {
+        // 예전 사본에는 ID가 없습니다. 같은 제목의 다른 지시와 연결하지 않습니다.
+        t.status = '상태 미확인';
+        changed = true;
+      }
+    }
+    Object.keys(orders).forEach(function (id) {
+      var q = orders[id];
+      if (!linked[id] && q.stepDate === ANCHOR && Number.isInteger(q.step) && q.step >= 1 && q.step <= 5) {
+        ensureLoop(ANCHOR).steps[q.step - 1].tasks.push({
+          orderId: id, t: q.title, team: q.team, status: q.status, added: true
+        });
+        changed = true;
+      }
+    });
+    return changed;
   }
 
   /* 서버 상태 코드는 저장 요청에 쓰고, 팀별 큐와 단계 태스크에는 같은 한글 표시를 씁니다. */
@@ -4647,25 +4740,7 @@
     items.forEach(function (it) { if (it && it.id) statuses[it.id] = it.status; });
     BK.queue = { items: items, statusById: statuses, stats: doc.stats || {}, at: doc.at || '',
                  worker: doc.worker || BK.queue.worker };
-    var changed = false;
-    function update(row, id) {
-      if (!id || !statuses[id]) return;
-      var status = bkOrderLabel(statuses[id]);
-      if (row.status === status) return;
-      row.status = status;
-      changed = true;
-    }
-    S.queue.forEach(function (q) { if (q.origin === 'rep') update(q, q.id); });
-    allTasks(ANCHOR).forEach(function (x) {
-      var t = x.task;
-      if (t.orderId) update(t, t.orderId);
-      else if (MODE === 'live' && t.added && t.status === '진행 중') {
-        /* 예전 브라우저의 단계 사본에는 ID가 없습니다. 같은 제목의 다른 지시와 연결하지 않습니다. */
-        t.status = '상태 미확인';
-        changed = true;
-      }
-    });
-    if (changed) {
+    if (bkMergeOrders(items, true)) {
       persist({ localOnly: true });
       bkRenderOrders();
     }
@@ -4796,11 +4871,20 @@
     return bkJson('/api/queue', { timeout: 5000 }).then(function (doc) {
       BK.pollBusy = false;
       if (!doc || !doc.ok) return;
+      // 화면이 잠든 사이 새 지시가 상세 40건 밖으로 밀렸으면 빠진 지시만 보충합니다.
+      var missed = BK.loaded && BK.queue.statusById && doc.truncated &&
+        Object.keys(doc.olderStatuses || {}).some(function (id) { return !bkCommandStatus(id); });
       bkApplyQueue(doc);
       if (doc.scheduler) BK.sched = doc.scheduler;
       bkRenderSched();
       bkLiveCatchUp(doc.liveAt);
       if (Date.now() - (BK.runsAt || 0) > 5000) bkLoadRuns();
+      if (missed) return bkJson('/api/runtime').then(function (result) {
+        if (result && result.ok && result.runtime && bkMergeOrders(result.runtime.orders || [], false)) {
+          persist({ localOnly: true });
+          bkRenderOrders();
+        }
+      });
     }).catch(function () { BK.pollBusy = false; });
   }
 
@@ -5775,6 +5859,8 @@
     window.JIN_META = META;
     S = carryOwn(prev, JSON.parse(JSON.stringify(DEMO)));
     ui.date = (!wasToday && S.loops[keepDate]) ? keepDate : ANCHOR;
+    // carryOwn이 이어받은 지시와 저장 대기 중인 설정 위에 이전 설정을 다시 씌우지 않습니다.
+    bkApplyRuntime({ decisions: BK.runtime && BK.runtime.decisions });
     bkLoadRoutines();
   }
 
@@ -5810,8 +5896,7 @@
       if (BK.busy || !sheet.hidden || bkTyping()) return;                    /* 읽는 사이 쓰기 시작했으면 다음에 */
       BK.livePending = false;
       bkUseLive(state);
-      if (BK.runtime) bkApplyRuntime(BK.runtime);
-      persist();
+      persist({ localOnly: true });
       render();
       bkLog('sync', '서버가 새로 모은 데이터로 화면을 맞췄어요', META.generatedLabel || '');
       toast('새로 모은 데이터로 화면을 맞췄어요 · ' + (META.generatedLabel || ''));
@@ -5849,7 +5934,7 @@
       return;
     }
 
-    bkPushNow();
+    if (BK.pushTimer) bkPushNow();
     bkLog('sync', 'POST /api/sync — 원천 수집 + LIVE 생성');
     toast('서버에서 동기화를 시작했어요 — 원천 수집 중…');
     var t0 = Date.now();
@@ -5864,8 +5949,7 @@
       var live = MODE === 'live';
       (live ? bkReloadLive() : Promise.resolve()).then(function () {
         if (live) {
-          if (BK.runtime) bkApplyRuntime(BK.runtime);
-          persist();        /* 새 LIVE 를 브라우저 저장값에도 남겨, 페이지를 다시 열어도 예전 값이 덮지 않게 */
+          persist({ localOnly: true });
         }
         done();
         render();
@@ -7130,7 +7214,7 @@
   if (!S.settings.loopRules) S.settings.loopRules = {};
   applyTheme(ui.theme, { keep: true });
   render();
-  persist();
+  persist({ localOnly: true });
   noteStart();
 
   /* 백엔드 확인 — server.py 가 있으면 서버 저장·실시간 로그로 바뀌고,
