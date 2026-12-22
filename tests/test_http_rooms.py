@@ -71,7 +71,8 @@ class DriveWaitTests(unittest.TestCase):
             return http_rooms._drive_wait(room, drive)
 
     def test_parses_aware_and_Z_timestamps(self):
-        for sent in ("2026-12-22T01:00:00+00:00", "2026-12-22T01:00:00Z", " 2026-12-22T01:00:00+00:00 "):
+        for sent in ("2026-12-22T01:00:00+00:00", "2026-12-22T01:00:00Z", "2026-12-22T01:00:00z",
+                     " 2026-12-22T01:00:00+00:00 "):
             with self.subTest(sent=sent):
                 room = {"waiting": True, "current": 1, "steps": [{"no": 1, "agent": "pickle1", "driveSentAt": sent}]}
                 self.assertEqual(self.wait(room)["driveWait"]["minutes"], 30)
@@ -120,6 +121,10 @@ class DriveWaitTests(unittest.TestCase):
         self.assertIs(self.wait(room), room)
         self.assertNotIn("driveWait", room)
 
+    def test_non_dict_room_is_returned_untouched(self):
+        for room in (None, [], "r1"):
+            self.assertIs(self.wait(room), room)
+
 
 class RoomsHttpTests(unittest.TestCase):
     def test_get_overview_survives_corrupt_rooms(self):
@@ -158,6 +163,31 @@ class RoomsHttpTests(unittest.TestCase):
         store = SimpleNamespace(pc_only=lambda rid: True)
         status, doc = http_rooms.api_rooms(_Handler(this_pc=False), "GET", "/api/rooms/r1", _rooms_ctx(store))
         self.assertEqual((status, doc["error"]), (404, "not_found"))
+
+    def test_head_requests_and_missing_store(self):
+        store = SimpleNamespace(overview=lambda: {"rooms": []},
+                                detail=lambda rid: {"id": rid, "waiting": False}, pc_only=lambda rid: False)
+        ctx = _rooms_ctx(store)
+        self.assertEqual(http_rooms.api_rooms(_Handler(), "HEAD", "/api/rooms", ctx)[0], 200)
+        self.assertEqual(http_rooms.api_rooms(_Handler(), "HEAD", "/api/rooms/r1", ctx)[0], 200)
+        ctx_off = SimpleNamespace(rooms=None)
+        status, doc = http_rooms.api_rooms(_Handler(), "GET", "/api/rooms", ctx_off)
+        self.assertEqual((status, doc["error"]), (503, "rooms_off"))
+
+    def test_answer_step_must_be_integer(self):
+        for step in ("1", True, 1.5, []):
+            with self.subTest(step=step):
+                store = Mock()
+                handler = _Handler(body={"text": "답", "step": step})
+                status, doc = http_rooms.api_rooms(handler, "POST", "/api/rooms/r1/answer", _rooms_ctx(store))
+                self.assertEqual((status, doc["error"]), (400, "bad_step"))
+                store.submit_answer.assert_not_called()
+        store = Mock()
+        store.submit_answer.return_value = {"title": "검토"}
+        handler = _Handler(body={"text": "답"})
+        status, doc = http_rooms.api_rooms(handler, "POST", "/api/rooms/r1/answer", _rooms_ctx(store))
+        self.assertEqual((status, doc["ok"]), (200, True))
+        store.submit_answer.assert_called_once_with("r1", "답", None, "manual")
 
     def test_rejects_non_post_methods_without_side_effects(self):
         store = Mock()
@@ -253,6 +283,13 @@ class WatchdogHttpTests(unittest.TestCase):
         status, doc = http_rooms.api_watchdog(_Handler(body={"staleMin": 1}), "POST", self.ctx)
         self.assertEqual((status, doc["error"]), (400, "bad_settings"))
         self.assertEqual(doc["watchdog"], {"enabled": True})
+
+    def test_non_pc_tick_post_is_403_and_does_not_tick(self):
+        handler = _Handler(this_pc=False, body={"tick": True})
+        status, doc = http_rooms.api_watchdog(handler, "POST", self.ctx)
+        self.assertEqual((status, doc["error"]), (403, "local_only"))
+        self.watchdog.tick.assert_not_called()
+        self.assertEqual(handler.body_reads, 0)
 
     def test_non_pc_and_bad_body_keep_their_errors(self):
         status, doc = http_rooms.api_watchdog(_Handler(this_pc=False), "POST", self.ctx)
