@@ -332,6 +332,10 @@ class BriefingCheckTest(DoctorCase):
             with self.subTest(root=root.name):
                 self.assertEqual(doctor.company_config.installed_file(root), config)
         self.assertIsNone(doctor.company_config.installed_file(self.base / "dev"))
+        for value in ("", "  ", None, 1):                # 빈 값이 지금 폴더로 풀리면 안 됩니다
+            with self.subTest(jin=value):
+                config.write_text(json.dumps({"jin": value}), encoding="utf-8")
+                self.assertIsNone(doctor.company_config.installed_file(Path.cwd()))
 
     def test_health_shows_slots_and_last_send(self):
         row = doctor.check_briefing(self.HEALTH)
