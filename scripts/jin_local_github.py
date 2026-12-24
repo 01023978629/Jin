@@ -2,11 +2,18 @@
 import os
 import subprocess
 from functools import lru_cache
+from pathlib import Path
 
 GH = r"C:\Program Files\GitHub CLI\gh.exe"
 GCM = r"C:\Program Files\Common Files\Git\mingw64\bin\git-credential-manager.exe"
 ACCOUNT = "01023978629"
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def available():
+    """이 PC 에 두 프로그램이 모두 있는지 — 없으면 부르는 쪽이 gh 자체 로그인을 그대로 씁니다."""
+    return Path(GH).is_file() and Path(GCM).is_file()
+
 
 @lru_cache(maxsize=1)
 def github_env():

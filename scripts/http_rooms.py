@@ -52,7 +52,7 @@ def api_rooms(handler, method, path, ctx):
     store = ctx.rooms
     if store is None:
         return handler._err(503, "rooms_off", "작업방 모듈을 불러오지 못했습니다")
-    this_pc = getattr(handler, "_this_pc", True)
+    this_pc = getattr(handler, "_this_pc", False)    # 확인 전이면 다른 기기로 봅니다
     parts = [p for p in path.split("/") if p][1:]
     try:
         if method in ("GET", "HEAD"):

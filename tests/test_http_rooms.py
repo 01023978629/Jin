@@ -211,6 +211,15 @@ class RoomsHttpTests(unittest.TestCase):
         status, doc = http_rooms.api_rooms(_Handler(body={}), "POST", "/api/rooms/unknown/action", ctx)
         self.assertEqual((status, doc["error"]), (404, "not_found"))
 
+    def test_unchecked_request_is_treated_as_another_device(self):
+        # 이 PC 인지 아직 확인하지 않은 요청이면 바꾸기를 막습니다(막는 쪽이 기본).
+        handler = _Handler()
+        del handler._this_pc
+        store = Mock()
+        status, doc = http_rooms.api_rooms(handler, "POST", "/api/rooms/r1/approve", SimpleNamespace(rooms=store))
+        self.assertEqual((status, doc["error"]), (403, "local_only"))
+        store.approve.assert_not_called()
+
     def test_post_approve_still_works_and_non_pc_stays_403(self):
         store = Mock()
         store.approve.return_value = {"title": "검토"}

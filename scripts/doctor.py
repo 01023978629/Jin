@@ -182,8 +182,8 @@ def check_gh():
     if rc != 0:
         return _row("gh", "GitHub CLI", WARN, _first_line(out or err) or "버전 확인 실패",
                     "gh 실행을 확인해 주세요")
-    if os.name == "nt":
-        from jin_local_github import ACCOUNT, github_env
+    from jin_local_github import ACCOUNT, available, github_env
+    if os.name == "nt" and available():
         try:
             github_env()
         except (OSError, RuntimeError, subprocess.SubprocessError):

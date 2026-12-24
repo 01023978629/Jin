@@ -257,6 +257,20 @@ class BackupCheckTest(DoctorCase):
         self.assertIn("보존 1건", row["detail"])
 
 
+class GithubLoginCheckTest(DoctorCase):
+    def test_pc_without_git_credential_manager_keeps_plain_gh_login(self):
+        # 윈도우에서만 갈리는 길이지만, 다른 곳에서도 같은 결과여야 합니다.
+        import jin_local_github
+        with patch.object(jin_local_github, "GCM", str(self.base / "없는 프로그램.exe")), \
+                patch.object(jin_local_github, "github_env", side_effect=AssertionError("부르면 안 됩니다")), \
+                patch.object(doctor.shutil, "which", return_value="gh"), \
+                patch.object(doctor, "_run", return_value=(0, "gh version 2.0", "")) as run:
+            self.assertFalse(jin_local_github.available())
+            row = doctor.check_gh()
+        self.assertEqual((row["status"], row["detail"]), ("ok", "gh version 2.0 · 로그인 확인됨"))
+        self.assertEqual(run.call_args.args[0][1:3], ["auth", "status"])
+
+
 class BriefingCheckTest(DoctorCase):
     HEALTH = {"briefing": {"enabled": True, "sendKakao": True,
                            "times": {"morning": "06:17", "evening": "18:00"},

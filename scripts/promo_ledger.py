@@ -18,7 +18,7 @@ manmul_board.publicity(현황판)와 mm-kakaobot bloglog 가 쓰는 표 규칙�
     python scripts/promo_ledger.py --json             # 수집기 · 예약 점검이 읽는 JSON
     python scripts/promo_ledger.py --strict           # 확인할 줄이 있으면 종료코드 1
 
-원장 위치: --file → 환경변수 JIN_PROMO_JOURNAL → <홈>/Desktop/만물/사례 작성/홍보_게시기록.md
+원장 위치: --file → 환경변수 JIN_PROMO_JOURNAL → 만물 폴더(현황판과 같은 설정)/사례 작성/홍보_게시기록.md
 """
 from __future__ import annotations
 
@@ -32,6 +32,10 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import manmul_paths  # noqa: E402
+
+DATA = Path(__file__).resolve().parents[1] / "data"
 KST = timezone(timedelta(hours=9))
 
 # 원장에 적히는 채널 이름(정규 이름). mm-kakaobot '올렸어'가 적는 인스타·GPT도 포함한다.
@@ -266,7 +270,8 @@ def resolve_journal(cli_value=None) -> Path:
     env = os.environ.get("JIN_PROMO_JOURNAL", "").strip()
     if env:
         return Path(env).expanduser()
-    return Path.home() / "Desktop" / "만물" / "사례 작성" / "홍보_게시기록.md"
+    # 회사 폴더로 옮긴 PC 에서도 현황판과 같은 원장을 봅니다.
+    return manmul_paths.folder(DATA) / "사례 작성" / "홍보_게시기록.md"
 
 
 def window_range(args, today: date):

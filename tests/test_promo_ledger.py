@@ -2,11 +2,13 @@
 import contextlib
 import io
 import json
+import os
 from datetime import date
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import promo_ledger as pl
@@ -192,6 +194,14 @@ class CliTests(unittest.TestCase):
             code, out, _ = self.run_cli(["--file", str(path), "--from", "2026-12-24", "--json"])
             self.assertEqual(code, 0)
             self.assertEqual((json.loads(out)["start"], json.loads(out)["end"]), ("2026-12-24", "2026-12-30"))
+
+    def test_default_journal_follows_the_manmul_folder_setting(self):
+        # 회사 폴더로 옮긴 PC 에서도 현황판과 같은 원장을 읽습니다.
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, JIN_PROMO_JOURNAL="", JIN_MANMUL_DIR=tmp):
+                self.assertEqual(pl.resolve_journal(), Path(tmp) / "사례 작성" / "홍보_게시기록.md")
+            with patch.dict(os.environ, JIN_PROMO_JOURNAL=str(Path(tmp) / "a.md"), JIN_MANMUL_DIR=tmp):
+                self.assertEqual(pl.resolve_journal(), Path(tmp) / "a.md")
 
     def test_cli_errors(self):
         with tempfile.TemporaryDirectory() as tmp:

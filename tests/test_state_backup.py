@@ -304,6 +304,52 @@ class StateBackupTest(unittest.TestCase):
         self.assertEqual(json.loads((self.data / "runtime-state.json").read_text(encoding="utf-8")), {"v": "current"})
         self.assertEqual(list(self.data.glob("*.tmp")), [])
 
+    def test_restore_stops_before_touching_anything_when_current_file_is_unreadable(self):
+        self.put_json("rooms.json", {"v": "current"})
+        self.put_json("runtime-state.json", {"v": "current"})
+        self.make_backup_dir("20261218-2200", {
+            "rooms.json": json.dumps({"v": "old"}),
+            "runtime-state.json": json.dumps({"v": "old"}),
+        })
+        real_read = Path.read_bytes
+
+        def locked(path):
+            if path == self.data / "runtime-state.json":
+                raise PermissionError("file in use")
+            return real_read(path)
+
+        with patch.object(Path, "read_bytes", locked):
+            doc = state_backup.restore_backup("20261218-2200", data_dir=self.data)
+        self.assertEqual((doc["ok"], doc["error"], doc["file"]), (False, "read_failed", "runtime-state.json"))
+        for name in ("rooms.json", "runtime-state.json"):
+            self.assertEqual(json.loads((self.data / name).read_text(encoding="utf-8")), {"v": "current"})
+        self.assertEqual(list(self.data.glob("*.tmp")), [])
+
+    def test_restore_names_files_it_could_not_roll_back(self):
+        self.put_json("rooms.json", {"v": "current"})
+        self.put_json("runtime-state.json", {"v": "current"})
+        self.make_backup_dir("20261218-2200", {
+            "rooms.json": json.dumps({"v": "old"}),
+            "runtime-state.json": json.dumps({"v": "old"}),
+        })
+        real_replace, real_write = state_backup.os.replace, Path.write_bytes
+
+        def fail_second(src, dst):
+            if Path(dst).name == "runtime-state.json":
+                raise PermissionError("file in use")
+            return real_replace(src, dst)
+
+        def locked(path, data):
+            if path == self.data / "rooms.json":
+                raise PermissionError("file in use")
+            return real_write(path, data)
+
+        with patch.object(state_backup.os, "replace", side_effect=fail_second), \
+                patch.object(Path, "write_bytes", locked):
+            doc = state_backup.restore_backup("20261218-2200", data_dir=self.data)
+        self.assertEqual((doc["error"], doc["notRolledBack"]), ("replace_failed", ["rooms.json"]))
+        self.assertIn("되돌리지 못한 파일: rooms.json", doc["message"])
+
     # ── CLI ────────────────────────────────────────────────────────────────
     def test_cli_json_backup_and_restore_dry_run(self):
         self.put_json("rooms.json", {"v": "cli"})

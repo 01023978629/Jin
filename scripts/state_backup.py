@@ -310,14 +310,21 @@ def restore_backup(target_name=None, data_dir=None, dry_run=False):
         return {"ok": False, "error": "write_failed", "message": "복구 파일을 준비하지 못했습니다"}
     originals = []
     for _, dst in prepared:
-        if dst.exists():
-            try:
-                originals.append((dst, True, dst.read_bytes()))
-            except OSError:
-                originals.append((dst, True, None))
-        else:
+        if not dst.exists():
             originals.append((dst, False, None))
-    replaced = []
+            continue
+        try:
+            originals.append((dst, True, dst.read_bytes()))
+        except OSError:
+            # 지금 내용을 못 읽으면 되돌릴 길이 없으므로 하나도 바꾸지 않습니다.
+            for tmp, _ in prepared:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            return {"ok": False, "error": "read_failed", "file": dst.name,
+                    "message": "지금 파일을 읽지 못해 복구를 시작하지 않았습니다: " + dst.name}
+    replaced, stuck = [], []
     try:
         for tmp, dst in prepared:
             os.replace(tmp, dst)
@@ -330,10 +337,10 @@ def restore_backup(target_name=None, data_dir=None, dry_run=False):
                 if not existed:
                     if dst.exists():
                         dst.unlink()
-                elif orig_bytes is not None:
+                else:
                     dst.write_bytes(orig_bytes)
             except OSError:
-                pass
+                stuck.append(dst.name)
         for tmp, _ in prepared:
             try:
                 if tmp.exists():
@@ -341,8 +348,10 @@ def restore_backup(target_name=None, data_dir=None, dry_run=False):
             except OSError:
                 pass
         failed = next((dst.name for _, dst in prepared if dst not in replaced), "")
-        return {"ok": False, "error": "replace_failed", "file": failed,
-                "message": "복구 파일을 교체하지 못했습니다" + (f": {failed}" if failed else "")}
+        message = "복구 파일을 교체하지 못했습니다" + (f": {failed}" if failed else "")
+        if stuck:
+            message += " · 되돌리지 못한 파일: " + ", ".join(stuck)
+        return {"ok": False, "error": "replace_failed", "file": failed, "notRolledBack": stuck, "message": message}
     return result
 
 
