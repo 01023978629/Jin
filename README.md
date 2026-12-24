@@ -616,6 +616,11 @@ v5.4 는 그 큐를 실제로 집어 가는 **워커**, 시간이 되면 스스�
   18:00 저녁 검수·승인 · 21:00 마감 점검은 LIVE 시간표 값 위에 화면에서 바꾼 시각 · 켜기/끄기를 얹어 따릅니다)을 돌고
   `lastCycleAt` · `nextAt` · `cycles` · `lastCycle` 을 남깁니다.
 - `POST /api/scheduler` 로 켜기/끄기 · 주기 변경 · `run_now`(지금 1회) 를 할 수 있고, 모든 사이클은 실행 로그에 남습니다.
+- **⚡ 고속 모드** — `GET/POST /api/fast-mode` 와 `data/fast-mode.json`(이 PC 전용 · Git 제외)으로 켜면 `LoopScheduler` 의 다음 실행 간격을
+  `interval_sec`(1분 60 · 3분 180 · 5분 300, 최소 30초 · 최대 3600초)로 짧게 반복합니다. 기본은 `enabled: false` 로 기존 주기(`sync_interval_min`) 그대로이며,
+  끄면 다음 실행부터 일반 주기로 돌아갑니다. 헤더의 `⚡ 고속` 토글과 간격 선택, 설정의 자동 동기화 카드에서 바꿉니다.
+  빨라지는 것은 깃허브 자료 동기화뿐이고 AI 작업 속도는 그대로입니다. 상태 백업과 성공 기록은 일반 주기에 한 번만 남기며(직접 누른 1회와 실패는 늘 기록),
+  1분마다 백업이 쌓이거나 실행 로그 200줄이 동기화 기록으로 밀려나지 않습니다.
 
 **③ PC 환경 자가 진단 (`scripts/doctor.py` + `GET /api/doctor`)**
 - 11항목: `python` · `git`(저장소 여부) · `gh` · `claude` · `codex` · LIVE 데이터(신선도·형식) · 카톡봇 ·
@@ -634,6 +639,8 @@ v5.4 는 그 큐를 실제로 집어 가는 **워커**, 시간이 되면 스스�
 | `GET /api/queue` | 큐 항목 + 통계(대기/실행/완료/실패/취소) + 워커 상태 + 스케줄러 상태 (화면이 2.5초마다 폴링) |
 | `GET /api/scheduler` | 스케줄러 설정 · 지금 단계 · 다음 실행 · 팀별 사용률 · 교대 기준 |
 | `POST /api/scheduler` | `enabled` · `sync_interval_min` · `auto_stage_check` · `run_now` |
+| `GET /api/fast-mode` | ⚡ 고속 모드 설정(`enabled` · `interval_sec`)과 지금 적용되는 루프 간격(`effective_interval_sec`) · 프리셋 |
+| `POST /api/fast-mode` | `enabled`(true/false) · `interval_sec`(30~3600 정수, 60/180/300 프리셋). 잘못된 입력은 400, 바꾸면 스케줄러 `nextAt` 도 새 간격으로 다시 잡습니다 |
 | `GET /api/doctor` | PC 진단 11항목 JSON (짧게 캐시) |
 
 **화면 (v5.4)**
