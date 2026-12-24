@@ -25,10 +25,10 @@ def bot_health(s):
     guide = GUIDE.get(s.get("reason"), "카카오톡 창과 봇 실행 상태를 확인하세요.")
     if not s["found"]:
         guide = "카톡봇 설치 위치와 JIN_KAKAOBOT_DIR 설정을 확인하세요."
-    elif s["paused"]:
-        guide = "일시 정지 중입니다. 정지 사유와 해제 예정 시각을 확인하세요."
     elif s["state"] == "off":
         guide = "PC에서 카톡봇 실행 상태를 확인하고 상태 파일이 갱신되는지 확인하세요."
+    elif s["paused"]:
+        guide = "일시 정지 중입니다. 정지 사유와 해제 예정 시각을 확인하세요."
     elif s["state"] == "on" and not s["roomsErr"] and not s["heldNotices"]:
         guide = ""
     elif s["heldNotices"] and not s["roomsErr"]:
@@ -153,7 +153,9 @@ def publicity(text, today, local):
             continue
         item = groups.setdefault(title, dict(line=number, kind=work_type(title), date=when.isoformat(),
                                              links=set(), channels=set()))
-        item["date"] = max(item["date"], when.isoformat())
+        if when.isoformat() >= item["date"]:
+            item["date"] = when.isoformat()
+            item["line"] = number
         item["channels"].add(channel)
         if re.search(r"https?://[^\s)]+", link) and not re.search("예약|실패|삭제|보류|미게시", note):
             item["links"].add(channel)

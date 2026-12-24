@@ -2618,7 +2618,7 @@
     if (!t || !MM.doc || ui.tab !== 'manmul') return;
     var channel = t.getAttribute('data-mm-filter');
     if (channel) { MM.channel = MM.channel === channel ? '' : channel; MM.page = 0; }
-    else MM.page += Number(t.getAttribute('data-mm-page'));
+    else MM.page += Number(t.getAttribute('data-mm-page')) || 0;
     var box = el('mm-promo');
     box.innerHTML = mmPromo(MM.doc.sources.promo.value);
     var next = box.querySelector(channel ? '[data-mm-filter="' + channel + '"]' : '.mm-pager button:not(:disabled)');
@@ -2645,7 +2645,7 @@
       return '<div><small>' + label + '</small><strong>' + (value == null ? '—' : value) + '</strong></div>';
     }
     var bot = doc.bot;
-    var field = src.field.value;
+    var field = src.field && src.field.value;
     var failures = BK.routines ? mmFailures(BK.routines).length : null;
     return '<div class="mm-board"><section class="mm-overview mm-wide"><div class="mm-heading"><b>' +
       esc(doc.at.slice(0, 16).replace('T', ' · ')) + ' KST · ' + (doc.local ? 'PC' : '조회 전용') + '</b>' + refresh +
