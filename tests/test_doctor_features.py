@@ -303,6 +303,22 @@ class BriefingCheckTest(DoctorCase):
         config.write_text("{", encoding="utf-8")
         self.assertEqual(doctor.check_briefing(None)["status"], "warn")
 
+    def test_installed_copy_opened_through_another_name_is_the_same(self):
+        # 윈도우 임시 폴더의 짧은 이름(RUNNER~1)처럼 이름만 다른 같은 폴더 — 리눅스에서는 링크로 확인합니다.
+        real, link = self.base / "real", self.base / "link"
+        real.mkdir()
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("링크를 만들 수 없는 PC")
+        config = self.base / "Jin" / "company.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"jin": str(real)}), encoding="utf-8")
+        for root in (real, link):
+            with self.subTest(root=root.name):
+                self.assertEqual(doctor.company_config.installed_file(root), config)
+        self.assertIsNone(doctor.company_config.installed_file(self.base / "dev"))
+
     def test_health_shows_slots_and_last_send(self):
         row = doctor.check_briefing(self.HEALTH)
         self.assertEqual((row["id"], row["label"]), ("briefing", "아침·저녁 브리핑"))

@@ -13,7 +13,8 @@ def installed_file(root):
     """같은 PC의 개발용 사본에는 설치본의 설정을 적용하지 않습니다."""
     path = company_file()
     try:
-        if Path(json.loads(path.read_text("utf-8-sig"))["jin"]).resolve() == root:
+        # 윈도우 짧은 이름(RUNNER~1)이나 바로가기 폴더로 열어도 같은 곳이면 같은 설치본입니다.
+        if Path(json.loads(path.read_text("utf-8-sig"))["jin"]).resolve() == Path(root).resolve():
             return path
     except (KeyError, ValueError, OSError, TypeError):
         pass
