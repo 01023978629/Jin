@@ -311,6 +311,191 @@ class SummarizeTest(unittest.TestCase):
                 os.environ["JIN_KAKAOBOT_DIR"] = old
 
 
+
+CONTRACT_KEYS = {
+    "found", "state", "label", "running", "paused", "fresh", "ageSec", "updatedAt",
+    "rooms", "roomsOk", "roomsErr", "lastOkAt", "reason", "reasonCount", "errorCounts",
+    "unreadSince", "unreadMin", "lastErrorAt", "heldNotices", "kakaoBlocked", "photoJobs",
+}
+
+
+class DefensiveInputTest(unittest.TestCase):
+    """손상된 JSON · 비-dict · 누락 키 · 빈 파일 · cp949/비UTF-8 경계에서도 요약이 예외 없이 계약을 지킵니다."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name) / "mm-kakaobot"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_status_bytes(self, payload):
+        make_bot(self.base, None)
+        (self.base / "data" / "status.json").write_bytes(payload)
+
+    def test_non_dict_json_is_unreadable_not_crash(self):
+        for raw in ("[]", '"text"', "123", "null", "true"):
+            with self.subTest(raw=raw):
+                self.write_status_bytes(raw.encode("utf-8"))
+                s = kakaobot_status.summarize(self.base)
+                self.assertEqual(set(s), CONTRACT_KEYS)
+                self.assertTrue(s["found"])
+                self.assertEqual((s["state"], s["label"]), ("check", "상태 파일을 읽지 못함"))
+                self.assertIn("상태 파일을 읽지 못함", kakaobot_status.detail_text(s))
+
+    def test_empty_and_broken_status_file(self):
+        cases = {
+            "empty": b"",
+            "whitespace": b"  \n\t",
+            "truncated": b'{"running": true, "rooms": [',
+            "invalid_bytes": b'"\xff\xff"',
+            "nul": b"\x00\x00",
+        }
+        for name, payload in cases.items():
+            with self.subTest(case=name):
+                self.write_status_bytes(payload)
+                s = kakaobot_status.summarize(self.base)
+                self.assertEqual(set(s), CONTRACT_KEYS)
+                self.assertEqual((s["state"], s["label"]), ("check", "상태 파일을 읽지 못함"))
+
+    def test_cp949_status_file_is_read(self):
+        doc = {"running": True, "at": "2026-12-24T12:00:00",
+               "rooms": {ROOM_A: {"okAt": "2026-12-24T11:59:00"},
+                         ROOM_B: {"err": "복사 실패 " + ERR_TEXT, "okAt": "2026-12-24T11:58:00"}}}
+        self.write_status_bytes(json.dumps(doc, ensure_ascii=False).encode("cp949"))
+        s = kakaobot_status.summarize(self.base)
+        self.assertEqual((s["state"], s["rooms"], s["roomsOk"], s["roomsErr"]), ("check", 2, 1, 1))
+        self.assertEqual(s["reason"], "복사 실패")
+        self.assertEqual(leaks(s), [])
+        self.assertEqual(leaks(kakaobot_status.detail_text(s)), [])
+
+    def test_utf8_bom_status_file_is_read(self):
+        self.write_status_bytes(b"\xef\xbb\xbf" + json.dumps({"running": True, "rooms": []}).encode("utf-8"))
+        s = kakaobot_status.summarize(self.base)
+        self.assertEqual((s["state"], s["label"]), ("on", "켜짐"))
+
+    def test_bad_pause_file_counts_as_paused(self):
+        bad = {"list": "[]", "text": '"x"', "null": "null", "empty_obj": "{}",
+               "num_until": '{"until": 5}', "bad_until": '{"until": "어제"}',
+               "empty_until": '{"until": ""}', "impossible": '{"until": "2026-13-40T99:99:99"}'}
+        for name, payload in bad.items():
+            with self.subTest(case=name):
+                make_bot(self.base, {"running": True, "rooms": []})
+                (self.base / "data" / "pause.json").write_text(payload, encoding="utf-8")
+                s = kakaobot_status.summarize(self.base)
+                self.assertTrue(s["paused"])
+                self.assertEqual((s["state"], s["label"]), ("check", "멈춤 중"))
+        make_bot(self.base, {"running": True, "rooms": []})
+        (self.base / "data" / "pause.json").write_bytes(b"\xff\xff")
+        self.assertTrue(kakaobot_status.summarize(self.base)["paused"])
+
+    def test_rooms_of_odd_shapes(self):
+        make_bot(self.base, {"running": True, "rooms": {"a": 1, "b": None, "c": ["x"],
+                                                        "d": {"okAt": "2026-12-24T10:00"}}})
+        s = kakaobot_status.summarize(self.base)
+        self.assertEqual((s["rooms"], s["roomsOk"], s["roomsErr"], s["state"]), (1, 1, 0, "on"))
+
+        make_bot(self.base, {"running": True, "rooms": "not-a-list"})
+        s = kakaobot_status.summarize(self.base)
+        self.assertEqual((s["rooms"], s["state"]), (0, "on"))
+
+        make_bot(self.base, {"running": True, "rooms": [None, 3, "x", {"okAt": 5, "err": None},
+                                                         {"okAt": None, "err": 7}]})
+        s = kakaobot_status.summarize(self.base)
+        self.assertEqual((s["rooms"], s["roomsOk"], s["roomsErr"]), (2, 1, 1))
+        self.assertEqual(s["reason"], "그 밖")
+
+    def test_photo_jobs_odd_shapes(self):
+        empty = {"total": 0, "done": 0, "failed": 0, "waiting": 0}
+        cases = [
+            ("oops", empty),
+            (None, empty),
+            ({"pending": 2}, {"total": 2, "done": 0, "failed": 0, "waiting": 2}),
+            ({"done": -1, "pending": -5, "failed": -2}, empty),
+            ([None, "x", {"status": "done"}, {"state": "FAILED"}, {"error": "e"}, {"status": "queued"}],
+             {"total": 4, "done": 1, "failed": 2, "waiting": 1}),
+            ({"items": [{"done": True}, {"status": "success"}], "done": 5},
+             {"total": 2, "done": 2, "failed": 0, "waiting": 0}),
+            ({"a": {"status": "done"}, "b": {"status": "error"}},
+             {"total": 2, "done": 1, "failed": 1, "waiting": 0}),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                make_bot(self.base, {"running": True, "rooms": [], "photoJobs": raw})
+                s = kakaobot_status.summarize(self.base)
+                self.assertEqual(s["photoJobs"], expected)
+
+    def test_weird_timestamps_do_not_crash(self):
+        make_bot(self.base, {"running": True, "at": 12345, "rooms": [
+            {"err": ERR_TEXT, "okAt": "9999-99-99 99:99"},
+            {"err": "복사 실패", "okAt": "25:99"},
+            {"err": "복사 실패", "okAt": "2026-12-24 25:00", "errAt": 99},
+            {"err": "복사 실패", "okAt": "2026-12-24T10:00:00+99:00"}]})
+        s = kakaobot_status.summarize(self.base)
+        self.assertEqual((s["rooms"], s["roomsErr"], s["reason"]), (4, 4, "복사 실패"))
+        self.assertEqual((s["unreadSince"], s["lastErrorAt"], s["unreadMin"]), ("", "", None))
+        self.assertEqual(kakaobot_status.detail_text(s), "방 4곳 모두 못 읽음")
+
+    def test_bad_down_marker_does_not_mark_rooms(self):
+        make_bot(self.base, {"running": True, "at": "2026-12-24T12:00:00", "rooms": [{}]})
+        marker = self.base / "data" / "kakao_down.json"
+        for payload in ("[]", '"text"', "not json", '{"seen": 5}', '{"seen": "9999-99-99"}'):
+            with self.subTest(payload=payload):
+                marker.write_text(payload, encoding="utf-8")
+                s = kakaobot_status.summarize(self.base)
+                self.assertEqual((s["roomsErr"], s["reason"], s["state"]), (0, "", "on"))
+
+    def test_missing_keys_still_full_summary(self):
+        for doc in ({}, {"running": True}):
+            with self.subTest(doc=doc):
+                make_bot(self.base, doc)
+                s = kakaobot_status.summarize(self.base)
+                self.assertEqual(set(s), CONTRACT_KEYS)
+                self.assertEqual((s["state"], s["rooms"], s["photoJobs"]["total"]), ("on", 0, 0))
+        s = kakaobot_status.summarize(Path(self._tmp.name) / "none")
+        self.assertEqual(set(s), CONTRACT_KEYS)
+        self.assertFalse(s["found"])
+
+    def test_status_json_directory_is_off_not_crash(self):
+        (self.base / "data" / "status.json").mkdir(parents=True)
+        s = kakaobot_status.summarize(self.base)
+        self.assertTrue(s["found"])
+        self.assertEqual(set(s), CONTRACT_KEYS)
+        self.assertEqual(s["state"], "off")
+
+    def test_log_path_directory_is_zero_notices(self):
+        make_bot(self.base, {"running": True, "rooms": []})
+        (self.base / "logs" / "bot.log").mkdir(parents=True)
+        s = kakaobot_status.summarize(self.base)
+        self.assertEqual((s["heldNotices"], s["kakaoBlocked"], s["state"]), (0, False, "on"))
+
+    def test_detail_text_tolerates_partial_summary(self):
+        self.assertEqual(kakaobot_status.detail_text(None), "")
+        self.assertEqual(kakaobot_status.detail_text([]), "")
+        self.assertEqual(kakaobot_status.detail_text({}), "이 PC 에서 카톡봇 폴더를 찾지 못했습니다")
+        self.assertEqual(kakaobot_status.detail_text({"found": True}), "")
+        self.assertEqual(kakaobot_status.detail_text({"found": True, "label": "켜짐", "rooms": 2}),
+                         "켜짐 · 방 2곳 중 정상 0곳")
+        self.assertEqual(kakaobot_status.detail_text(
+            {"found": True, "label": "켜짐", "rooms": 2, "roomsOk": 2, "photoJobs": "oops",
+             "updatedAt": 5}), "켜짐 · 방 2곳 중 정상 2곳")
+        self.assertEqual(kakaobot_status.detail_text(
+            {"found": True, "label": "켜짐", "roomsErr": 1, "state": "check", "rooms": 1,
+             "unreadSince": 123, "photoJobs": {"failed": "x"}}), "방 1곳 모두 못 읽음")
+        self.assertEqual(kakaobot_status.detail_text(
+            {"found": True, "label": "켜짐", "rooms": "2", "roomsOk": True, "heldNotices": "x"}),
+            "켜짐")
+
+    def test_helpers_tolerate_non_dict_inputs(self):
+        self.assertEqual(kakaobot_status._rooms(None), [])
+        self.assertEqual(kakaobot_status._rooms("x"), [])
+        self.assertEqual(kakaobot_status._room_ok_at(None), "")
+        self.assertEqual(kakaobot_status._jobs(None),
+                         {"total": 0, "done": 0, "failed": 0, "waiting": 0})
+        self.assertIsNone(kakaobot_status._read_json(self.base / "nope.json"))
+        (self.base / "data").mkdir(parents=True)
+        self.assertIsNone(kakaobot_status._read_json(self.base / "data"))
+
 class LiveStateTest(unittest.TestCase):
     """sources/kakaobot.json 이 있으면 설정의 연결 목록과 live.sources 에 이름 없이 들어갑니다."""
 

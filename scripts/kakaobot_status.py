@@ -87,11 +87,11 @@ def _pause_active(path, now):
         return True
     try:
         t = datetime.fromisoformat(until.replace("Z", "+00:00"))
-    except ValueError:
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=KST)
+        return t.timestamp() > now
+    except (ValueError, OverflowError, OSError):
         return True
-    if t.tzinfo is None:
-        t = t.replace(tzinfo=KST)
-    return t.timestamp() > now
 
 
 def find_bot_dir():
@@ -102,16 +102,30 @@ def find_bot_dir():
 
 
 def _read_json(path):
+    """JSON 파일 하나를 읽습니다. 없거나 · 폴더거나 · 빈 파일이거나 · 깨진 JSON 이면 None.
+
+    UTF-8(BOM 포함)로 먼저 읽고, 윈도우에서 cp949 로 쓰인 파일은 cp949 로 읽습니다.
+    둘 다 못 읽으면 None — 예외는 밖으로 내보내지 않습니다.
+    """
     try:
-        with open(path, encoding="utf-8-sig") as f:
-            return json.load(f)
-    except Exception:                                       # noqa: BLE001
+        data = Path(path).read_bytes()
+    except (OSError, TypeError, ValueError):
         return None
+    for encoding in ("utf-8-sig", "cp949"):
+        try:
+            text = data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        try:
+            return json.loads(text)
+        except (ValueError, RecursionError):
+            return None
+    return None
 
 
 def _rooms(doc):
     """rooms 가 목록이든 {이름: {...}} 이든 방마다 dict 하나씩 돌려줍니다 (이름은 버림)."""
-    raw = doc.get("rooms")
+    raw = doc.get("rooms") if isinstance(doc, dict) else None
     if isinstance(raw, dict):
         return [v for v in raw.values() if isinstance(v, dict)]
     if isinstance(raw, list):
@@ -120,6 +134,8 @@ def _rooms(doc):
 
 
 def _room_ok_at(room):
+    if not isinstance(room, dict):
+        return ""
     for k in ("okAt", "lastOk", "lastRead", "readAt"):
         v = room.get(k)
         if isinstance(v, str) and v:
@@ -162,19 +178,24 @@ def _held_notices(path):
 
 
 def _iso_kst(value):
-    if not isinstance(value, str) or "T" not in value and " " not in value:
+    if not isinstance(value, str) or ("T" not in value and " " not in value):
         return None
     try:
         at = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return at.astimezone(KST) if at.tzinfo else at.replace(tzinfo=KST)
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError, OSError):
         return None
 
 
 def _fresh_down(path, status_at):
     marker = _read_json(path)
     seen = _iso_kst(marker.get("seen")) if isinstance(marker, dict) else None
-    return bool(seen and status_at and abs((status_at - seen).total_seconds()) <= FRESH_SEC)
+    if not seen or not status_at:
+        return False
+    try:
+        return abs((status_at - seen).total_seconds()) <= FRESH_SEC
+    except (OverflowError, TypeError):
+        return False
 
 
 def _read_errors(rooms, down, now):
@@ -182,6 +203,8 @@ def _read_errors(rooms, down, now):
     times = []
     error_times = []
     for room in rooms:
+        if not isinstance(room, dict):
+            continue
         error = room.get("err") or room.get("error") or room.get("lastError")
         if not error and not down:
             continue
@@ -203,7 +226,7 @@ def _read_errors(rooms, down, now):
                 at = _iso_kst(value)
             if at:
                 times.append(at)
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError, OSError):
             continue
     first = min(times, default=None)
     reason, count = counts.most_common(1)[0] if counts else ("카톡 꺼짐" if down else "", 0)
@@ -217,6 +240,9 @@ def _read_errors(rooms, down, now):
 
 
 def _jobs(doc):
+    empty = {"total": 0, "done": 0, "failed": 0, "waiting": 0}
+    if not isinstance(doc, dict):
+        return empty
     raw = doc.get("photoJobs")
     if isinstance(raw, dict) and raw and all(type(v) is int for v in raw.values()):
         # v1.9.x 는 개수만 씁니다: {"pending": N, "failed": N}
@@ -276,7 +302,10 @@ def summarize(bot_dir=None, now=None, run_dir=None):
     fresh = age is not None and age <= FRESH_SEC
     base["ageSec"] = age
     base["fresh"] = fresh
-    base["updatedAt"] = datetime.fromtimestamp(mtime, KST).isoformat(timespec="minutes") if mtime else ""
+    try:
+        base["updatedAt"] = datetime.fromtimestamp(mtime, KST).isoformat(timespec="minutes") if mtime else ""
+    except (ValueError, OverflowError, OSError):
+        base["updatedAt"] = ""
 
     doc = _read_json(status_path)
     if not isinstance(doc, dict):
@@ -318,31 +347,48 @@ def summarize(bot_dir=None, now=None, run_dir=None):
     return base
 
 
+def _hhmm(value):
+    """ISO 시각 문자열에서 HH:MM 만 꺼냅니다. 문자열이 아니거나 짧으면 빈 문자열."""
+    return value[11:16] if isinstance(value, str) and len(value) >= 16 else ""
+
+
+def _count(value):
+    """개수로 쓰는 값 — int 가 아니면 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def detail_text(s):
-    """화면 한 줄 설명 (이름 없이)."""
+    """화면 한 줄 설명 (이름 없이). 요약이 덜 찬 dict 를 주어도 KeyError 를 내지 않습니다."""
+    if not isinstance(s, dict):
+        return ""
     if not s.get("found"):
         return "이 PC 에서 카톡봇 폴더를 찾지 못했습니다"
     bits = [s.get("label") or ""]
-    reading_error = s.get("roomsErr") and s.get("state") == "check" and not s.get("paused")
+    rooms, rooms_err = _count(s.get("rooms")), _count(s.get("roomsErr"))
+    reading_error = rooms_err and s.get("state") == "check" and not s.get("paused")
     if reading_error:
-        total, failed = s["rooms"], s["roomsErr"]
+        total, failed = rooms, rooms_err
         bits = ["방 %d곳 모두 못 읽음" % total if total == failed else
                 "방 %d곳 중 %d곳 못 읽음" % (total, failed)]
-        if s.get("unreadSince"):
-            bits.append(s["unreadSince"][11:16] + "부터")
-        elif s.get("lastErrorAt"):
+        since, last = _hhmm(s.get("unreadSince")), _hhmm(s.get("lastErrorAt"))
+        if since:
+            bits.append(since + "부터")
+        elif last:
             # errAt 은 재시도마다 바뀌므로 읽기 중단 시각으로 쓰지 않습니다.
-            bits.append("최근 오류 " + s["lastErrorAt"][11:16])
-    elif s.get("rooms"):
-        bits.append("방 %d곳 중 정상 %d곳" % (s["rooms"], s.get("roomsOk", 0)))
-    if s.get("heldNotices"):
-        bits.append("알림 %d건 보류" % s["heldNotices"])
-    jobs = s.get("photoJobs") or {}
-    if jobs.get("failed"):
-        bits.append("사진 작업 실패 %d건" % jobs["failed"])
-    elif jobs.get("waiting"):
-        bits.append("사진 작업 대기 %d건" % jobs["waiting"])
-    at = (s.get("updatedAt") or "")[11:16]
+            bits.append("최근 오류 " + last)
+    elif rooms:
+        bits.append("방 %d곳 중 정상 %d곳" % (rooms, _count(s.get("roomsOk"))))
+    held = _count(s.get("heldNotices"))
+    if held:
+        bits.append("알림 %d건 보류" % held)
+    jobs = s.get("photoJobs")
+    if isinstance(jobs, dict):
+        failed, waiting = _count(jobs.get("failed")), _count(jobs.get("waiting"))
+        if failed:
+            bits.append("사진 작업 실패 %d건" % failed)
+        elif waiting:
+            bits.append("사진 작업 대기 %d건" % waiting)
+    at = _hhmm(s.get("updatedAt"))
     if at and not reading_error:
         bits.append("마지막 기록 %s" % at)
     return " · ".join(b for b in bits if b)
