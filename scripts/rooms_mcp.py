@@ -67,7 +67,8 @@ def call_tool(store, name, args):
         return json.dumps(items, ensure_ascii=False, indent=1)
     if name == "rooms_read_request":
         room, step = args.get("room"), args.get("step")
-        match = [r for r in store.open_requests() if r["room"] == room and r["step"] == step]
+        match = [r for r in store.open_requests()
+                 if r["room"] == room and r["step"] == step and not isinstance(step, bool)]
         if not match:
             raise RoomError("not_waiting", "그 작업방 · 단계는 지금 답을 기다리지 않습니다")
         path = store.inbox / ("%s-%d.request.md" % (room, step))
@@ -76,36 +77,57 @@ def call_tool(store, name, args):
         except OSError:
             raise RoomError("no_request", "요청 파일이 없습니다: " + path.name)
     if name == "rooms_answer":
-        store.write_answer_file(args.get("room"), args.get("step"), args.get("text"), via="mcp")
+        step = args.get("step")
+        if isinstance(step, bool):                   # JSON true 는 1 단계가 아닙니다
+            raise RoomError("bad_step", "단계 번호가 올바르지 않습니다")
+        store.write_answer_file(args.get("room"), step, args.get("text"), via="mcp")
         return "답을 수신함에 넣었습니다. Jin 화면이 다음 확인 때 반영합니다."
     raise RoomError("unknown_tool", "없는 도구입니다: %s" % name)
 
 
+def _error(mid, code, message):
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
+
+
 def handle(store, msg):
-    """JSON-RPC 메시지 하나 → 응답(없으면 None)."""
+    """JSON-RPC 메시지 하나 → 응답(없으면 None).
+
+    params 가 객체가 아니거나 처리기가 예상 못 한 예외를 내도 stdio 루프가 죽지 않도록
+    여기서 JSON-RPC 오류(-32602 · -32603)로 바꿔 돌려줍니다.
+    """
     if not isinstance(msg, dict):
-        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+        return _error(None, -32600, "Invalid Request")
     mid = msg.get("id")
     method = msg.get("method")
-    params = msg.get("params") or {}
-    if mid is None:
+    if "id" not in msg:
         return None                                  # 알림(notifications/*)은 답하지 않습니다
-    if method == "initialize":
-        proto = params.get("protocolVersion") if isinstance(params, dict) else None
-        result = {"protocolVersion": proto or DEFAULT_PROTOCOL, "capabilities": {"tools": {}},
-                  "serverInfo": SERVER_INFO}
-    elif method == "ping":
-        result = {}
-    elif method == "tools/list":
-        result = {"tools": TOOLS}
-    elif method == "tools/call":
-        try:
-            text = call_tool(store, params.get("name"), params.get("arguments"))
-            result = {"content": [{"type": "text", "text": text}]}
-        except RoomError as e:
-            result = {"content": [{"type": "text", "text": e.message}], "isError": True}
-    else:
-        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found: %s" % method}}
+    if not isinstance(method, str):
+        return _error(mid, -32600, "Invalid Request")
+    params = msg.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return _error(mid, -32602, "Invalid params: params must be an object")
+    try:
+        if method == "initialize":
+            proto = params.get("protocolVersion")
+            proto = proto if isinstance(proto, str) and proto else DEFAULT_PROTOCOL
+            result = {"protocolVersion": proto, "capabilities": {"tools": {}},
+                      "serverInfo": SERVER_INFO}
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": TOOLS}
+        elif method == "tools/call":
+            try:
+                text = call_tool(store, params.get("name"), params.get("arguments"))
+                result = {"content": [{"type": "text", "text": text}]}
+            except RoomError as e:
+                result = {"content": [{"type": "text", "text": e.message}], "isError": True}
+        else:
+            return _error(mid, -32601, "Method not found: %s" % method)
+    except Exception as e:                           # 처리기 버그·예상 밖 입력 → -32603
+        return _error(mid, -32603, "Internal error: %s" % type(e).__name__)
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
@@ -122,7 +144,13 @@ def main():
         except ValueError:
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
-            reply = handle(store, msg)
+            try:
+                reply = handle(store, msg)
+            except Exception as e:                   # handle 이 새더라도 루프는 계속 돕니다
+                if isinstance(msg, dict) and "id" in msg:
+                    reply = _error(msg.get("id"), -32603, "Internal error: %s" % type(e).__name__)
+                else:
+                    reply = None
         if reply is not None:
             out.write((json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
             out.flush()
