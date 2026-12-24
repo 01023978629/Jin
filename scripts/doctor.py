@@ -564,20 +564,38 @@ def check_http_guard(port, server_up):
                 "" if ok else "원천 · 런타임 파일이 HTTP 로 열리고 있습니다. server.py 를 다시 켜 주세요")
 
 
+def _capacity_row(cid, label, free, total, hint, extra=""):
+    used_pct = round(100 * (total - free) / total, 1)
+    gib = 1024 ** 3
+    detail = "전체 %.2f GB 중 %.2f GB 여유 · %.1f%% 사용" % (total / gib, free / gib, used_pct)
+    row = _row(cid, label, WARN if hint else OK, detail + extra, hint)
+    row["usedPct"] = used_pct
+    return row
+
+
 def check_memory():
-    free, commit = keepawake.memory_percent()
-    if free is None:
+    memory = keepawake.memory_status()
+    if memory is None:
         return _row("memory", "메모리", SKIP, "메모리 정보를 읽을 수 없음")
-    status = WARN if free < 15 or commit > 90 else OK
-    return _row("memory", "메모리", status, "물리 여유 %.1f%% · 커밋 사용 %.1f%%" % (free, commit))
+    free, commit = memory.percentages()
+    hint = ""
+    if free < 15 or commit > 90:
+        hint = "작업을 저장하고 사용하지 않는 앱이나 탭을 닫은 뒤 다시 점검하세요."
+    return _capacity_row("memory", "메모리", memory.availPhys, memory.totalPhys, hint,
+                         " · 커밋 사용 %.1f%%" % commit)
 
 
 def check_disk():
     try:
-        free = shutil.disk_usage(ROOT).free / (1024 ** 3)
+        usage = shutil.disk_usage(ROOT)
     except OSError:
         return _row("disk", "저장소 디스크", SKIP, "디스크 정보를 읽을 수 없음")
-    return _row("disk", "저장소 디스크", WARN if free < 5 else OK, "여유 %.2f GB" % free)
+    if usage.total <= 0 or not 0 <= usage.free <= usage.total:
+        return _row("disk", "저장소 디스크", SKIP, "디스크 정보를 읽을 수 없음")
+    hint = ""
+    if usage.free < 5 * 1024 ** 3:
+        hint = "여유 공간이 5 GB 미만입니다. 저장소 설정에서 임시 파일과 오래된 설치 파일을 확인하세요."
+    return _capacity_row("disk", "저장소 디스크", usage.free, usage.total, hint)
 
 
 def check_routine_stop():

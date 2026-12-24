@@ -2326,7 +2326,9 @@ body.log-open{overflow:hidden}
 .doc-row.ok .doc-tag{color:var(--green)}
 .doc-row.warn .doc-tag{color:var(--amber)}
 .doc-row.fail .doc-tag{color:var(--red)}
-.doc-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.doc-meter{display:block;max-width:320px;height:5px;border-radius:4px;overflow:hidden;background:var(--line-2);margin:5px 0}
+.doc-meter span{display:block;height:100%;background:var(--green)}
+.doc-row.warn .doc-meter span{background:var(--amber)}
 
 /* ── 설정 안 24시 자동 루프 카드 ───────────────────────────────── */
 .sc-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}

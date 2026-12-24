@@ -185,16 +185,45 @@ class ResourceTest(unittest.TestCase):
         self.assertEqual(keepawake.memory_percent(SimpleNamespace(GlobalMemoryStatusEx=fill)), (25, 90))
 
     def test_memory_warning(self):
-        for free, used, status in [(15, 90, "ok"), (14.99, 80, "warn"), (50, 90.01, "warn"),
-                                   (None, None, "skip")]:
-            with patch.object(keepawake, "memory_percent", return_value=(free, used)):
-                self.assertEqual(doctor.check_memory()["status"], status)
+        for free, used, status in [(1500, 9000, "ok"), (1499, 8000, "warn"), (5000, 9001, "warn")]:
+            memory = keepawake.MemoryStatus(totalPhys=10000, availPhys=free,
+                                            totalPageFile=10000, availPageFile=10000 - used)
+            with patch.object(keepawake, "memory_status", return_value=memory):
+                row = doctor.check_memory()
+                self.assertEqual(row["status"], status)
+                self.assertEqual(bool(row["hint"]), status == "warn")
+
+    def test_memory_capacity_uses_one_sample(self):
+        memory = keepawake.MemoryStatus(totalPhys=8 << 30, availPhys=1 << 30,
+                                        totalPageFile=20 << 30, availPageFile=5 << 30)
+        with patch.object(keepawake, "memory_status", return_value=memory) as probe:
+            row = doctor.check_memory()
+        probe.assert_called_once_with()
+        self.assertEqual(row["usedPct"], 87.5)
+        self.assertIn("전체 8.00 GB 중 1.00 GB 여유", row["detail"])
+        self.assertIn("커밋 사용 75.0%", row["detail"])
+
+    def test_memory_unavailable(self):
+        with patch.object(keepawake, "memory_status", return_value=None):
+            row = doctor.check_memory()
+            self.assertEqual(row["status"], "skip")
+            self.assertNotIn("usedPct", row)
+            self.assertEqual(keepawake.memory_percent(), (None, None))
 
     def test_disk_warning(self):
         for delta, status in [(0, "ok"), (-1, "warn")]:
-            usage = SimpleNamespace(free=5 * 1024 ** 3 + delta)
+            usage = SimpleNamespace(total=20 << 30, free=(5 << 30) + delta)
             with patch.object(doctor.shutil, "disk_usage", return_value=usage) as probe:
                 row = doctor.check_disk()
                 probe.assert_called_once_with(doctor.ROOT)
                 self.assertEqual(row["status"], status)
+                self.assertEqual(row["usedPct"], 75)
+                self.assertEqual(bool(row["hint"]), status == "warn")
                 self.assertNotIn(str(doctor.ROOT), str(row))
+
+    def test_disk_without_capacity(self):
+        for usage in (SimpleNamespace(total=0, free=0), SimpleNamespace(total=1, free=2)):
+            with patch.object(doctor.shutil, "disk_usage", return_value=usage):
+                row = doctor.check_disk()
+                self.assertEqual(row["status"], "skip")
+                self.assertNotIn("usedPct", row)
