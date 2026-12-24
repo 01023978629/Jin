@@ -336,6 +336,11 @@ def summarize(bot_dir=None, now=None, run_dir=None):
     running = doc.get("running")
     running = bool(running) if running is not None else fresh
     paused = paused or bool(doc.get("paused"))
+    left = doc.get("outbox")
+    if base["heldNotices"] and fresh and running and type(left) is int and left >= 0:
+        # 로그의 '보류' 줄은 알림이 나간 뒤에도 남습니다. 봇이 몇 초마다 적는 지금 남은 수가 맞습니다.
+        base["heldNotices"] = left
+        base["kakaoBlocked"] = left > 0
     rooms = _rooms(doc)
     status_at = _iso_kst(doc.get("at"))
     down = any(_fresh_down(folder / "kakao_down.json", status_at)

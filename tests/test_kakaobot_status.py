@@ -57,6 +57,24 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(leaks([status, row]), [])
         return status, row
 
+    def test_held_line_in_the_log_ends_when_the_bot_has_sent_everything(self):
+        # 봇은 보낸 뒤 '보류 0건' 을 적지 않습니다. 밀린 알림이 다 나갔는데도 막힌 것으로 보면
+        # 자동 감시와 브리핑이 카톡 알림을 넣지 않습니다.
+        (self.base / "logs").mkdir(parents=True)
+        (self.base / "logs/bot.log").write_text("알림 14건 보류: 창이 없어요\n다른 줄", encoding="utf8")
+        for left, held in ((0, 0), (3, 3), (None, 14), ("0", 14), (True, 14), (-1, 14)):
+            with self.subTest(outbox=left):
+                make_bot(self.base, {"rooms": [{}], "running": True, "outbox": left})
+                s, row = self.diagnose()
+                self.assertEqual((s["heldNotices"], s["kakaoBlocked"]), (held, held > 0))
+                self.assertEqual(s["state"], "check" if held else "on")
+                self.assertEqual("보류" in row["detail"], bool(held))
+        for doc, age in (({"rooms": [{}], "running": True, "outbox": 0}, 3600),
+                         ({"rooms": [{}], "running": False, "outbox": 0}, 0)):
+            with self.subTest(age=age):                  # 봇이 꺼졌거나 상태가 오래됐으면 로그를 믿습니다
+                make_bot(self.base, doc, age_sec=age)
+                self.assertEqual(self.diagnose()[0]["heldNotices"], 14)
+
     def test_held_only_and_latest_zero(self):
         make_bot(self.base, {"rooms": [{}]})
         (self.base / "logs").mkdir()
