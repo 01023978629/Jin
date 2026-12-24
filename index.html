@@ -4,8 +4,8 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#0c1424" />
-<title>만물인테리어 24시 AI 운영 허브 — 일별 루프 × 팀 체계 v5</title>
-<meta name="description" content="만물인테리어 AI 팀 운영 허브 · 일별 루프 · 24시 교대 · 작업 지시와 승인 · 깃허브 PR과 검사 상태를 한 화면에서 봅니다" />
+<title>만물인테리어 24시 AI 운영 허브 — 작업 지시 × 팀 체계 v5</title>
+<meta name="description" content="만물인테리어 AI 팀 운영 허브 · 작업 지시 · 24시 교대 · 작업 지시와 승인 · 깃허브 PR과 검사 상태를 한 화면에서 봅니다" />
 <link rel="stylesheet" href="styles.css" />
 <script>
 /* v5.6 — 저장된 테마를 화면이 그려지기 전에 먼저 정합니다 (깜박임 방지).
@@ -81,17 +81,17 @@
       <span class="brand-mark"><svg><use href="#i-loop"/></svg></span>
       <span class="brand-text">
         <strong>만물 허브</strong>
-        <small>Daily Loop v5</small>
+        <small>만물 업무 관리</small>
       </span>
     </div>
 
     <nav class="nav" id="sidenav" aria-label="주요 화면">
       <button class="nav-item" data-tab="manmul"><svg><use href="#i-list"/></svg><span>만물 현황</span></button>
-      <button class="nav-item" data-tab="loop"><svg><use href="#i-loop"/></svg><span>일별 루프</span><em class="nav-badge" id="nav-badge-loop"></em></button>
+      <button class="nav-item" data-tab="loop"><svg><use href="#i-loop"/></svg><span>작업 지시</span><em class="nav-badge" id="nav-badge-loop"></em></button>
       <button class="nav-item" data-tab="team"><svg><use href="#i-users"/></svg><span>AI 팀 체계</span><em class="nav-badge" id="nav-badge-team"></em></button>
       <button class="nav-item" data-tab="outputs"><svg><use href="#i-inbox"/></svg><span>팀 결과 · 승인함</span><em class="nav-badge" id="nav-badge-outputs"></em></button>
       <button class="nav-item" data-tab="rooms"><svg><use href="#i-comment"/></svg><span>작업방 · 칸반</span><em class="nav-badge" id="nav-badge-rooms"></em></button>
-      <button class="nav-item" data-tab="settings"><svg><use href="#i-gear"/></svg><span>루프 규칙 · 설정</span><em class="nav-badge" id="nav-badge-settings"></em></button>
+      <button class="nav-item" data-tab="settings"><svg><use href="#i-gear"/></svg><span>운영 설정</span><em class="nav-badge" id="nav-badge-settings"></em></button>
     </nav>
 
     <div class="side-foot">
@@ -108,7 +108,7 @@
     <header class="topbar">
       <div class="topbar-lead">
         <p class="eyebrow" id="eyebrow">만물인테리어 · 대전</p>
-        <h1 id="page-title">일별 루프</h1>
+        <h1 id="page-title">작업 지시</h1>
       </div>
       <div class="topbar-side">
         <button class="topbar-search" data-act="palette-open" aria-label="빠른 검색 (Ctrl K)" aria-keyshortcuts="Control+K Meta+K">
@@ -117,9 +117,9 @@
         <span class="conn" id="conn-badge" data-state="checking" title="백엔드 연결을 확인하는 중입니다" aria-live="polite">
           <i></i><b id="conn-text">연결 확인 중</b>
         </span>
-        <!-- 자동 감시(멈춘 작업방 · 연결 오류) — 이상이 있을 때만 보입니다 -->
+        <!-- 자동 감시(작업방 대기 · 연결 오류) -->
         <button class="wd-badge" id="watchdog-badge" data-act="go" data-tab="settings" data-state="ok" hidden
-                aria-label="자동 감시" title="자동 감시 — 멈춘 작업방 · 연결 오류">
+                aria-label="자동 감시" title="자동 감시 — 작업방 대기 · 연결 오류">
           <svg><use href="#i-shield"/></svg><b id="watchdog-text">감시</b>
         </button>
         <button class="sync-btn" id="sync-btn" data-act="sync-now" aria-label="지금 동기화">
@@ -140,8 +140,8 @@
       </div>
     </header>
 
-    <!-- 24시 자동 루프 · PC 진단 바 (서버 연결 시 실시간, 정적 모드에선 안내) -->
-    <section class="sched-bar" id="sched-bar" data-state="checking" aria-label="24시 자동 루프 · PC 진단"></section>
+    <!-- 자동 동기화 · PC 진단 바 (서버 연결 시 실시간, 정적 모드에선 안내) -->
+    <section class="sched-bar" id="sched-bar" data-state="checking" aria-label="자동 동기화 · PC 진단"></section>
 
     <main class="view" id="view" tabindex="-1"><!-- JS 렌더 --></main>
   </div>
@@ -149,7 +149,7 @@
   <!-- ── 모바일 하단 탭바 ──────────────────────────────────────────── -->
   <nav class="tabbar" id="tabbar" aria-label="주요 화면">
     <button class="tab-item" data-tab="manmul"><svg><use href="#i-list"/></svg><span>만물</span></button>
-    <button class="tab-item" data-tab="loop"><svg><use href="#i-loop"/></svg><span>루프</span></button>
+    <button class="tab-item" data-tab="loop"><svg><use href="#i-loop"/></svg><span>작업 지시</span></button>
     <button class="tab-item" data-tab="team"><svg><use href="#i-users"/></svg><span>팀</span><em class="tab-badge" id="tab-badge-team"></em></button>
     <button class="tab-item" data-tab="outputs"><svg><use href="#i-inbox"/></svg><span>결과·승인</span><em class="tab-badge" id="tab-badge-outputs"></em></button>
     <button class="tab-item" data-tab="rooms"><svg><use href="#i-comment"/></svg><span>작업방</span><em class="tab-badge" id="tab-badge-rooms"></em></button>

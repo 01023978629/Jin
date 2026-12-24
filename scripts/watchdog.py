@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Jin — 멈춘 작업방 · 연결 오류를 스스로 살펴 카톡으로 한 번씩 알립니다 (계획 2차).
+"""Jin — 작업방의 답 · 승인 대기와 연결 오류를 살펴 카톡으로 한 번씩 알립니다 (계획 2차).
 
 24시 엔진은 지시를 돌리고 작업방은 답을 기다리지만, **사람이 답을 안 보거나 연결이 끊긴 채로
 조용히 멈춰 있는 일**은 아무도 알려 주지 않았습니다. 이 모듈이 그 두 가지만 지켜봅니다.
 
 감시하는 것
-  · **멈춘 작업방** — 일시 정지(paused)가 아닌 진행 중(running) 방이 답 · 승인을 기다리는 단계에서
-    기준 시간(기본 30분, 피클 답 대기는 180분) 넘게 아무 움직임이 없을 때. 마지막 움직임은
+  · **작업방** — 진행 중(running)인 방이 기준 시간(기본 30분, 피클 답 대기는 180분) 넘게
+    그대로라면 답 대기는 '멈춘 작업방', 대표 승인 대기는 '승인 대기'로 표시합니다. 마지막 움직임은
     활동 · 메시지 · 답 · 단계 시작/완료 기록 중 가장 늦은 것입니다.
   · **연결 오류** — 켜 둔 연결만 봅니다. 꺼 둔 기능은 오류가 아닙니다(오탐 방지).
     - 피클 드라이브(rooms_drive): 켜져 있는데 폴더를 못 찾거나 쓸 수 없거나 마지막 확인이 실패
@@ -251,7 +251,7 @@ def room_issue(item, now, stale_sec, pickle_stale_sec=DEFAULT_PICKLE_STALE_MIN *
 
 
 def stale_rooms(items, now, stale_sec, pickle_stale_sec=DEFAULT_PICKLE_STALE_MIN * 60):
-    """멈춘 작업방 목록 — 오래 멈춘 것부터."""
+    """감시 기준을 넘긴 작업방 목록 — 답 · 승인 대기를 모두 포함해 오래된 것부터."""
     out = [x for x in (room_issue(i, now, stale_sec, pickle_stale_sec) for i in (items or [])) if x]
     out.sort(key=lambda x: x.get("idleMin") or 0, reverse=True)
     return out
@@ -389,13 +389,31 @@ def quiet_digest_text(held, issues_by_key=None):
     return mask_private("\n".join([head] + body))[:ALERT_MAX]
 
 
-def summary_text(rooms=0, connections=0):
+def summary_text(rooms=0, connections=0, reviews=0, bot_detail=""):
     bits = []
+    if bot_detail:
+        bits.append(str(bot_detail))
+        connections -= 1  # 카톡봇은 상세 이유로 표시했으므로 연결 오류에 다시 세지 않습니다.
     if rooms:
         bits.append("멈춘 작업방 %d곳" % rooms)
-    if connections:
+    if reviews:
+        bits.append("승인 대기 %d곳" % reviews)
+    if connections > 0:
         bits.append("연결 오류 %d곳" % connections)
     return " · ".join(bits) if bits else "이상 없음"
+
+
+def issue_summary(issues):
+    """마지막 점검 결과를 표시용으로만 나눕니다. roomCount는 승인 대기를 포함한 전체입니다."""
+    rooms = [i for i in issues if i.get("kind") == "room"]
+    reviews = sum(i.get("stepStatus") == "review" for i in rooms)
+    stalled = len(rooms) - reviews
+    conns = len(issues) - len(rooms)
+    bot = next((i for i in issues if i.get("key") == "conn:kakaobot" and "kakaoBlocked" in i), None)
+    summary = summary_text(stalled, conns, reviews, (bot or {}).get("detail"))
+    return {"count": len(issues), "roomCount": len(rooms), "stalledRoomCount": stalled,
+            "reviewCount": reviews, "connectionCount": conns, "summary": summary,
+            "kakaoBlocked": bool(bot and bot["kakaoBlocked"])}
 
 
 # ── 감시 본체 ───────────────────────────────────────────────────────────────
@@ -965,14 +983,6 @@ class Watchdog:
         doc = self.state()
         now = float(self.clock() if now is None else now)
         issues = [i for i in (doc.get("issues") or []) if isinstance(i, dict) and i.get("key")]
-        rooms = sum(1 for i in issues if i.get("kind") == "room")
-        conns = len(issues) - rooms
-        bot = next((i for i in issues if i["key"] == "conn:kakaobot" and "kakaoBlocked" in i), None)
-        summary = summary_text(rooms, conns)
-        if bot:
-            summary = bot["detail"]
-            if rooms or conns > 1:
-                summary += " · " + summary_text(rooms, conns - 1)
         alerts = doc.get("alerts") if isinstance(doc.get("alerts"), dict) else {}
         queued = sum(1 for a in alerts.values() if isinstance(a, dict) and a.get("queuedAt")
                      and not a.get("sentAt"))
@@ -992,9 +1002,8 @@ class Watchdog:
             "quietNow": in_quiet(now, st["quietStart"], st["quietEnd"]),
             "quietHeld": len(doc.get("quietHeld") or {}),
             "watchKakaobotOff": st["watchKakaobotOff"] is True,
-            "count": len(issues), "roomCount": rooms, "connectionCount": conns,
+            **issue_summary(issues),
             "queuedCount": queued, "pendingCount": pending,
-            "summary": summary, "kakaoBlocked": bool(bot and bot["kakaoBlocked"]),
             "issues": [{"key": i.get("key"), "kind": i.get("kind"), "label": i.get("label") or "",
                         "detail": i.get("detail") or "", "idleMin": i.get("idleMin"),
                         "step": i.get("step"), "stepName": i.get("stepName") or "",

@@ -33,11 +33,11 @@
 
   var TAB_META = {
     manmul: { title: '만물 업무 현황', eyebrow: '현장 · 계약 · 홍보 · AI 운영' },
-    loop: { title: '일별 루프', eyebrow: '하루 24시간 · 5단계 순환' },
+    loop: { title: '작업 지시', eyebrow: '개별 · 배치 수정 및 실행 결과' },
     team: { title: 'AI 팀 체계', eyebrow: '대표 결정 → 총괄 팀장 → 실무 팀' },
     outputs: { title: '팀 결과 · 승인함', eyebrow: '팀이 만들어 낸 결과와 대표님 결정' },
     rooms: { title: '작업방 · 칸반', eyebrow: '에이전트 단계 · 단계마다 승인 · 수신함(파일 · MCP)' },
-    settings: { title: '루프 규칙 · 설정', eyebrow: '시간표 · 한도 · 연결 · 권한' }
+    settings: { title: '운영 설정', eyebrow: '한도 · 연결 · 권한' }
   };
 
   var STATUS_TONE = { '완료': 'done', '진행 중': 'live', '대기': 'idle', '승인 필요': 'wait', '오류': 'error', '꺼짐': 'off', '보류': 'hold' };
@@ -57,7 +57,7 @@
     { id: 'sync', label: '🔄 동기화', hint: '원천 수집 → data/live-state.json 생성을 실제로 돌립니다' },
     { id: 'doctor', label: '🩺 PC 진단', hint: '이 PC의 Python · Git · CLI · 저장소 · 포트를 점검합니다' }
   ];
-  var ORDER_REPOS = ['Jin', 'manmool', 'hyeonjang'];
+  var ORDER_REPOS = ['Jin', 'manmool', 'hyeonjang', 'mm-kakaobot'];
   var KIND_LABEL = { auto: '자동', coding: '💻 코딩·테스트', sync: '🔄 동기화',
     doctor: '🩺 PC 진단', cli: 'CLI 점검', 'dry-run': '일반 지시', error: '오류' };
   var RUN_MODE_LABEL = { 'live-cli': 'live-cli', 'local-check': 'local-check',
@@ -235,7 +235,7 @@
     return next;
   }
 
-  function persist() {
+  function persist(opts) {
     try {
       var state = Object.assign({}, S);
       delete state.routines;
@@ -249,7 +249,7 @@
     } catch (e) { /* 시크릿 모드·file:// 제한이면 저장은 건너뜀 */ }
     /* 서버(server.py)가 붙어 있으면 같은 상태를 data/runtime-state.json 에도 남깁니다.
        없으면 그냥 localStorage 에만 남습니다 (정적 미리보기). */
-    bkPushRuntime();
+    if (!opts || !opts.localOnly) bkPushRuntime();
   }
 
   /* ── 2. 유틸 ─────────────────────────────────────────────────────── */
@@ -295,8 +295,12 @@
       return;
     }
     if (BK.state === 'server' && BK.loaded) {
+      BK.pendingTheme = '';
       bkJson('/api/runtime', { method: 'POST', body: JSON.stringify({ ui: { theme: next } }) })
         .catch(function () { /* 저장은 다음 변화에서 다시 시도 */ });
+    } else if (!BK.loaded && BK.state !== 'static') {
+      BK.pendingTheme = next;
+      bkPushRuntime();
     }
     toast(next === 'dark' ? '다크 모드로 바꿨어요 — 이 브라우저와 서버에 저장됩니다'
       : '라이트 모드로 바꿨어요 — 이 브라우저와 서버에 저장됩니다');
@@ -338,6 +342,7 @@
     S.settings.loopRules = merged;
     if (patch && patch.maxRounds) ui.loop.rounds = merged.maxRounds;
     if (BK.state === 'server' && BK.loaded) {
+      BK.pendingRules = null;
       setLoopSaved('local', '서버에 저장하는 중…');
       bkJson('/api/runtime', { method: 'POST', body: JSON.stringify({ loop_rules: merged }) }).then(function (doc) {
         if (doc && doc.ok) {
@@ -351,6 +356,9 @@
         setLoopSaved('local', '서버에 연결하지 못했습니다 — 브라우저에만 남았습니다');
       });
     } else {
+      if (!BK.loaded && !BK.viewOnly && BK.state !== 'static') {
+        BK.pendingRules = Object.assign(BK.pendingRules || {}, patch);
+      }
       persist();
       setLoopSaved('local', '브라우저 임시 저장 · server.py 를 켜면 서버에 남습니다');
       if (okMsg) toast(okMsg + ' · 브라우저 임시 저장');
@@ -405,7 +413,7 @@
 
   function setT3Rule(key, on) {
     if (LOOP_RULE_KEYS.indexOf(key) < 0) return;
-    var rules = loopRules();
+    var rules = {};
     rules[key] = !!on;
     var label = (LOOP_RULE_META.filter(function (m) { return m.key === key; })[0] || {}).label || key;
     /* 누른 즉시 화면에 반영 (서버 응답을 기다리지 않음) */
@@ -649,7 +657,8 @@
   }
   function teamDoneCount(dateKey, teamId) {
     var n = 0;
-    allTasks(dateKey).forEach(function (x) { if (x.task.team === teamId && x.task.status === '완료') n++; });
+    /* 지시에서 만든 단계 태스크는 아래 작업 큐에서 한 번만 셉니다. */
+    allTasks(dateKey).forEach(function (x) { if (!x.task.orderId && x.task.team === teamId && x.task.status === '완료') n++; });
     if (dateKey === ANCHOR) {
       n += (S.queue || []).filter(function (q) { return q.team === teamId && q.status === '완료'; }).length;
     }
@@ -691,7 +700,7 @@
     var curTasks = ensureLoop(ANCHOR).steps[cur - 1].tasks;
     curTasks.forEach(function (t) {
       if (found) return;
-      if (t.team === teamId && (t.status === '진행 중' || t.status === '대기')) found = { n: cur, text: t.t };
+      if (t.team === teamId && (t.status === '진행 중' || (!t.orderId && t.status === '대기'))) found = { n: cur, text: t.t };
     });
     if (found) return found;
     ensureLoop(ANCHOR).steps.forEach(function (st, i) {
@@ -1051,7 +1060,7 @@
         orgCard() +
         shiftTimeline() +
         handoffFeed() +
-        '<div class="team-grid">' + S.teams.map(teamCard).join('') + '</div>' +
+        '<div class="team-grid" id="team-grid">' + S.teams.map(teamCard).join('') + '</div>' +
         orderCard() +
         bkQueueCard(8, false, 'server-queue') +
         queueCard() +
@@ -1279,6 +1288,81 @@
     '</div>';
   }
 
+  function openRevisions(mode, id) {
+    if (viewStop()) return;
+    var editing = mode === 'edit';
+    var rows = editing ? bkQueueItems().filter(function (r) {
+      return r.status === 'queued' && (!id || r.id === id);
+    }).slice(0,20) : [];
+    if (editing && !rows.length) { toast('대기 중인 지시가 없습니다', 'alert'); return; }
+    var many = mode === 'batch';
+    var title = editing ? (id ? '대기 명령 수정' : '대기 명령 일괄 수정') : (many ? '배치 수정 명령' : '개별 수정 명령');
+    var team = el('order-select');
+    var repo = el('order-repo');
+    var target = team && team.value !== 'auto' ? team.value : 'promo';
+    var text = el('order-input') ? el('order-input').value : '';
+    var options = automaticTeams().map(function (t) {
+      return '<option value="' + esc(t.id) + '"' + (t.id === target ? ' selected' : '') + '>' + esc(t.name + ' · ' + t.who) + '</option>';
+    }).join('');
+    var body = editing ? '<p class="meter-note">내용이 바뀐 대기 명령만 저장합니다. 실행이 시작된 명령은 바꾸지 않습니다.</p>' +
+      rows.map(function (r,i) {
+        return '<label class="rev-row">' + (i+1) + ' · ' + esc(r.repo || 'Jin') + ' · ' + esc(r.who || r.team) +
+          '<textarea class="input" rows="3" maxlength="500" id="rev-' + i + '">' + esc(r.text) + '</textarea></label>';
+      }).join('') :
+      '<div class="rev-target"><label>저장소 <select class="order-select" id="rev-repo">' + repoOptions(repo ? repo.value : 'Jin') +
+      '</select></label><label>담당 팀 <select class="order-select" id="rev-team">' + options + '</select></label></div>' +
+      '<label class="rev-row">' + (many ? '한 줄에 수정 명령 한 건 · 최대 20건' : '수정할 파일과 원하는 변경 사항 · 최대 500자') +
+      '<textarea class="input" id="rev-input" rows="' + (many ? 9 : 5) + '" maxlength="' + (many ? 10019 : 500) +
+      '" placeholder="예: 로그인 화면의 버튼 색상 변경&#10;예: 설정 화면의 글자 크기 확대">' + esc(text) + '</textarea></label>' +
+      (many ? '<label class="rev-join"><input type="checkbox" id="rev-join"> 모두 한 작업 폴더에서 함께 수정 (합계 500자)</label>' : '') +
+      '<p class="meter-note">코딩 작업으로 등록합니다. ' + (many ? '기본은 명령마다 별도 작업 폴더를 사용하며 입력 순서대로 실행합니다. ' : '') +
+      '구독 한도를 모두 쓰면 Claude API를 사용합니다. 커밋과 PR은 별도 승인입니다.</p>';
+    openSheet(title,body + '<p id="rev-note" role="status" class="meter-note"></p>',
+      '<button class="btn" data-act="sheet-close">닫기</button><button class="btn btn-primary" id="rev-submit"></button>');
+    var save = el('rev-submit'), note = el('rev-note'), busy = false;
+    function build() {
+      if (editing) return rows.map(function (r,i) {
+        return {id:r.id, original:r.text, text:el('rev-'+i).value.trim()};
+      }).filter(function (r) { return r.text !== r.original; });
+      var value = el('rev-input').value.trim();
+      var list = many ? value.split(/\r?\n/).map(function (line) {return line.trim();}).filter(Boolean) : (value ? [value] : []);
+      if (many && el('rev-join').checked && list.length) list = [list.join('\n')];
+      return list.map(function (v) {return {text:v,repo:el('rev-repo').value};});
+    }
+    function update() {
+      var entries = build();
+      var bad = entries.length > 20 || entries.some(function (v) {return !v.text || v.text.length>500;});
+      save.disabled = busy || bad || !entries.length;
+      save.textContent = busy ? '저장 중…' : entries.length + (editing ? '건 수정 저장' : '건 지시 보내기');
+      note.textContent = bad ? '명령은 1~20건, 각 1~500자로 입력해 주세요.' : '';
+    }
+    sheetBody.addEventListener('input', function changes() {
+      if (el('rev-submit') !== save) {sheetBody.removeEventListener('input',changes);return;}
+      update();
+    });
+    update();
+    save.onclick = async function () {
+      if (busy || save.disabled) return;
+      var payload = {mode:editing ? 'edit' : 'create', rows:build()};
+      if (!editing) {
+        payload.team = el('rev-team').value;
+        payload.loop = {enabled:!!ui.loop.enabled,maxRounds:ui.loop.rounds};
+      }
+      busy=true;update();
+      try {
+        var res = await bkJson('/api/actions/revisions',{method:'POST',body:JSON.stringify(payload)});
+        if (!res.ok) {busy=false;save.disabled=false;note.textContent=res.message || '저장 실패';return;}
+        if (el('rev-submit') === save) closeSheet();
+        res.items.forEach(function (r) {
+          var old = S.queue.find(function (q) {return q.id===r.id;});
+          if (old) old.title=r.text;
+        });
+        toast(res.items.length + (editing ? '건 수정 완료' : '건 접수 완료'));
+        bkLoadQueue();
+      } catch (e) {note.textContent='접수 여부를 확인하지 못했습니다. 중복 전송을 피하려면 큐를 먼저 확인해 주세요.';}
+    };
+  }
+
   function orderCard() {
     var opts = [['auto', '총괄 팀장 자동 배분']].concat(automaticTeams().map(function (t) { return [t.id, t.name]; }))
       .map(function (p) { return '<option value="' + esc(p[0]) + '">' + esc(p[1]) + '</option>'; }).join('');
@@ -1289,6 +1373,7 @@
     return '' +
       '<section class="card order-card" id="order-card">' +
         '<div class="card-head"><h2>' + icon('bolt') + '24시 AI에 작업 지시</h2><span class="sub">실행 유형을 고르면 엔진이 실제로 일합니다</span></div>' +
+        (BK.state === 'server' && !BK.viewOnly ? '<div class="rev-actions"><button type="button" class="btn btn-sm" data-act="rev-one">개별 수정 명령</button><button type="button" class="btn btn-sm btn-primary" data-act="rev-batch">배치 수정 명령</button></div>' : '') +
         '<form class="order-form" id="order-form" autocomplete="off">' +
           '<input class="input order-input" id="order-input" maxlength="300" placeholder="예: Jin 테스트 돌리고 실패한 곳 알려 줘" aria-label="팀 작업 지시" />' +
           '<select class="order-select" id="order-select" aria-label="담당 팀">' + opts + '</select>' +
@@ -1320,8 +1405,7 @@
 
     var list = S.queue.filter(function (q) { return ui.teamFilter === 'all' || q.team === ui.teamFilter; });
     var rows = list.length ? list.map(function (q) {
-      var srv = bkStatusOf(q.id);
-      var stTxt = srv || q.status;
+      var stTxt = q.status;
       var tone = stTxt === '진행 중' ? 'live' : stTxt === '완료' ? 'done' : stTxt === '오류' ? 'error' : 'idle';
       return '' +
         '<div class="queue-row' + (stTxt === '오류' ? ' is-error' : '') + '">' +
@@ -1484,7 +1568,7 @@
       '</article>';
   }
 
-  /* ── 4-D. 루프 규칙 · 설정 ───────────────────────────────────────── */
+  /* ── 4-D. 운영 설정 ───────────────────────────────────────── */
   /* 휴대폰에서 Jin 화면 보기 — 이 PC 화면에서만 켜고 끕니다. 휴대폰(보기 전용)에는 이 카드를 그리지 않습니다. */
   function manmulFolderCard() {
     if (viewOnly() || BK.state !== 'server' || !BK.health) return '';
@@ -1663,13 +1747,13 @@
     bkDrivePost({ folder: value }, '드라이브 폴더를 저장했어요');
   }
 
-  /* 멈춘 작업방 · 연결 오류 자동 감시 (scripts/watchdog.py) */
+  /* 작업방 대기 · 연결 오류 자동 감시 (scripts/watchdog.py) */
   function watchdogState() { return (BK.health && BK.health.watchdog) || null; }
 
   function watchdogStatusText(w) {
     if (!w) return BK.state === 'server' ? '상태를 읽지 못했어요' : '서버를 켜면 쓸 수 있어요';
     if (w.enabled !== true) return '꺼짐';
-    var bits = [w.summary || '이상 없음'];
+    var bits = [w.summary || (Number(w.count) ? '감시 ' + w.count + '건' : '이상 없음')];
     var at = String(w.lastTickAt || '').slice(11, 16);
     if (at) bits.push('마지막 점검 ' + at);
     return bits.join(' · ');
@@ -1736,7 +1820,7 @@
         (w.lastOkAt ? ' · 마지막으로 깨끗했던 때 ' + esc(String(w.lastOkAt).slice(11, 16)) : '') + '</p>' +
         (list ? '<ul class="wd-list">' + list + '</ul>'
               : '<p class="wd-clear">' + icon('check') + '<span>' +
-                (on ? '지금은 멈춘 작업방도, 연결 오류도 없습니다' : '감시가 꺼져 있어 찾지 않습니다') + '</span></p>') +
+                (on ? '기준 시간을 넘긴 작업방이나 연결 오류가 없습니다' : '감시가 꺼져 있어 찾지 않습니다') + '</span></p>') +
         (w.quietNow === true
           ? '<p class="order-hint">지금은 밤 쉬는 시간입니다 — 알림을 모아 두었다가 끝나면 한 장으로 보냅니다' +
             (Number(w.quietHeld) ? ' (모아 둔 알림 ' + Number(w.quietHeld) + '건)' : '') + '.</p>'
@@ -1744,7 +1828,7 @@
         (queuedCount
           ? '<p class="order-hint">카톡봇이 꺼져 있어 아직 가지 않은 알림 <b>' + queuedCount + '건</b> — 카톡봇을 켜면 함께 갑니다.</p>'
           : '') +
-        '<p class="order-hint wd-sum">현재 기준 — 멈춤 <b>' + stale + '분</b> · 피클 답 대기 <b>' + pickleStale +
+        '<p class="order-hint wd-sum">현재 기준 — 답 · 승인 대기 <b>' + stale + '분</b> · 피클 답 대기 <b>' + pickleStale +
           '분</b> · 첫 알림 <b>연속 ' + streak + '회</b> · 같은 문제 다시 알림 <b>' + cool + '분</b> · 한 시간 <b>' +
           (cap ? cap + '건' : '제한 없음') + '</b> · 밤 <b>' +
           (quietOn ? esc(quietStart + '~' + quietEnd) + ' 조용히' : '조용히 안 함') + '</b></p>' +
@@ -1755,9 +1839,9 @@
             '" aria-controls="wd-details">' + (more ? '세부 설정 접기' : '세부 설정 펼치기') + '</button>' +
         '</div>' +
         '<div id="wd-details" class="wd-details"' + (more ? '' : ' hidden') + '>' +
-          '<div class="rule-row"><span class="set-body"><strong>멈춤으로 볼 기준</strong>' +
-            '<small>그 외 답 대기와 모든 대표 승인 대기에 적용합니다</small></span>' +
-            '<select class="sb-select" data-act="watchdog-stale" aria-label="멈춤 기준 시간"' +
+          '<div class="rule-row"><span class="set-body"><strong>답 · 승인 대기 기준</strong>' +
+            '<small>피클 외의 답 대기와 모든 대표 승인 대기에 적용합니다</small></span>' +
+            '<select class="sb-select" data-act="watchdog-stale" aria-label="답 · 승인 대기 기준 시간"' +
               (off || !on ? ' disabled' : '') + '>' + opts(staleTimes, stale) + '</select></div>' +
           '<div class="rule-row"><span class="set-body"><strong>피클 작업방 멈춤 기준</strong>' +
             '<small>피클1~4 답 대기에 적용합니다</small></span>' +
@@ -1798,9 +1882,9 @@
       '<div class="card-head"><h2>' + icon('shield') + '자동 감시</h2><span class="sub">' +
         esc(watchdogStatusText(watchdogState())) + '</span></div>' +
       '<div class="rule-row"><span class="rule-ico">' + icon('alert') + '</span>' +
-        '<span class="set-body"><strong>멈춘 작업방 · 연결 오류 감시</strong>' +
-          '<small>일시 정지가 아닌 작업방이 기준 시간 넘게 그대로이거나, 켜 둔 연결(피클 드라이브 · 휴대폰 공기계 · 텔레그램 · 카톡봇)에 오류가 나면 카톡 나와의 채팅으로 한 번 알립니다. 방 제목 · 동·호수 · 전화번호는 알림에 싣지 않습니다.</small></span>' +
-        '<button class="switch" role="switch" aria-label="멈춘 작업방 · 연결 오류 감시" aria-checked="' + on + '"' +
+        '<span class="set-body"><strong>작업방 대기 · 연결 오류 감시</strong>' +
+          '<small>진행 중인 작업방에서 답이나 대표 승인을 기준 시간 넘게 기다리거나, 켜 둔 연결(피클 드라이브 · 휴대폰 공기계 · 텔레그램 · 카톡봇)에 오류가 나면 카톡 나와의 채팅으로 알립니다. 방 제목 · 동·호수 · 전화번호는 알림에 싣지 않습니다.</small></span>' +
+        '<button class="switch" role="switch" aria-label="작업방 대기 · 연결 오류 감시" aria-checked="' + on + '"' +
           (off ? ' disabled' : '') + ' data-act="watchdog-toggle"></button></div>' +
       body +
       '</section>';
@@ -1815,10 +1899,9 @@
     var n = Number(w.count) || 0;
     badge.setAttribute('data-state', n ? 'warn' : 'ok');
     var txt = el('watchdog-text');
-    if (txt) txt.textContent = n ? '감시 ' + n + '건' : '감시 정상';
-    var at = String(w.lastTickAt || '').slice(11, 16);
-    badge.title = (n ? (w.summary || '') : '멈춘 작업방 · 연결 오류 없음') + (at ? ' · 마지막 점검 ' + at : '');
-    badge.setAttribute('aria-label', '자동 감시: ' + (n ? n + '건 — ' + (w.summary || '') : '이상 없음'));
+    if (txt) txt.textContent = n ? (w.summary || '감시 ' + n + '건') : '감시 정상';
+    badge.title = watchdogStatusText(w);
+    badge.setAttribute('aria-label', '자동 감시: ' + (n ? n + '건' + (w.summary ? ' — ' + w.summary : '') : '이상 없음'));
   }
 
   function bkLoadWatchdog() {
@@ -2052,35 +2135,42 @@
     if (BK.state !== 'server') return '';
     var doc = BK.museReview;
     if (!doc) return '<section class="card" id="muse-review">뮤즈 코드 검토 · 확인 중</section>';
-    var cfg = doc.museReview;
+    var cfg = doc.museReview || {};
     var disabled = viewOnly() || BK.museSaving ? ' disabled' : '';
     var login = doc.login;
     var account = ((BK.health.ai || {}).accounts || []).find(function (a) { return a.id === 'muse'; });
     if (login === '미확인' && account) login = account.ready ? '로그인됨' : account.reason;
+    var daysLeft = Number(doc.daysLeft) || 0;
+    var today = Number(doc.today) || 0;
+    var dailyMax = Number(cfg.dailyMax) || 0;
+    var status = esc(doc.status) + (doc.notice ? ' · ' + esc(doc.notice) : '');
     return '<section class="card" id="muse-review">' +
       '<div class="card-head"><h2>' + icon('shield') + '뮤즈 코드 검토</h2>' +
-      '<span class="sub">' + esc(doc.status) + '</span></div>' +
-      '<div class="rule-row"><span class="set-body"><strong>7일 뒤 꺼짐 (남은 ' + doc.daysLeft + '일)</strong>' +
+      '<span class="sub">' + status + '</span></div>' +
+      '<div class="rule-row"><span class="set-body"><strong>7일 뒤 꺼짐 (남은 ' + esc(daysLeft) + '일)</strong>' +
       '<small>Jin PR · CI 통과 후 읽기 전용 · ' + esc(login) + '</small></span>' +
-      '<button class="switch" role="switch" aria-label="뮤즈 코드 검토" aria-checked="' + cfg.enabled +
+      '<button class="switch" role="switch" aria-label="뮤즈 코드 검토" aria-checked="' + (cfg.enabled === true) +
       '" data-act="muse-toggle"' + disabled + '></button></div>' +
-      '<label class="rule-row"><span class="set-body"><strong>오늘 ' + doc.today + ' / ' + cfg.dailyMax +
+      '<label class="rule-row"><span class="set-body"><strong>오늘 ' + esc(today) + ' / ' + esc(dailyMax) +
       '회</strong><small>' + (viewOnly() ? '보기 전용 · 원문은 PC에서 확인' : '유료 · 실제 AI 실행 허용 필요') +
       '</small></span><select class="sb-select" aria-label="뮤즈 하루 상한" data-act="muse-max"' + disabled + '>' +
       [1, 2, 3, 4, 5].map(function (n) {
-        return '<option value="' + n + '"' + (cfg.dailyMax === n ? ' selected' : '') + '>하루 ' + n + '회</option>';
+        return '<option value="' + n + '"' + (dailyMax === n ? ' selected' : '') + '>하루 ' + n + '회</option>';
       }).join('') + '</select></label>' +
-      doc.pending.map(function (j) { return '<p class="order-hint">#' + j.number + ' · ' + esc(j.status) + '</p>'; }).join('') +
-      (doc.recent.map(function (j) {
-        var label = '#' + j.number + ' · ' + esc(j.sha.slice(0, 12)) +
-          (j.count == null ? ' · 원문 확인' : j.count === 0 ? ' · 지적 없음' : ' · 지적 ' + j.count + '건');
+      (doc.pending || []).map(function (j) {
+        return '<p class="order-hint">#' + esc(Number(j.number) || 0) + ' · ' + esc(j.status) + '</p>';
+      }).join('') +
+      ((doc.recent || []).map(function (j) {
+        var count = j.count == null ? null : Number(j.count);
+        var label = '#' + esc(Number(j.number) || 0) + ' · ' + esc(String(j.sha || '').slice(0, 12)) +
+          (count == null || isNaN(count) ? ' · 원문 확인' : count === 0 ? ' · 지적 없음' : ' · 지적 ' + esc(count) + '건');
         return j.text ? '<details><summary>' + label + '</summary><pre>' + esc(j.text) + '</pre></details>' :
           '<p class="order-hint">' + label + '</p>';
       }).join('') || '<p class="order-hint">아직 검토 결과가 없습니다.</p>') + '</section>';
   }
 
   function loadMuseReview(patch) {
-    if (BK.museSaving || (patch && viewOnly())) return;
+    if (BK.state !== 'server' || BK.museSaving || (patch && viewOnly())) return;
     BK.museAt = Date.now();
     var seq = BK.museSeq = (BK.museSeq || 0) + 1;
     BK.museSaving = !!patch;
@@ -2153,6 +2243,10 @@
     }).join('');
     rows += '<label class="rule-row"><span class="set-body"><strong>뮤즈 모델</strong><small>작업방 · 코드 검토 · 비우면 뮤즈 기본값</small></span>' +
       '<input class="sb-select" data-act="muse-model" maxlength="128" placeholder="기본값" value="' + esc(ai.museModel || '') + '"' + disabled + '></label>';
+    if (BK.state === 'server' && !viewOnly() && accounts.some(function (a) { return a.id === 'claude-api'; })) {
+      rows += '<div class="rule-row"><span class="set-body"><strong>Claude API 키</strong><small>이 PC에서만 등록 · 등록만으로 과금되지 않음</small></span>' +
+        '<a class="btn btn-sm btn-ghost" href="/api/claude-api-key" target="_blank" rel="noopener noreferrer">키 등록</a></div>';
+    }
     return rows + limits + '<label class="rule-row"><span class="set-body"><strong>CLI 제한 시간</strong></span>' +
       '<select class="sb-select" data-act="cli-timeout" aria-label="CLI 제한 시간"' + disabled + '>' + timeOptions + '</select></label>';
   }
@@ -2338,14 +2432,6 @@
             '<div id="doctor-body"></div>' +
           '</section>' +
           '<section class="card">' +
-            '<div class="card-head"><h2>' + icon('clock') + '5단계 일별 루프 시간표</h2><span class="sub">' +
-              st.schedule.filter(function (s) { return s.on; }).length + ' / 5 켜짐</span></div>' +
-            '<div class="sch-list">' + scheduleRows + '</div>' +
-            '<p class="order-hint">시작 시각을 바꾸면 루프 바와 현재 단계가 바로 따라갑니다. 끈 단계는 루프에서 건너뜁니다.' +
-              (BK.state === 'server' ? ' PC 서버의 24시 자동 루프도 이 시간표로 단계를 셉니다.' : ' 서버가 없어 이 브라우저에만 남습니다.') + '</p>' +
-          '</section>' +
-          routineCard() +
-          '<section class="card">' +
             '<div class="card-head"><h2>' + icon('link') + '연결 상태</h2><span class="sub">' +
               st.connections.filter(function (c) { return c.state !== 'off'; }).length + '개 연결</span></div>' +
             groups +
@@ -2356,16 +2442,6 @@
           '</section>' +
           '<section class="card">' +
             '<div class="card-head"><h2>' + icon('bell') + '화면 · 알림</h2><span class="sub">이 브라우저에만 저장</span></div>' +
-            '<div class="rule-row">' +
-              '<span class="rule-ico">' + icon('cal') + '</span>' +
-              '<span class="set-body"><strong>주간 루프 스트립 표시</strong><small>일별 루프 상단에 월~일 7일 상태를 보여 줍니다</small></span>' +
-              '<button class="switch" role="switch" aria-checked="' + (st.weekStrip ? 'true' : 'false') + '" aria-label="주간 루프 스트립" data-act="week-toggle"></button>' +
-            '</div>' +
-            '<div class="rule-row">' +
-              '<span class="rule-ico">' + icon('bell') + '</span>' +
-              '<span class="set-body"><strong>루프 시작 알림</strong><small>지금 단계가 바뀌면 열어 둔 이 화면에 알려 줍니다</small></span>' +
-              '<button class="switch" role="switch" aria-checked="' + (st.notify && st.notify.start ? 'true' : 'false') + '" aria-label="루프 시작 알림" data-act="notify-toggle" data-id="start"></button>' +
-            '</div>' +
             '<div class="rule-row">' +
               '<span class="rule-ico">' + icon('approve') + '</span>' +
               '<span class="set-body"><strong>승인 요청 알림</strong><small>승인할 일이 새로 들어오면 열어 둔 이 화면에 알려 줍니다</small></span>' +
@@ -2436,7 +2512,7 @@
             '<div class="limit-grid">' + todayTeam + '</div>' +
           '</section>' +
           '<section class="card sched-card" id="sched-card">' +
-            '<div class="card-head"><h2>' + icon('loop') + '24시 자동 루프</h2><span class="sub">스케줄러 · 큐 워커</span></div>' +
+            '<div class="card-head"><h2>' + icon('loop') + '자동 동기화</h2><span class="sub">스케줄러 · 큐 워커</span></div>' +
             '<div id="sched-card-body"></div>' +
           '</section>' +
           '<section class="card">' +
@@ -2549,7 +2625,7 @@
     if (!t || !MM.doc || ui.tab !== 'manmul') return;
     var channel = t.getAttribute('data-mm-filter');
     if (channel) { MM.channel = MM.channel === channel ? '' : channel; MM.page = 0; }
-    else MM.page += Number(t.getAttribute('data-mm-page'));
+    else MM.page += Number(t.getAttribute('data-mm-page')) || 0;
     var box = el('mm-promo');
     box.innerHTML = mmPromo(MM.doc.sources.promo.value);
     var next = box.querySelector(channel ? '[data-mm-filter="' + channel + '"]' : '.mm-pager button:not(:disabled)');
@@ -2576,23 +2652,27 @@
       return '<div><small>' + label + '</small><strong>' + (value == null ? '—' : value) + '</strong></div>';
     }
     var bot = doc.bot;
-    var field = src.field.value;
+    var field = src.field && src.field.value;
     var failures = BK.routines ? mmFailures(BK.routines).length : null;
     return '<div class="mm-board"><section class="mm-overview mm-wide"><div class="mm-heading"><b>' +
       esc(doc.at.slice(0, 16).replace('T', ' · ')) + ' KST · ' + (doc.local ? 'PC' : '조회 전용') + '</b>' + refresh +
       '</div><div class="mm-numbers">' + metric('오늘 장부 작업', field && !src.field.stale ? field.today : null) +
       metric('최근 7일 완료', field && !src.field.stale ? field.week : null) +
-      metric('봇 읽기 오류', bot ? bot.errors : null) + metric('재검토 예약', failures) +
+      metric('봇 읽기 오류', bot ? bot.errors : null) + metric('등록 현장', src.projects.value ? src.projects.value.total : null) +
       '</div></section>' +
       panel('카톡봇 연결', bot ? '<b class="' + (bot.guide ? 'mm-warn' : '') + '">' + esc(bot.label) +
         (bot.reason ? ' · ' + esc(bot.reason) : '') + '</b><p>대화방 ' + bot.total + '곳 · 발송 보류 ' + bot.held +
         '건</p><p>' + esc(bot.guide || '읽기 오류가 감지되지 않았습니다.') + '</p><small>복구 후 상단에서 다시 점검하세요.</small>' :
         '<p>상태 파일 확인 필요</p>') +
-      panel('실패·누락 관리', mmRoutines()) +
+      panel('업무 바로가기',
+        '<div class="rev-actions"><a class="btn btn-sm" target="_blank" rel="noopener noreferrer" href="https://01023978629.github.io/hyeonjang/">현장웹 ↗</a>' +
+        '<a class="btn btn-sm" target="_blank" rel="noopener noreferrer" href="https://01023978629.github.io/manmool/">만물웹 ↗</a>' +
+        '<button class="btn btn-sm btn-primary" data-tab="loop">작업 지시</button></div>' +
+        '<small>회사 / 만물 · 현장 자료 ' + esc((src.projects.value || {}).origin || '확인 필요') + ' · 이전 PC 장부와 계약 기록 포함</small>') +
       panel('현장 장부와 일정', block('field', function (v) {
         return '<p>오늘 완료 ' + v.done + ' / ' + v.today + '건 · 최근 7일 완료 중 사진 등록 ' + v.photos + '건</p>';
       }) + block('projects', function (v, stale) {
-        if (stale) return '<p class="mm-warn">현장 앱 일정 갱신 필요</p>';
+        if (stale) return '<p class="mm-warn">최근 자료가 48시간을 넘었습니다. 오늘 일정은 현장웹에서 확인하세요.</p>';
         return '<div class="mm-week">' + v.schedule.map(function (n, i) {
           var date = new Date(Date.parse(doc.at.slice(0, 10)) + i * 86400000);
           return metric(i ? (date.getUTCMonth() + 1) + '/' + date.getUTCDate() : '오늘', n);
@@ -2618,7 +2698,9 @@
   }
 
 
-  var VIEWS = { manmul: viewManmul, loop: viewLoop, team: viewTeam, outputs: viewOutputs, rooms: viewRooms, settings: viewSettings };
+  var VIEWS = { manmul: viewManmul, loop: function () {
+    return '<div class="stack">' + orderCard() + bkQueueCard(20,false,'work-queue') + '</div>';
+  }, team: viewTeam, outputs: viewOutputs, rooms: viewRooms, settings: viewSettings };
 
   function render() {
     var tab = TABS.indexOf(ui.tab) >= 0 ? ui.tab : 'loop';
@@ -2678,6 +2760,16 @@
         : '데모 데이터 · ' + ANCHOR;
     }
 
+    renderBadges();
+    el('view').innerHTML = VIEWS[tab]();
+    afterRender(tab);
+    bkRenderSched();
+    bkRenderQueue();
+    bkRenderRuns();
+    bkRenderDoctor();
+  }
+
+  function renderBadges() {
     var badges = {
       loop: pendingApprovals(ui.date).length,
       team: S.queue.filter(function (q) { return q.status === '진행 중' || q.status === '오류'; }).length,
@@ -2693,19 +2785,15 @@
 
     var fabBadge = el('fab-badge');
     if (fabBadge) fabBadge.textContent = badges.outputs ? String(badges.outputs) : '';
-
-    el('view').innerHTML = VIEWS[tab]();
-    afterRender(tab);
-    bkRenderSched();
-    bkRenderQueue();
-    bkRenderRuns();
-    bkRenderDoctor();
   }
 
   /* 렌더 뒤 실제 폭을 재서 손보는 일들 */
   function afterRender(tab) {
     if (tab === 'manmul') refreshManmul(false);
-    if (tab === 'settings') loadAtlas(false);
+    if (tab === 'settings') {
+      loadAtlas(false);
+      if (!BK.museAt || Date.now() - BK.museAt >= 30000) loadMuseReview();
+    }
     if (tab === 'team') layoutShiftPins();
     if (tab === 'rooms') roomsAfterRender();
   }
@@ -2761,12 +2849,14 @@
   var sheetKicker = el('sheet-kicker');
   var sheetBody = el('sheet-body');
   var sheetFoot = el('sheet-foot');
+  var refreshOrderSheet = null;
   var palette = el('cmdk');
   var paletteInput = el('cmdk-input');
   var paletteList = el('cmdk-list');
 
   function openSheet(title, bodyHtml, footHtml, opts) {
     var o = opts || {};
+    refreshOrderSheet = o.onQueueChange || null;
     sheetTitle.textContent = title;
     sheetKicker.textContent = o.kicker || '';
     sheetKicker.style.display = o.kicker ? '' : 'none';
@@ -2778,6 +2868,7 @@
     sheetBody.scrollTop = 0;
   }
   function closeSheet() {
+    refreshOrderSheet = null;
     sheet.hidden = true;
     sheetBody.innerHTML = '';
     sheetFoot.innerHTML = '';
@@ -2827,7 +2918,8 @@
         : '<button class="btn btn-primary" data-act="task-rerun" data-date="' + esc(dateKey) + '" data-n="' + n + '" data-i="' + i + '">' +
             icon('refresh') + (d.task.status === '완료' ? '다시 실행' : '재실행') + '</button>');
 
-    openSheet('태스크 상세', body, foot, { kicker: fullLabel(dateKey) + ' · ' + n + '단계' });
+    openSheet('태스크 상세', body, foot, { kicker: fullLabel(dateKey) + ' · ' + n + '단계',
+      onQueueChange: d.task.added ? function () { openTaskSheet(dateKey, n, i); } : null });
   }
 
   function openTeamSheet(id) {
@@ -2878,13 +2970,14 @@
         icon(teamPaused(t.id) ? 'play' : 'pause') + (teamPaused(t.id) ? '다시 맡기기' : '일시정지') + '</button>';
 
     if (t.id === 'meta') foot = '<button class="btn btn-primary" data-act="go-close" data-tab="rooms">작업방에서 선택</button>';
-    openSheet(t.name + ' 상세', body, foot, { kicker: 'AI 팀 체계 · ' + t.who });
+    openSheet(t.name + ' 상세', body, foot, { kicker: 'AI 팀 체계 · ' + t.who,
+      onQueueChange: function () { openTeamSheet(id); } });
   }
 
   function teamToday(id) {
     var out = [];
     allTasks(ANCHOR).forEach(function (x) {
-      if (x.task.team === id && x.task.status === '완료') {
+      if (!x.task.orderId && x.task.team === id && x.task.status === '완료') {
         out.push({ at: timeAdd(stepRange(x.n).start, x.i * 22), text: x.task.t, kind: x.n + '단계' });
       }
     });
@@ -3124,9 +3217,13 @@
     var team = pickTeam(pool);
     var limited = limitAuto() && team.usage >= teamLimitPct();
     var orderId = 'q' + Date.now();
+    var status = BK.state === 'server' || limited ? '대기' : '진행 중';
     var repoId = repo || 'Jin';
+    var n = currentStepN() || 1;
     S.queue.unshift({
       id: orderId,
+      step: n,
+      stepDate: ANCHOR,
       title: text,
       team: team.id,
       who: team.who,
@@ -3134,13 +3231,13 @@
       run_kind: kindId,
       repo: repoId,
       loop: loopCfg,
-      status: limited ? '대기' : '진행 중',
+      status: status,
       waited: '방금',
       at: nowHM(),
       origin: 'rep'
     });
-    var n = currentStepN() || 1;
-    ensureLoop(ANCHOR).steps[n - 1].tasks.push({ t: text, team: team.id, status: limited ? '대기' : '진행 중', added: true });
+    ensureLoop(ANCHOR).steps[n - 1].tasks.push({ t: text, team: team.id, status: status, added: true,
+                                                orderId: orderId });
     var bud = S.settings.budget;
     if (bud) bud.used = bud.limit ? Math.min(bud.limit, bud.used + 1) : bud.used + 1;
     pushShift('배정 · ' + team.who + ' ← "' + text + '" (' + n + '단계 루프에 추가)');
@@ -3158,7 +3255,7 @@
     S.handoffs = S.handoffs.slice(0, 12);
     persist();
     render();
-    var stored = bkQueueCommand(orderId, text, team, kindId, repoId, loopCfg);
+    var stored = bkQueueCommand(orderId, text, team, kindId, repoId, loopCfg, n);
     return { team: team, n: n, limited: limited, stored: stored, kind: kindId };
   }
 
@@ -3367,6 +3464,7 @@
   function retryQueue(id) {
     var q = S.queue.filter(function (x) { return x.id === id; })[0];
     if (!q || q.status !== '오류') return;
+    if (BK.state === 'server' && q.origin === 'rep') return bkQueueAction(id, 'retry');
     q.status = '진행 중';
     q.error = '';
     pushShift('재시도 · ' + q.who + ' — ' + q.title);
@@ -3570,7 +3668,8 @@
         ui.date = ANCHOR;
         ui.teamFilter = 'all';
         ui.outFilter = 'all';
-        persist();
+        bkApplyRuntime({ decisions: BK.runtime && BK.runtime.decisions });
+        persist({ localOnly: true });
         render();
         toast('LIVE · ' + (META.generatedLabel || '새 데이터') + ' 로 맞췄어요');
       })
@@ -3690,6 +3789,9 @@
         toast('T3 라운드 루프로 지시할 내용을 적어 주세요 · 최대 ' + ui.loop.rounds + '라운드');
         break;
       }
+      case 'rev-one': openRevisions('one'); break;
+      case 'rev-batch': openRevisions('batch'); break;
+      case 'rev-edit': openRevisions('edit', t.getAttribute('data-id')); break;
       case 'q-retry': bkQueueAction(t.getAttribute('data-id'), 'retry'); break;
       case 'run-open': openRunSheet(t.getAttribute('data-run'), t.getAttribute('data-id')); break;
       case 'run-retry': runRetry(t.getAttribute('data-id')); break;
@@ -4160,6 +4262,10 @@
     open: false,
     savedAt: '',
     loaded: false,          /* 서버 상태를 한 번이라도 읽었는지 — 읽기 전에는 서버에 덮어쓰지 않음 */
+    pendingPush: false,
+    pendingRules: null,
+    pendingTheme: '',
+    initialSettings: null,
     pushTimer: 0,
     queue: { items: [], stats: {}, at: '', worker: null },
     runs: [],               /* GET /api/runs — 최근 AI 실행 기록 */
@@ -4190,6 +4296,10 @@
     watchdogAt: 0,
     briefingBusy: false,
     briefingAt: 0,
+    museReview: null,       /* GET /api/muse-review 결과 (PC 설정 카드) */
+    museAt: 0,              /* 마지막으로 뮤즈 검토 상태를 읽은 시각 — 0 이면 아직 읽지 않음 */
+    museSaving: false,
+    museSeq: 0,
     liveAt: '',             /* /api/queue 가 알려 준 LIVE 파일 도장 — 바뀌면 화면이 새 데이터를 다시 읽습니다 */
     livePending: false,
     liveBusy: false,
@@ -4296,6 +4406,7 @@
       bkLog('static', '정적 모드로 시작했어요', 'python3 server.py --port 8765 로 열면 서버 저장 · 실시간 실행 로그가 켜집니다');
       return;
     }
+    BK.initialSettings = JSON.parse(JSON.stringify(S.settings));
     bkSetState('checking');
     bkJson('/api/health').then(function (doc) {
       if (!doc || !doc.ok || doc.mode !== 'local-backend') throw new Error('백엔드 아님');
@@ -4342,21 +4453,31 @@
   function bkLoadRuntime() {
     if (BK.state !== 'server') { BK.loaded = true; return Promise.resolve(); }
     return bkJson('/api/runtime').then(function (doc) {
-      BK.loaded = true;
-      if (!doc || !doc.ok || !doc.runtime) return;
+      if (!doc || !doc.ok || !doc.runtime) throw new Error('runtime');
+      var pending = BK.pendingPush && !BK.viewOnly;
       BK.runtime = doc.runtime;
       BK.savedAt = doc.runtime.savedAt || '';
-      var changed = bkApplyRuntime(doc.runtime);
+      if (pending && BK.pendingRules) {
+        BK.runtime.loop_rules = Object.assign({}, BK.runtime.loop_rules, BK.pendingRules);
+      }
+      var changed = bkApplyRuntime(doc.runtime, pending ? BK.initialSettings : null);
+      BK.loaded = true;
+      BK.initialSettings = null;
+      BK.pendingPush = false;
+      if (pending) bkPushRuntime();
       bkUpdateBadges();
-      if (changed) { persist(); render(); } else if (BK.open) bkRenderLog();
-    }).catch(function () { BK.loaded = true; });
+      if (changed) { persist({ localOnly: true }); render(); } else if (BK.open) bkRenderLog();
+    }).catch(function () {
+      // 최초 조회가 실패해도 브라우저 기본값으로 서버를 덮지 않습니다.
+      if (!BK.loaded) window.setTimeout(bkLoadRuntime, 5000);
+    });
   }
 
   /* 서버에 두는 것 = 대표님이 만든 지시 · 설정 · 체크. 전부 작게 줄여 보냅니다. */
   function bkRuntimePayload() {
     var orders = S.queue.filter(function (q) { return q.origin === 'rep'; }).slice(0, 60).map(function (q) {
-      return { id: q.id, text: q.title, team: q.team, who: q.who, status: q.status, at: q.at,
-               run_kind: q.run_kind || '', repo: q.repo || '',
+      return { id: q.id, text: q.title, team: q.team, who: q.who, status: bkCommandStatus(q.id) || q.status, at: q.at,
+               run_kind: q.run_kind || '', repo: q.repo || '', step: q.step, stepDate: q.stepDate,
                loop: q.loop || { enabled: !!ui.loop.enabled, maxRounds: ui.loop.rounds } };
     });
     var st = S.settings || {};
@@ -4375,16 +4496,24 @@
   function bkPushRuntime() {
     /* 서버 상태를 읽기 전(BK.loaded=false)에는 보내지 않습니다 —
        막 새로고침한 화면이 빈 지시 목록으로 서버 기록을 덮어쓰지 않도록. */
-    if (BK.state !== 'server' || !BK.loaded || BK.viewOnly) return;    /* 휴대폰 보기는 서버에 쓰지 않습니다 */
+    if (BK.viewOnly || BK.state === 'static') return;
+    if (!BK.loaded) { BK.pendingPush = true; return; }
+    if (BK.state !== 'server') return;
     window.clearTimeout(BK.pushTimer);
     BK.pushTimer = window.setTimeout(bkPushNow, 450);
   }
 
   function bkPushNow() {
-    if (BK.state !== 'server' || BK.viewOnly) return;
+    if (BK.state !== 'server' || !BK.loaded || BK.viewOnly) return;
     window.clearTimeout(BK.pushTimer);
-    bkJson('/api/runtime', { method: 'POST', body: JSON.stringify(bkRuntimePayload()) }).then(function (doc) {
+    BK.pushTimer = 0;
+    var payload = bkRuntimePayload();
+    if (BK.pendingRules) payload.loop_rules = BK.pendingRules;
+    if (BK.pendingTheme) payload.ui.theme = BK.pendingTheme;
+    bkJson('/api/runtime', { method: 'POST', body: JSON.stringify(payload) }).then(function (doc) {
       if (doc && doc.ok) {
+        BK.pendingRules = null;
+        BK.pendingTheme = '';
         BK.savedAt = doc.savedAt || BK.savedAt;
         BK.runtime = doc.runtime || BK.runtime;
         bkUpdateBadges();
@@ -4394,60 +4523,51 @@
   }
 
   /* 새로고침·다른 브라우저에서도 서버에 남은 상태를 되살립니다. */
-  function bkApplyRuntime(rt) {
+  function bkApplyRuntime(rt, initial) {
     if (!rt) return false;
     var changed = false;
-    var i, k;
-
+    // 최초 응답을 기다리는 동안 직접 바꾼 항목만 남기고 나머지는 서버 값을 받습니다.
+    function edited(key, row, field) {
+      if (!initial) return false;
+      var prev = initial[key];
+      if (Array.isArray(prev)) {
+        var id = key === 'schedule' ? 'n' : 'id';
+        prev = prev.find(function (v) { return v[id] === row[id]; });
+      }
+      return prev && prev[field] !== row[field];
+    }
     var s = rt.settings || {};
     if (Array.isArray(s.autonomy)) {
       s.autonomy.forEach(function (row) {
         var t = (S.settings.autonomy || []).filter(function (x) { return x.id === row.id; })[0];
-        if (t && row.mode && t.mode !== row.mode) { t.mode = row.mode; changed = true; }
+        if (t && row.mode && t.mode !== row.mode && !edited('autonomy', t, 'mode')) { t.mode = row.mode; changed = true; }
       });
     }
-    if (s.limit && typeof s.limit.threshold === 'number' && S.settings.limit && S.settings.limit.threshold !== s.limit.threshold) {
+    if (s.limit && typeof s.limit.threshold === 'number' && S.settings.limit && S.settings.limit.threshold !== s.limit.threshold &&
+        !edited('limit', S.settings.limit, 'threshold')) {
       S.settings.limit.threshold = s.limit.threshold;
       changed = true;
     }
     /* 교대 스위치도 서버에 남은 값을 따릅니다 — 전에는 기준(%)만 되살아나고 스위치는 브라우저마다 따로였습니다 */
-    if (s.limit && typeof s.limit.autoSwitch === 'boolean' && S.settings.limit && S.settings.limit.autoSwitch !== s.limit.autoSwitch) {
+    if (s.limit && typeof s.limit.autoSwitch === 'boolean' && S.settings.limit && S.settings.limit.autoSwitch !== s.limit.autoSwitch &&
+        !edited('limit', S.settings.limit, 'autoSwitch')) {
       S.settings.limit.autoSwitch = s.limit.autoSwitch;
       changed = true;
     }
     if (Array.isArray(s.schedule)) {
       s.schedule.forEach(function (row) {
         var t = ((S.settings.schedule) || []).filter(function (x) { return x.n === row.n; })[0];
-        if (t && row.start && t.start !== row.start) { t.start = row.start; changed = true; }
-        if (t && typeof row.on === 'boolean' && t.on !== row.on) { t.on = row.on; changed = true; }
+        if (t && row.start && t.start !== row.start && !edited('schedule', t, 'start')) { t.start = row.start; changed = true; }
+        if (t && typeof row.on === 'boolean' && t.on !== row.on && !edited('schedule', t, 'on')) { t.on = row.on; changed = true; }
       });
     }
-    if (Array.isArray(s.pausedTeams)) {
+    if (Array.isArray(s.pausedTeams) && (!initial || (initial.pausedTeams || []).join(',') === pausedTeams().join(','))) {
       var known = (S.teams || []).map(function (x) { return x.id; });
       var pt = s.pausedTeams.filter(function (x) { return known.indexOf(x) >= 0; });
       if (pt.join(',') !== pausedTeams().join(',')) { S.settings.pausedTeams = pt; changed = true; }
     }
 
-    (rt.orders || []).forEach(function (o) {
-      if (!o || !o.id) return;
-      var dup = S.queue.some(function (q) { return q.id === o.id; });
-      if (dup) return;
-      S.queue.unshift({
-        id: o.id,
-        title: o.text || '',
-        team: o.team || 'lead',
-        who: o.who || '',
-        kind: '지시',
-        status: o.status === 'queued' ? '진행 중' : (o.status || '진행 중'),
-        waited: '서버',
-        at: o.at || nowHM(),
-        added: true,
-        origin: 'rep',
-        run_kind: o.run_kind || '',
-        repo: o.repo || ''
-      });
-      changed = true;
-    });
+    if (bkMergeOrders(rt.orders || [], false)) changed = true;
 
     /* 결정은 상태가 아직 그대로일 때만 되살립니다 (이미 처리한 건은 건드리지 않음) */
     (rt.decisions || []).slice(0, 40).reverse().forEach(function (d) {
@@ -4492,7 +4612,7 @@
     return changed;
   }
 
-  function bkQueueCommand(id, text, team, runKind, repo, loopCfg) {
+  function bkQueueCommand(id, text, team, runKind, repo, loopCfg, step) {
     var kindId = runKind || 'auto';
     var repoId = repo || 'Jin';
     var loop = loopCfg || { enabled: !!ui.loop.enabled, maxRounds: ui.loop.rounds };
@@ -4504,7 +4624,7 @@
     bkJson('/api/actions/command', {
       method: 'POST',
       body: JSON.stringify({ id: id, text: text, team: team.id, who: team.who, source: 'team-order',
-                             kind: kindId, repo: repoId, loop: loop })
+                             kind: kindId, repo: repoId, loop: loop, step: step, stepDate: ANCHOR })
     }).then(function (doc) {
       if (doc && doc.ok) {
         BK.savedAt = (doc.item && doc.item.at) || BK.savedAt;
@@ -4526,7 +4646,12 @@
       method: 'POST',
       body: JSON.stringify({ targetId: targetId, action: action, title: title || '', kind: kind || '', source: 'approval' })
     }).then(function (doc) {
-      if (doc && doc.ok) { BK.savedAt = (doc.entry && doc.entry.at) || BK.savedAt; bkUpdateBadges(); bkLoadLogs(); }
+      if (doc && doc.ok) {
+        BK.savedAt = (doc.entry && doc.entry.at) || BK.savedAt;
+        if (BK.runtime && doc.entry) BK.runtime.decisions = [doc.entry].concat(BK.runtime.decisions || []).slice(0, 40);
+        bkUpdateBadges();
+        bkLoadLogs();
+      }
     }).catch(function () { bkLog('error', '결정을 서버에 기록하지 못했어요', title || targetId); });
     return '서버 기록됨';
   }
@@ -4534,24 +4659,120 @@
   /* ── 24시 엔진 : 작업 큐 · 자동 루프 · PC 진단 ─────────────────── */
   var Q_STATUS = {
     wait_timeout: { label: '대기 시간 초과', tone: 'idle' },
-    queued: { label: '대기 중', tone: 'idle' },
-    running: { label: '실행 중', tone: 'live' },
+    queued: { label: '대기 중', orderLabel: '대기', tone: 'idle' },
+    running: { label: '실행 중', orderLabel: '진행 중', tone: 'live' },
     done: { label: '완료', tone: 'done' },
-    failed: { label: '실패', tone: 'error' },
+    failed: { label: '실패', orderLabel: '오류', tone: 'error' },
     canceled: { label: '취소', tone: 'idle' }
   };
 
   function bkQueueItems() { return (BK.queue && BK.queue.items) || []; }
   function bkQueueStats() { return (BK.queue && BK.queue.stats) || {}; }
-  function bkQueueById(id) {
-    var hit = bkQueueItems().filter(function (i) { return i && i.id === id; })[0];
-    return hit || null;
+  function bkCommandStatus(id) {
+    return BK.queue.statusById && BK.queue.statusById[id];
   }
-  /* 대표님이 보낸 지시(S.queue)의 상태를 서버 큐의 실제 상태로 맞춥니다 */
-  function bkStatusOf(id) {
-    var it = bkQueueById(id);
-    if (!it) return '';
-    return ({ wait_timeout: '대기 시간 초과', queued: '대기', running: '진행 중', done: '완료', failed: '오류', canceled: '취소' })[it.status] || '';
+  function bkOrderLabel(status) {
+    var info = Q_STATUS[status];
+    if (info) return info.orderLabel || info.label;
+    return ({ '대기 중': '대기', '실행 중': '진행 중', '실패': '오류' })[status] || status || '대기';
+  }
+
+  /* 처음 읽은 runtime과 이후 큐 폴링에서 같은 지시를 한 번만 표시합니다.
+     다른 탭에서 접수·수정한 지시도 반영하되 결정에서 생긴 후속 명령은 추가하지 않습니다. */
+  function bkMergeOrders(rows, fromQueue) {
+    var changed = false;
+    var orders = Object.create(null);
+    S.queue.forEach(function (q) {
+      if (q.origin !== 'rep') return;
+      orders[q.id] = q;
+      var code = bkCommandStatus(q.id);   // 상세 40건 밖의 지시도 포함합니다.
+      if (code && q.status !== bkOrderLabel(code)) { q.status = bkOrderLabel(code); changed = true; }
+    });
+    rows.slice().reverse().forEach(function (o) {
+      if (!o || !o.id) return;
+      if (fromQueue && o.kind !== '지시' && o.source !== 'team-order' && o.source !== 'revision') return;
+      var q = orders[o.id];
+      if (!q) {
+        q = { id: o.id, title: o.text || '', team: o.team || 'lead', who: o.who || '', kind: '지시',
+              waited: '서버', at: bkClock(o.at) || o.at || nowHM(), added: true, origin: 'rep',
+              run_kind: o.run_kind || '', repo: o.repo || '', loop: o.loop };
+        orders[o.id] = q;
+        S.queue.unshift(q);
+        changed = true;
+      }
+      // 먼저 도착한 큐가 있으면 늦게 도착한 runtime으로 수정 전 문구를 되살리지 않습니다.
+      if (o.text && q.title !== o.text && (fromQueue || !bkQueueItems().some(function (it) { return it.id === o.id; }))) {
+        q.title = o.text;
+        changed = true;
+      }
+      if (Number.isInteger(o.step) && o.step >= 1 && o.step <= 5 && o.stepDate &&
+          (q.step !== o.step || q.stepDate !== o.stepDate)) {
+        q.step = o.step;
+        q.stepDate = o.stepDate;
+        changed = true;
+      }
+      var status = bkOrderLabel(bkCommandStatus(o.id) || o.status);
+      if (q.status !== status) { q.status = status; changed = true; }
+    });
+
+    var linked = Object.create(null);
+    Object.keys(S.loops).forEach(function (date) {
+      (S.loops[date].steps || []).forEach(function (step) {
+        (step.tasks || []).forEach(updateTask);
+      });
+    });
+    function updateTask(t) {
+      if (t.orderId) {
+        linked[t.orderId] = true;
+        var q = orders[t.orderId];
+        var status = q ? q.status : bkCommandStatus(t.orderId);
+        if (status && t.status !== bkOrderLabel(status)) { t.status = bkOrderLabel(status); changed = true; }
+        if (q && q.title && t.t !== q.title) { t.t = q.title; changed = true; }
+      } else if (fromQueue && MODE === 'live' && t.added && t.status === '진행 중') {
+        // 예전 사본에는 ID가 없습니다. 같은 제목의 다른 지시와 연결하지 않습니다.
+        t.status = '상태 미확인';
+        changed = true;
+      }
+    }
+    Object.keys(orders).forEach(function (id) {
+      var q = orders[id];
+      if (!linked[id] && q.stepDate === ANCHOR && Number.isInteger(q.step) && q.step >= 1 && q.step <= 5) {
+        ensureLoop(ANCHOR).steps[q.step - 1].tasks.push({
+          orderId: id, t: q.title, team: q.team, status: q.status, added: true
+        });
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
+  /* 서버 상태 코드는 저장 요청에 쓰고, 팀별 큐와 단계 태스크에는 같은 한글 표시를 씁니다. */
+  function bkApplyQueue(doc) {
+    var items = doc.items || [];
+    var statuses = Object.assign(Object.create(null), doc.olderStatuses);
+    items.forEach(function (it) { if (it && it.id) statuses[it.id] = it.status; });
+    BK.queue = { items: items, statusById: statuses, stats: doc.stats || {}, at: doc.at || '',
+                 worker: doc.worker || BK.queue.worker };
+    if (bkMergeOrders(items, true)) {
+      persist({ localOnly: true });
+      bkRenderOrders();
+    }
+    bkRenderQueue();
+  }
+
+  /* 작성 중인 지시 입력창은 그대로 두고, 상태를 보여 주는 부분만 갱신합니다. */
+  function bkRenderOrders() {
+    renderBadges();
+    var card = el('queue');
+    if (card) card.outerHTML = queueCard();
+    var grid = el('team-grid');
+    if (grid) grid.innerHTML = S.teams.map(teamCard).join('');
+    if (palette && !palette.hidden) { PAL.items = paletteData(); paletteRender(); }
+    if (refreshOrderSheet) {
+      var top = sheetBody.scrollTop;
+      refreshOrderSheet();
+      sheetBody.scrollTop = top;
+    }
   }
 
   function bkQueueRow(it) {
@@ -4578,6 +4799,7 @@
       acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="run-open" data-run="' + esc(it.run_id) + '" data-id="' + esc(it.id) + '" title="AI 실행 상세 · 터미널 출력 · diff">' + icon('eye') + '상세·결과</button>';
     }
     if (it.status === 'queued') {
+      acts += '<button class="btn btn-sm btn-ghost" data-act="rev-edit" data-id="' + esc(it.id) + '">명령 수정</button>';
       acts += '<button class="btn btn-sm btn-ghost sq-act" data-act="q-cancel" data-id="' + esc(it.id) + '" title="대기 중인 작업을 취소">' + icon('x') + '취소</button>';
     } else if (it.status === 'running') {
       if (it.loop && it.loop.enabled) {
@@ -4618,6 +4840,7 @@
       return head + '<p class="sq-static">' + icon('cloud') +
         '<span>server.py 를 켜면 방금 보낸 지시가 <b>대기 → 실행 → 완료</b>로 바뀌는 모습과 취소 · 재실행 버튼이 여기에 나옵니다.</span></p>';
     }
+    if (st.queued && !BK.viewOnly) head += '<button class="btn btn-sm" data-act="rev-edit">대기 명령 일괄 수정</button>';
     if (!items.length) {
       return head + '<div class="sq-empty">' + icon('list') + '<b>큐가 비어 있어요</b>' +
         '<small>팀에 지시하거나 위의 빠른 지시를 누르면 워커가 순서대로 집어 갑니다.</small></div>';
@@ -4645,6 +4868,8 @@
   }
 
   function bkRenderQueue() {
+    var work = el('work-queue');
+    if (work) work.innerHTML = bkQueueInner({limit:20});
     var team = el('server-queue');
     if (team) team.innerHTML = bkQueueInner({ limit: 8 });
     var out = el('out-queue');
@@ -4659,12 +4884,20 @@
     return bkJson('/api/queue', { timeout: 5000 }).then(function (doc) {
       BK.pollBusy = false;
       if (!doc || !doc.ok) return;
-      BK.queue = { items: doc.items || [], stats: doc.stats || {}, at: doc.at || '', worker: doc.worker || null };
+      // 화면이 잠든 사이 새 지시가 상세 40건 밖으로 밀렸으면 빠진 지시만 보충합니다.
+      var missed = BK.loaded && BK.queue.statusById && doc.truncated &&
+        Object.keys(doc.olderStatuses || {}).some(function (id) { return !bkCommandStatus(id); });
+      bkApplyQueue(doc);
       if (doc.scheduler) BK.sched = doc.scheduler;
-      bkRenderQueue();
       bkRenderSched();
       bkLiveCatchUp(doc.liveAt);
       if (Date.now() - (BK.runsAt || 0) > 5000) bkLoadRuns();
+      if (missed) return bkJson('/api/runtime').then(function (result) {
+        if (result && result.ok && result.runtime && bkMergeOrders(result.runtime.orders || [], false)) {
+          persist({ localOnly: true });
+          bkRenderOrders();
+        }
+      });
     }).catch(function () { BK.pollBusy = false; });
   }
 
@@ -4675,6 +4908,7 @@
   }
 
   function bkLoadRoutines(afterAction) {
+    if (!afterAction) return Promise.resolve();
     if (BK.state !== 'server' || (BK.routinesBusy && !afterAction)) return Promise.resolve();
     var version = ++BK.routinesVersion;
     BK.routinesAt = Date.now();
@@ -4733,7 +4967,7 @@
       if (ui.tab === 'manmul') refreshManmul(false);
       bkLoadQueue();
       bkRenderRoutines();
-      if (ui.tab === 'settings' && Date.now() - BK.museAt >= 30000) loadMuseReview();
+      if (ui.tab === 'settings' && (!BK.museAt || Date.now() - BK.museAt >= 30000)) loadMuseReview();
       if (Date.now() - BK.routinesAt >= 30000) bkLoadRoutines();
       if (Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
       if (Date.now() - BK.watchdogAt >= 30000) bkLoadWatchdog();
@@ -4747,6 +4981,7 @@
 
   function accountUsageLabel(account) {
     if (account.provider === 'muse') return account.status;
+    if (account.limitWindowUnknown) return '한도 닿음(창 모름)';
     if (account.limitReached) return '한도 도달' + (account.usedPct != null ? ' ' + account.usedPct + '%' : '');
     if (account.usedPct != null) return (account.provider === 'claudeAgent' ? '사용 ' : '') + account.usedPct + '%';
     if (account.windows.length) return '새 기록 대기';
@@ -4757,14 +4992,46 @@
     return account.usedPct === 100 || !!account.limitReached;
   }
 
+  function accountUsageRetry(account) {
+    return account.limitResetsAt ? '재시도 ' + accountUsageTime(account.limitResetsAt) : '재시도 시각 미제공';
+  }
+
   /* 값이 어디서 왔는지 · 언제 본 값인지 — 실시간(코덱스 app-server) · 기록(rollout · T3) */
-  function accountUsageSource(account) {
+  function accountUsageLogLabel(account) {
+    return account.liveBusy ? '기록 기준 · 확인 중' : '기록 기준';
+  }
+
+  function accountUsageSource(account, detail) {
     var at = account.checkedAt ? accountUsageTime(account.checkedAt) : '';
-    if (account.source === 'live') return '실시간 ' + at;
+    if (account.source === 'live') return (detail ? '코덱스 계정에서 실시간 확인 · ' : '실시간 ') + at;
     if (account.source === 'log' || account.source === 't3') {
-      return '기록 ' + at + (account.stale ? ' · 오래됨' : '');
+      var label = account.source === 'log' ? (detail ? '코덱스 실행 ' : '') + accountUsageLogLabel(account)
+        : (detail ? 'T3 기록 기준' : '기록');
+      return label + ' · ' + at + (account.stale ? ' · 오래됨' : '');
     }
     return account.liveBusy ? '확인 중' : '';
+  }
+
+  function claudeCredit(doc, detail) {
+    if (BK.viewOnly || !doc) return '';
+    var c = doc.claudeApi;
+    var link = '<a href="https://platform.claude.com/spending/billing" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline">실제 잔액 ↗</a>';
+    var label = '차단 · 지급 내역 확인 필요', body = '';
+    if (c) {
+      var left = Math.max(0, c.balance - c.used);
+      var pct = Math.min(100, 100 * (1 - left / c.credit));
+      var spent = c.used > 0 && c.used < 0.01 ? '&lt;$0.01' : '$' + c.used.toFixed(2);
+      label = c.expired ? '지급 기간 종료' : c.missing ? '일부 비용 미확인' : '예상 잔여 $' + left.toFixed(2);
+      body = (c.expired || c.missing ? '' : '<div class="meter sb-meter"><i class="' + (pct >= 80 ? 'hot' : '') + '" style="width:' + pct + '%"></i></div>') +
+        '<div class="sb-reset"><span>Jin 사용 ' + spent + '</span><span>월 지급 $' + c.credit + '</span></div>' +
+        '<div class="sb-reset"><span>' + esc(accountUsageTime(c.expires)) + ' 만료 · 한국시간</span></div>';
+      body += '<div class="sb-reset"><b>' + esc(c.blocked ? 'API 차단 · ' + c.blocked : '구독 소진 시 자동 전환 · $100 상한') + '</b></div>';
+      if (c.pending) body += '<div class="sb-reset">정산 대기 ' + c.pending + '건 · 최대 비용 포함</div>';
+      if (detail) body += '<p class="meter-note">클로드와 로그인된 코덱스의 한도 소진 시 전환합니다. 남은 예산이 요청당 최대 비용 $3.13보다 작으면 차단합니다. ' + esc(accountUsageTime(c.checked)) + ' 확인 잔액 $' + c.balance.toFixed(2) +
+        '에서 Jin이 기록한 API 비용만 차감한 추정치입니다. 다른 앱에서 쓴 금액은 제외되므로 실제 잔액은 다를 수 있습니다. 새 지급 확인 전에는 만료 후 자동 차단합니다.</p>';
+    }
+    return '<div class="' + (detail ? 'account-usage-card' : 'sb-team') + '"><div class="sb-account"><em>Claude API</em><b>' + label + '</b></div>' +
+      body + '<div class="sb-reset"><span>Jin 기록 기준</span>' + link + '</div></div>';
   }
 
   function bkAccountUsageSummary() {
@@ -4779,7 +5046,8 @@
     var top = doc.accounts.reduce(function (highest, account) {
       return account.usedPct != null && (!highest || account.usedPct > highest.usedPct) ? account : highest;
     }, null);
-    var summary = top ? '최고 ' + top.label + ' ' + accountUsageLabel(top) : '최근 한도 기록 없음';
+    var summary = top ? '최고 ' + top.label + ' ' + accountUsageLabel(top) : '사용률 확인 불가';
+    if (top && top.source === 'log') summary += ' · ' + accountUsageLogLabel(top);
     var chips = doc.accounts.map(function (account) {
       var isClaude = account.provider === 'claudeAgent';
       var resets = account.windows.map(function (window) {
@@ -4790,6 +5058,7 @@
           (window.resetsAt && window.expired ? ' 경과' : '') + '</span></div>';
       }).join('');
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
+      if (account.limitWindowUnknown) resets = '<div class="sb-reset">' + esc(accountUsageRetry(account)) + '</div>';
       if (account.provider === 'muse') resets = '<div class="sb-reset">유료 · 작업방 · 코드 검토</div>';
       var source = accountUsageSource(account);
       return '<div class="sb-team' + (accountUsageAtLimit(account) ? ' hot' : '') + '">' +
@@ -4802,7 +5071,7 @@
       (top ? '<div class="meter sb-meter"><i class="' + (accountUsageAtLimit(top) ? 'hot' : '') +
         '" style="width:' + Math.max(0, Math.min(100, top.usedPct)) + '%"></i>' +
         '</div>' : '') +
-      '<div class="sb-teams">' + chips + '</div>';
+      '<div class="sb-teams">' + claudeCredit(doc, false) + chips + '</div>';
   }
 
   function bkDoctorBadge() {
@@ -4822,7 +5091,7 @@
 
     if (BK.state !== 'server') {
       host.innerHTML = '<div class="sb-lead">' + icon('loop') +
-        '<div class="sb-text"><b>24시 자동 루프</b><small>' +
+        '<div class="sb-text"><b>자동 동기화</b><small>' +
           (BK.state === 'checking' ? '백엔드 연결을 확인하는 중입니다' : 'server.py 를 켜면 30분마다 동기화 · 단계 점검 · PC 진단이 켜집니다') +
         '</small></div></div>' +
         '<div class="sb-acts"><button class="btn btn-sm btn-ghost" data-act="doctor-run">' + icon('shield') + 'PC 진단</button></div>';
@@ -4833,13 +5102,13 @@
     var s = bkSchedDoc() || {};
     var stage = bkSchedStage();
     var nextTxt = s.nextAt ? String(s.nextAt).slice(11, 16) : '—';
-    var stageTxt = stage && stage.n ? (stage.n + '단계 ' + (stage.title || '')) : (stage && stage.allOff ? '켜진 단계 없음' : '단계 확인 중');
+    var stageTxt = stage && stage.n ? (stage.n + '단계 ' + (stage.title || '')) : (stage && stage.allOff ? '직접 지시 모드' : '단계 확인 중');
     var iv = s.sync_interval_min || 30;
 
     host.innerHTML =
       '<div class="sb-lead">' +
-        '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="24시 자동 루프" data-act="sched-toggle"></button>' +
-        '<div class="sb-text"><b>24시 자동 루프 <em class="sb-state ' + (s.enabled ? 'on' : 'off') + '">' + (s.enabled ? 'ON' : 'OFF') + '</em></b>' +
+        '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="자동 동기화" data-act="sched-toggle"></button>' +
+        '<div class="sb-text"><b>자동 동기화 <em class="sb-state ' + (s.enabled ? 'on' : 'off') + '">' + (s.enabled ? 'ON' : 'OFF') + '</em></b>' +
           '<small>' + (s.enabled
             ? ('다음 ' + nextTxt + ' · ' + iv + '분마다 동기화')
             : ('자동 사이클 멈춤 · 지금 1회는 됩니다')) +
@@ -4871,25 +5140,20 @@
     host.innerHTML =
       '<div class="rule-row">' +
         '<span class="rule-ico">' + icon('loop') + '</span>' +
-        '<span class="set-body"><strong>24시 자동 루프</strong><small>' +
+        '<span class="set-body"><strong>자동 동기화</strong><small>' +
           (s.enabled ? ('켜짐 · 다음 ' + esc(String(s.nextAt || '').slice(11, 16) || '—') + ' · ' + (s.sync_interval_min || 30) + '분 주기') : '꺼짐 · 지금 1회는 수동으로 돌릴 수 있습니다') +
         '</small></span>' +
-        '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="24시 자동 루프" data-act="sched-toggle"></button>' +
+        '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="자동 동기화" data-act="sched-toggle"></button>' +
       '</div>' +
       '<div class="sc-grid">' +
         '<label class="sc-field"><span>동기화 주기</span><select class="sb-select" data-act="sched-interval" aria-label="동기화 주기">' +
           [15, 30, 60, 120].map(function (m) { return '<option value="' + m + '"' + ((s.sync_interval_min || 30) === m ? ' selected' : '') + '>' + m + '분</option>'; }).join('') +
         '</select></label>' +
-        '<div class="sc-field"><span>지금 단계</span><b>' + esc(stage.n ? stage.n + '단계 ' + (stage.title || '') : (stage.allOff ? '켜진 단계 없음' : '—')) + '</b></div>' +
+        '<div class="sc-field"><span>지금 단계</span><b>' + esc(stage.n ? stage.n + '단계 ' + (stage.title || '') : (stage.allOff ? '직접 지시 모드' : '—')) + '</b></div>' +
         '<div class="sc-field"><span>다음 실행</span><b>' + esc(String(s.nextAt || '').slice(11, 16) || '—') + '</b></div>' +
         '<div class="sc-field"><span>사이클</span><b>' + (s.cycles || 0) + '회' + (s.lastCycleAt ? ' · 최근 ' + esc(String(s.lastCycleAt).slice(11, 16)) : '') + '</b></div>' +
       '</div>' +
       '<div class="sc-teams">' + bkAccountUsageSummary() + '</div>' +
-      '<div class="rule-row">' +
-        '<span class="rule-ico">' + icon('clock') + '</span>' +
-        '<span class="set-body"><strong>사이클마다 단계 점검</strong><small>지금 몇 단계인지 · 다음 단계 시각을 실행 로그에 남깁니다</small></span>' +
-        '<button class="switch" role="switch" aria-checked="' + (s.auto_stage_check ? 'true' : 'false') + '" aria-label="사이클마다 단계 점검" data-act="sched-stage"></button>' +
-      '</div>' +
       '<div class="sc-acts">' +
         '<button class="btn btn-sm" data-act="sched-run">' + icon('play') + '지금 1회 사이클</button>' +
         '<span class="sc-hint">' + icon('shield') + '읽기 · 점검만 합니다. 머지 · 커밋 · PR은 승인 뒤에만.</span>' +
@@ -4985,33 +5249,34 @@
         }
       }
       var label = account.label + (isClaude ? ' · Duet 공유' : '');
-      var where = account.source === 'live' ? '코덱스 계정에서 실시간 확인 · ' + accountUsageTime(account.checkedAt)
-        : account.source === 'log' ? '코덱스 실행 기록 기준 · 마지막 기록 ' + accountUsageTime(account.checkedAt) +
-          (account.stale ? ' (오래됨)' : '')
-        : account.source === 't3' ? 'T3 기록 기준 · ' + accountUsageTime(account.checkedAt) +
-          (account.stale ? ' (오래됨)' : '')
-        : '';
-      if (account.limitReached) where = '한도에 닿았어요 — 초기화 때까지 이 계정은 쉬어요' + (where ? ' · ' + where : '');
+      var where = accountUsageSource(account, true);
+      if (account.limitWindowUnknown) {
+        where = accountUsageRetry(account) + (where ? ' · ' + where : '');
+      } else if (account.limitReached) {
+        where = '한도에 닿았어요 — 초기화 때까지 이 계정은 쉬어요' + (where ? ' · ' + where : '');
+      }
+      var previous = account.limitWindowUnknown && account.windows.length
+        ? '<p class="meter-note">아래 수치는 한도 오류 전 마지막 기록입니다.</p>' : '';
       detail = (where ? '<p class="meter-note' + (account.stale ? ' stale' : '') + '">' + esc(where) + '</p>' : '') +
         (account.liveError ? '<p class="meter-note">실시간 확인 못 함: ' + esc(account.liveError) + '</p>' : '') + detail;
       return '<article class="account-usage-card"><header><strong>' + esc(label) + '</strong>' +
         '<b class="' + (aboveLimit ? 'hot' : '') + '">' + esc(accountUsageLabel(account)) + '</b></header>' +
         (value == null ? '' : '<div class="meter"><i class="' + (aboveLimit ? 'hot' : '') + '" style="width:' +
           Math.max(0, Math.min(100, value)) + '%"></i></div>') +
-        '<ul>' + (account.windows.length ? account.windows.map(function (window) {
+        previous + '<ul>' + (account.windows.length ? account.windows.map(function (window) {
           return accountUsageWindow(window, isClaude);
         }).join('') :
-          account.provider === 'muse' ? '<li>작업방 또는 별도로 켠 코드 검토에서 실행합니다.</li>' : '<li>계정 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
+          account.provider === 'muse' ? '<li>작업방 또는 별도로 켠 코드 검토에서 실행합니다.</li>' : '<li>창별 사용량 기록이 없습니다.</li>') + '</ul>' + detail + '</article>';
     }).join('');
     host.innerHTML = '<p class="meter-note">한국시간 ' + esc(accountUsageTime(doc.checkedAt)) + ' 확인' +
       (doc.liveTtlSec ? ' · 코덱스는 ' + Math.round(doc.liveTtlSec / 60) + '분마다 실시간으로 묻고, [새로 확인]은 바로 물어요' : '') +
       (BK.accountUsageRequest ? ' · 다시 묻는 중…' : '') +
-      '</p><div class="account-usage-grid">' + cards + '</div>';
+      '</p><div class="account-usage-grid">' + claudeCredit(doc, true) + cards + '</div>';
   }
 
   function bkSchedPost(patch, okMsg) {
     if (BK.state !== 'server') {
-      toast('server.py 를 켜면 24시 자동 루프를 쓸 수 있어요', 'alert');
+      toast('server.py 를 켜면 자동 동기화를 쓸 수 있어요', 'alert');
       return;
     }
     bkJson('/api/scheduler', { method: 'POST', body: JSON.stringify(patch || {}) }).then(function (doc) {
@@ -5029,8 +5294,8 @@
   function bkSchedToggle() {
     var s = bkSchedDoc() || {};
     bkSchedPost({ enabled: !s.enabled }, !s.enabled
-      ? '24시 자동 루프를 켰어요 — 다음 사이클부터 동기화 + 단계 점검이 돕니다'
-      : '24시 자동 루프를 껐어요 · 지금 1회는 그대로 됩니다');
+      ? '자동 동기화를 켰어요 — 다음 사이클부터 자료를 동기화합니다'
+      : '자동 동기화를 껐어요 · 지금 1회는 그대로 됩니다');
   }
 
   function bkSchedRun() {
@@ -5169,8 +5434,7 @@
         } else {
           toast('재실행 대기열에 넣었어요 — 곧 워커가 집어 갑니다');
         }
-        if (doc.items) BK.queue = { items: doc.items, stats: doc.stats || {}, at: '', worker: BK.queue.worker };
-        bkRenderQueue();
+        if (doc.items) bkApplyQueue(doc);
         bkLoadQueue();
         bkLoadLogs();
       } else {
@@ -5640,6 +5904,8 @@
     window.JIN_META = META;
     S = carryOwn(prev, JSON.parse(JSON.stringify(DEMO)));
     ui.date = (!wasToday && S.loops[keepDate]) ? keepDate : ANCHOR;
+    // carryOwn이 이어받은 지시와 저장 대기 중인 설정 위에 이전 설정을 다시 씌우지 않습니다.
+    bkApplyRuntime({ decisions: BK.runtime && BK.runtime.decisions });
     bkLoadRoutines();
   }
 
@@ -5653,7 +5919,7 @@
     return a.type !== 'checkbox' && a.type !== 'radio';
   }
 
-  /* 서버가 LIVE 파일을 새로 만들면(24시 자동 루프 · 루프 1회 · 큐의 동기화 지시) 열려 있는 화면도 따라갑니다.
+  /* 서버가 LIVE 파일을 새로 만들면(자동 동기화 · 루프 1회 · 큐의 동기화 지시) 열려 있는 화면도 따라갑니다.
      전에는 [동기화] 를 직접 눌러야만 새 데이터가 보였습니다.
      2.5초마다 오는 /api/queue 응답의 liveAt(파일 도장)이 바뀌면 파일을 다시 읽고, 내용이 정말 다를 때만 화면을 바꿉니다.
      시트가 열려 있거나 글을 쓰는 중이면 미뤘다가 다음 폴링에서 다시 봅니다. */
@@ -5675,8 +5941,7 @@
       if (BK.busy || !sheet.hidden || bkTyping()) return;                    /* 읽는 사이 쓰기 시작했으면 다음에 */
       BK.livePending = false;
       bkUseLive(state);
-      if (BK.runtime) bkApplyRuntime(BK.runtime);
-      persist();
+      persist({ localOnly: true });
       render();
       bkLog('sync', '서버가 새로 모은 데이터로 화면을 맞췄어요', META.generatedLabel || '');
       toast('새로 모은 데이터로 화면을 맞췄어요 · ' + (META.generatedLabel || ''));
@@ -5714,7 +5979,7 @@
       return;
     }
 
-    bkPushNow();
+    if (BK.pushTimer) bkPushNow();
     bkLog('sync', 'POST /api/sync — 원천 수집 + LIVE 생성');
     toast('서버에서 동기화를 시작했어요 — 원천 수집 중…');
     var t0 = Date.now();
@@ -5729,8 +5994,7 @@
       var live = MODE === 'live';
       (live ? bkReloadLive() : Promise.resolve()).then(function () {
         if (live) {
-          if (BK.runtime) bkApplyRuntime(BK.runtime);
-          persist();        /* 새 LIVE 를 브라우저 저장값에도 남겨, 페이지를 다시 열어도 예전 값이 덮지 않게 */
+          persist({ localOnly: true });
         }
         done();
         render();
@@ -6989,13 +7253,13 @@
 
   /* ── 10. 시작 ────────────────────────────────────────────────────── */
   var hash = (window.location.hash || '').replace('#', '').replace('/', '');
-  if (TABS.indexOf(hash) >= 0) ui.tab = hash;
+  ui.tab = TABS.indexOf(hash) >= 0 ? hash : 'manmul';
   if (!S.loops[ui.date]) ui.date = ANCHOR;
   if (!S.settings.notify) S.settings.notify = { start: true, approve: true };
   if (!S.settings.loopRules) S.settings.loopRules = {};
   applyTheme(ui.theme, { keep: true });
   render();
-  persist();
+  persist({ localOnly: true });
   noteStart();
 
   /* 백엔드 확인 — server.py 가 있으면 서버 저장·실시간 로그로 바뀌고,

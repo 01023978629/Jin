@@ -73,8 +73,10 @@ def make_fake_cli(folder, names=("claude", "codex")):
     script.write_text(FAKE_CLI, encoding="utf-8")
     for name in names:
         if os.name == "nt":
-            (folder / (name + ".cmd")).write_text('@"%s" "%s" %s %%*\r\n' % (sys.executable, script, name),
-                                                  encoding="utf-8")
+            # Keep the batch file ASCII even when Python or TEMP has a Korean path.
+            os.environ["JIN_TEST_PYTHON"] = sys.executable
+            (folder / (name + ".cmd")).write_text(
+                f'@"%JIN_TEST_PYTHON%" "%~dp0fake_cli.py" {name} %*\n', encoding="ascii")
         else:
             exe = folder / name
             exe.write_text('#!/bin/sh\nexec "%s" "%s" %s "$@"\n' % (sys.executable, script, name), encoding="utf-8")
@@ -352,6 +354,24 @@ class RunnerTest(StoreCase):
         self.counted = []
         self.runner = RoomRunner(self.store, lambda: dict(self.cfg), self.tmp / "rooms-work",
                                  log=lambda *a: self.logs.append(a), run=self.cli, on_call=self.counted.append)
+
+    def test_unready_review_account_logs_handoff_and_counts_only_started_cli(self):
+        room = self.room(steps=[{"agent": "codex3", "name": "검토"}])
+        self.runner.run = rooms_runner.execute
+
+        def fake_run(args, cwd, **kwargs):
+            self.assertEqual(args[0], "claude-test.exe")
+            kwargs["on_started"]()
+            return 0, "검토 결과", "", 12
+
+        with patch.object(ai_runner, "agent_home_root", return_value=self.tmp), \
+                patch.object(ai_runner.shutil, "which", side_effect=lambda cli: cli + "-test.exe"), \
+                patch.object(ai_runner, "run_cmd", side_effect=fake_run):
+            self.assertTrue(self.runner.tick())
+        self.assertEqual(self.counted, ["claude"])
+        self.assertEqual(self.store.detail(room["id"])["outputs"][0]["text"], "검토 결과")
+        self.assertIn("코덱스3 → 클로드", self.logs[0][0])
+        self.assertIn("코덱스3 로그인 정보가 없습니다", self.logs[0][0])
 
     def test_muse_counts_only_started_process_and_names_assignee(self):
         r = self.room(steps=[{"agent": "muse", "name": "검토"}])
@@ -669,7 +689,20 @@ class ExecuteTest(unittest.TestCase):
         with patch.object(ai_runner, "run_cmd", side_effect=AssertionError("부르면 안 됩니다")):
             res = self.run_once()
         self.assertEqual((res["ok"], res["reason"]), (False, "클로드 로그인 정보가 없습니다"))
+        self.assertTrue(res["unavailable"])
+        self.assertEqual(list(res["skipped"]), list(ai_runner.jin_switch.SUBS))
         self.assertFalse(self.work.exists())
+
+    def test_fallback_reports_actual_cli_and_masks_skipped_reason_on_failure(self):
+        unavailable = dict(self.agent, ready=False, reason="로그인 필요 test@example.org")
+        active = dict(self.agent, account="codex", label="코덱스1", cli="codex")
+        with patch.object(ai_runner, "resolve_agent", side_effect=[unavailable, active]), \
+                patch.object(ai_runner, "run_cmd", return_value=(127, "", "", 1)):
+            res = self.run_once()
+        self.assertFalse(res["ok"])
+        self.assertEqual((res["account"], res["label"], res["hits"]), ("codex", "코덱스1", []))
+        self.assertEqual(res["skipped"], {"claude": "로그인 필요 ***@***"})
+        self.assertIn("codex CLI", res["reason"])
 
 
 class AutoRunServerTest(unittest.TestCase):

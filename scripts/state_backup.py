@@ -122,7 +122,8 @@ def prune_backups(backups_dir=None, keep_days=DEFAULT_KEEP_DAYS, now=None):
         dt = _parse_backup_dt(p.name)
         if dt is not None and dt < cutoff:
             shutil.rmtree(p, ignore_errors=True)
-            removed.append(p.name)
+            if not p.exists():
+                removed.append(p.name)
     return removed
 
 
@@ -140,30 +141,37 @@ def run_backup(data_dir=None, keep_days=DEFAULT_KEEP_DAYS, now=None):
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
     backed, skipped = [], []
-    for fname in STATE_FILES:
-        src = data_dir / fname
-        if not src.is_file():
-            continue
-        try:
-            data = _read_valid_json_bytes(src)
-        except (OSError, ValueError):
-            skipped.append({"file": fname, "reason": "invalid_json"})
-            continue
-        (tmp_dir / fname).write_bytes(data)
-        backed.append(fname)
+    try:
+        for fname in STATE_FILES:
+            src = data_dir / fname
+            if not src.is_file():
+                continue
+            try:
+                data = _read_valid_json_bytes(src)
+            except OSError:
+                skipped.append({"file": fname, "reason": "read_error"})
+                continue
+            except ValueError:
+                skipped.append({"file": fname, "reason": "invalid_json"})
+                continue
+            (tmp_dir / fname).write_bytes(data)
+            backed.append(fname)
 
-    manifest = {
-        "schema": "jin-backup/1",
-        "createdAt": ts.isoformat(timespec="seconds"),
-        "files": backed,
-        "skipped": skipped,
-    }
-    (tmp_dir / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
-    )
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
-    os.replace(tmp_dir, target)
+        manifest = {
+            "schema": "jin-backup/1",
+            "createdAt": ts.isoformat(timespec="seconds"),
+            "files": backed,
+            "skipped": skipped,
+        }
+        (tmp_dir / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+        )
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        os.replace(tmp_dir, target)
+    except OSError:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
     removed = prune_backups(backups_dir, keep_days=keep_days, now=ts)
     return {"ok": True, "name": name, "files": backed, "skipped": skipped, "removed": removed}
 
@@ -300,8 +308,50 @@ def restore_backup(target_name=None, data_dir=None, dry_run=False):
             except OSError:
                 pass
         return {"ok": False, "error": "write_failed", "message": "복구 파일을 준비하지 못했습니다"}
-    for tmp, dst in prepared:
-        os.replace(tmp, dst)
+    originals = []
+    for _, dst in prepared:
+        if not dst.exists():
+            originals.append((dst, False, None))
+            continue
+        try:
+            originals.append((dst, True, dst.read_bytes()))
+        except OSError:
+            # 지금 내용을 못 읽으면 되돌릴 길이 없으므로 하나도 바꾸지 않습니다.
+            for tmp, _ in prepared:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            return {"ok": False, "error": "read_failed", "file": dst.name,
+                    "message": "지금 파일을 읽지 못해 복구를 시작하지 않았습니다: " + dst.name}
+    replaced, stuck = [], []
+    try:
+        for tmp, dst in prepared:
+            os.replace(tmp, dst)
+            replaced.append(dst)
+    except OSError:
+        for dst, existed, orig_bytes in reversed(originals):
+            if dst not in replaced:
+                continue
+            try:
+                if not existed:
+                    if dst.exists():
+                        dst.unlink()
+                else:
+                    dst.write_bytes(orig_bytes)
+            except OSError:
+                stuck.append(dst.name)
+        for tmp, _ in prepared:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        failed = next((dst.name for _, dst in prepared if dst not in replaced), "")
+        message = "복구 파일을 교체하지 못했습니다" + (f": {failed}" if failed else "")
+        if stuck:
+            message += " · 되돌리지 못한 파일: " + ", ".join(stuck)
+        return {"ok": False, "error": "replace_failed", "file": failed, "notRolledBack": stuck, "message": message}
     return result
 
 

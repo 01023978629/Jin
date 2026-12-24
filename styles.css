@@ -2034,7 +2034,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .conn[data-state="static"]{background:var(--amber-soft);border-color:#f2ddb9;color:var(--amber)}
 .conn[data-state="static"] i{background:#d08a1e;box-shadow:0 0 0 3px rgba(208,138,30,.16)}
 
-/* 자동 감시 — 멈춘 작업방 · 연결 오류 (scripts/watchdog.py) */
+/* 자동 감시 — 작업방 대기 · 연결 오류 (scripts/watchdog.py) */
 .wd-badge{
   display:inline-flex;align-items:center;gap:6px;
   height:28px;padding:0 10px;border-radius:999px;
@@ -2042,6 +2042,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
   font-size:11.5px;font-weight:650;color:var(--ink-2);white-space:nowrap;
 }
 .wd-badge[hidden]{display:none}
+.wd-badge b{max-width:30em;overflow:hidden;text-overflow:ellipsis}
 .wd-badge svg{width:14px;height:14px;flex:none}
 .wd-badge[data-state="ok"]{background:var(--green-soft);border-color:#c9e9d8;color:var(--green)}
 .wd-badge[data-state="warn"]{background:var(--amber-soft);border-color:#f2ddb9;color:var(--amber)}
@@ -3320,7 +3321,7 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
 .mm-overview small {color:#d2ebe6}
 .mm-heading,.mm-row,.mm-pager {display:flex;align-items:center;justify-content:space-between;gap:12px}
 .mm-heading {font-size:13px; color:#d2ebe6}
-.mm-heading .btn {background:#fff;color:#13483e;flex-shrink:0;min-height:40px}
+.mm-heading .btn {background:#fff;color:#13483e;flex-shrink:0;min-height:44px}
 .mm-numbers,.mm-week,.mm-channels {display:grid; grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:18px}
 .mm-numbers strong {font-size:clamp(26px,3vw,36px);line-height:1.3;font-variant-numeric:tabular-nums}
 .mm-week {grid-template-columns:repeat(7,1fr);text-align:center;gap:2px}
@@ -3352,3 +3353,15 @@ body[data-view="1"] .sync-btn{display:none}          /* 동기화는 PC 화면�
 }
 #muse-review summary { cursor: pointer; padding: 10px 0; font-size: 13px; font-weight: 600; }
 #muse-review pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; font: inherit; line-height: 1.65; }
+
+.rev-actions,.rev-target{display:flex;flex-wrap:wrap;gap:10px;margin:6px 0 14px;align-items:center}
+.rev-row,.rev-target label,.rev-join{display:block;font-size:13px;font-weight:600;color:var(--ink-2);margin:10px 0}
+.rev-row textarea.input{display:block;width:100%;height:auto;min-height:88px;line-height:1.6;padding:12px;margin-top:8px;resize:vertical;font:inherit;box-sizing:border-box}
+.rev-target select{max-width:100%}
+#rev-note{color:var(--amber)}
+
+@media(max-width:380px) {
+  .tabbar {padding-left:2px;padding-right:2px}
+  .tabbar .tab-item {font-size:10px;letter-spacing:-.02em}
+  .tabbar .tab-item svg {width:20px;height:20px}
+}

@@ -22,20 +22,47 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import ai_runner  # noqa: E402
 
 CHILD = "import os,sys,time; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(40)"
+# pythonw.exe 에서도 겉 프로세스가 끝난 뒤 손자가 같은 출력 통로를 잡고 있게 합니다.
 PARENT = ("import subprocess,sys; "
-          "subprocess.Popen([sys.executable,'-c',%r,sys.argv[1]]).wait()" % CHILD)
+          "subprocess.Popen([sys.executable,'-c',%r,sys.argv[1]], "
+          "stdout=sys.stdout, stderr=sys.stderr).wait()" % CHILD)
 
 
 def alive(pid):
     if os.name == "nt":
-        out = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH", "/FO", "CSV"],
-                             capture_output=True, text=True, errors="replace").stdout
-        return ('"%d"' % pid) in out
+        import _winapi
+
+        # Job 종료 직후에는 파이프가 먼저 닫힐 수 있어 프로세스 종료 신호를 기다립니다.
+        # 4초 후 자연 종료하는 자식과 구별하도록 대기는 1초로 제한합니다.
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError as exc:
+            if exc.winerror == 87:  # ERROR_INVALID_PARAMETER: 이미 사라진 PID
+                return False
+            raise
+        try:
+            return _winapi.WaitForSingleObject(handle, 1000) == _winapi.WAIT_TIMEOUT
+        finally:
+            _winapi.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
     except OSError:
         return False
+
+
+def proc_state(pid):
+    """리눅스 /proc/<pid>/stat 의 상태 문자(R·S·Z 등). 이미 회수됐거나 /proc 이 없으면 None.
+
+    comm 필드는 괄호와 공백을 담을 수 있어 괄호 안을 건너뛰고 마지막 ')' 뒤부터 읽습니다.
+    존재 확인(.exists())과 읽기가 따로면 그 사이에 회수되어 FileNotFoundError 가 나므로
+    한 번에 읽고 없음으로 처리합니다.
+    """
+    try:
+        stat = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    return stat.rsplit(")", 1)[1].split()[0]
 
 
 class CliTimeout(unittest.TestCase):
@@ -51,7 +78,6 @@ class CliTimeout(unittest.TestCase):
             self.assertLess(took, 20, "제한 시간을 넘긴 뒤에도 자식이 끝날 때까지 기다렸습니다")
             pid = int(pid_file.read_text())
             if os.name == "nt":
-                time.sleep(0.5)
                 self.assertFalse(alive(pid), "자식 프로세스가 남았습니다")
             else:                                        # 리눅스 · 맥은 겉만 끝냅니다 — 남은 자식을 치웁니다
                 try:
@@ -157,8 +183,17 @@ class CliTimeout(unittest.TestCase):
             pid = int(pid_file.read_text())
             if os.name == "nt":
                 self.assertFalse(alive(pid))
-            elif Path("/proc/%d/stat" % pid).exists():
-                self.assertEqual(Path("/proc/%d/stat" % pid).read_text().split()[2], "Z")
+            else:
+                # SIGKILL 직후 Z 로 바뀌기 전 순간이 있고, 부모가 먼저 끝나 init 에 입양된
+                # 자식은 곧 회수되어 /proc 항목이 사라집니다. 사라졌거나 Z 면 정상입니다.
+                # 자식을 4초 재우므로 폴링은 1초로 짧게 끊어 자연 종료와 구별합니다.
+                deadline = time.monotonic() + 1
+                state = proc_state(pid)
+                while state not in (None, "Z", "X", "x") and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    state = proc_state(pid)
+                self.assertIn(state, (None, "Z", "X", "x"),
+                              "자식 프로세스가 죽지 않고 남았습니다: %s" % state)
 
     def test_room_keeps_first_characters_and_drains_both_pipes(self):
         import rooms_runner

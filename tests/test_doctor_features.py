@@ -157,8 +157,35 @@ class WatchdogCheckTest(DoctorCase):
                                                      {"key": "conn:pickle-drive", "kind": "connection"}]})
         row = doctor.check_watchdog(None)
         self.assertEqual(row["status"], "warn")
-        self.assertIn("문제 2건", row["detail"])
-        self.assertTrue(row["hint"])
+        self.assertIn("멈춘 작업방 1곳 · 연결 오류 1곳", row["detail"])
+        self.assertIn("자동 감시에서 확인", row["hint"])
+
+    def test_review_waits_warn_with_action_from_file_or_health(self):
+        issues = [{"key": "room:r%d" % n, "kind": "room", "stepStatus": "review"} for n in (1, 2)]
+        state = {"lastTickAt": iso(1), "issues": issues}
+        self.save("watchdog-state.json", state)
+        live = {"enabled": True, "count": 2, **state}
+        for health in (None,
+                       {"watchdog": {**live, "summary": "멈춘 작업방 2곳"}},
+                       {"watchdog": {**live, "reviewCount": 2, "summary": "승인 대기 2곳"}}):
+            with self.subTest(health=health):
+                row = doctor.check_watchdog(health)
+                self.assertEqual(row["status"], "warn")
+                self.assertEqual(row["detail"], "켜짐 · 승인 대기 2곳 · 마지막 점검 12:29")
+                self.assertIn("작업방에서 승인해 주세요", row["hint"])
+                self.assertNotIn("멈춘", row["hint"])
+
+    def test_mixed_waits_keep_both_counts_and_connection(self):
+        self.save("watchdog-state.json", {"lastTickAt": iso(1), "issues": [
+            {"key": "room:r1", "kind": "room", "stepStatus": "review"},
+            {"key": "room:r2", "kind": "room", "stepStatus": "waiting"},
+            {"key": "room:r3", "kind": "room", "stepStatus": "review"},
+            {"key": "conn:pickle-drive", "kind": "connection"}]})
+        row = doctor.check_watchdog(None)
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("멈춘 작업방 1곳 · 승인 대기 2곳 · 연결 오류 1곳", row["detail"])
+        self.assertIn("작업방에서 승인", row["hint"])
+        self.assertIn("자동 감시", row["hint"])
 
     def test_stale_tick_is_warned(self):
         self.save("watchdog-state.json", {"lastTickAt": iso(60), "issues": []})
@@ -170,8 +197,8 @@ class WatchdogCheckTest(DoctorCase):
         row = doctor.check_watchdog({"watchdog": {
             "enabled": True, "count": 1, "summary": "멈춘 작업방 1곳", "lastTickAt": iso(1)}})
         self.assertEqual(row["status"], "warn")
-        self.assertIn("문제 1건", row["detail"])
-        self.assertIn("멈춘 작업방 1곳", row["hint"])
+        self.assertIn("멈춘 작업방 1곳", row["detail"])
+        self.assertIn("자동 감시에서 확인", row["hint"])
         row = doctor.check_watchdog({"watchdog": {"enabled": False}})
         self.assertIn("꺼짐", row["detail"])
 
@@ -230,11 +257,81 @@ class BackupCheckTest(DoctorCase):
         self.assertIn("보존 1건", row["detail"])
 
 
+class GithubLoginCheckTest(DoctorCase):
+    def test_pc_without_git_credential_manager_keeps_plain_gh_login(self):
+        # 윈도우에서만 갈리는 길이지만, 다른 곳에서도 같은 결과여야 합니다.
+        import jin_local_github
+        with patch.object(jin_local_github, "GCM", str(self.base / "없는 프로그램.exe")), \
+                patch.object(jin_local_github, "github_env", side_effect=AssertionError("부르면 안 됩니다")), \
+                patch.object(doctor.shutil, "which", return_value="gh"), \
+                patch.object(doctor, "_run", return_value=(0, "gh version 2.0", "")) as run:
+            self.assertFalse(jin_local_github.available())
+            row = doctor.check_gh()
+        self.assertEqual((row["status"], row["detail"]), ("ok", "gh version 2.0 · 로그인 확인됨"))
+        self.assertEqual(run.call_args.args[0][1:3], ["auth", "status"])
+
+
 class BriefingCheckTest(DoctorCase):
     HEALTH = {"briefing": {"enabled": True, "sendKakao": True,
                            "times": {"morning": "06:17", "evening": "18:00"},
                            "sentToday": {"morning": iso(380), "evening": ""},
                            "lastTickAt": iso(1), "lastSentAt": iso(380)}}
+
+    def setUp(self):
+        super().setUp()
+        root = patch.object(doctor, "ROOT", self.base)
+        root.start()
+        self.addCleanup(root.stop)
+        env = patch.dict(os.environ, LOCALAPPDATA=str(self.base), JIN_BRIEFING_OFF="", JIN_COMPANY_CONFIG="")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_server_off_reason_overrides_local_settings(self):
+        for code, detail in (("company", "회사 설정(루틴 제거)"), ("server", "서버 설정")):
+            for enabled in (True, False):
+                with self.subTest(code=code, enabled=enabled):
+                    row = doctor.check_briefing({"briefingDisabledBy": code, "briefing": {"enabled": enabled}})
+                    self.assertEqual((row["status"], row["detail"], row["hint"]), ("ok", "꺼짐 · " + detail, ""))
+
+    @patch.dict(os.environ, JIN_BRIEFING_OFF="1", JIN_COMPANY_CONFIG="company.json")
+    def test_server_without_override_keeps_warnings(self):
+        for reason in ("", "unknown"):
+            for enabled in (True, False):
+                with self.subTest(reason=reason, enabled=enabled):
+                    row = doctor.check_briefing({"briefingDisabledBy": reason, "briefing": {"enabled": enabled}})
+                    self.assertEqual(row["status"], "warn")
+
+    def test_standalone_recognizes_only_the_installed_copy(self):
+        config = self.base / "Jin" / "company.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"jin": str(self.base)}), encoding="utf-8-sig")
+        # 서버가 없어도 기본 설정(enabled=True)보다 설치 시 적용할 중지 설정이 우선입니다.
+        row = doctor.check_briefing(None)
+        self.assertEqual((row["status"], row["detail"]), ("ok", "꺼짐 · 회사 설정(루틴 제거)"))
+        self.assertEqual(os.environ["JIN_BRIEFING_OFF"], "")
+        self.assertEqual(os.environ["JIN_COMPANY_CONFIG"], "")
+        self.save("briefing.json", {"enabled": False})
+        self.assertEqual(doctor.check_briefing({"briefing": {"enabled": False}}), row)
+        with patch.object(doctor, "ROOT", self.base / "dev"):
+            self.assertEqual(doctor.check_briefing(None)["status"], "warn")
+        config.write_text("{", encoding="utf-8")
+        self.assertEqual(doctor.check_briefing(None)["status"], "warn")
+
+    def test_installed_copy_opened_through_another_name_is_the_same(self):
+        # 윈도우 임시 폴더의 짧은 이름(RUNNER~1)처럼 이름만 다른 같은 폴더 — 리눅스에서는 링크로 확인합니다.
+        real, link = self.base / "real", self.base / "link"
+        real.mkdir()
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("링크를 만들 수 없는 PC")
+        config = self.base / "Jin" / "company.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"jin": str(real)}), encoding="utf-8")
+        for root in (real, link):
+            with self.subTest(root=root.name):
+                self.assertEqual(doctor.company_config.installed_file(root), config)
+        self.assertIsNone(doctor.company_config.installed_file(self.base / "dev"))
 
     def test_health_shows_slots_and_last_send(self):
         row = doctor.check_briefing(self.HEALTH)
@@ -283,9 +380,38 @@ class BriefingCheckTest(DoctorCase):
         self.assertNotIn("아침 06:17 보냄", row["detail"])
 
     def test_off(self):
+        for config in ("", "company.json"):
+            with self.subTest(config=config), patch.dict(os.environ, JIN_BRIEFING_OFF="", JIN_COMPANY_CONFIG=config):
+                row = doctor.check_briefing({"briefing": {"enabled": False}})
+                self.assertEqual(row["status"], "warn")
+                self.assertEqual(row["detail"], "꺼짐")
+                self.assertIn("켜면", row["hint"])
+
+    @patch.dict(os.environ, JIN_BRIEFING_OFF="1", JIN_COMPANY_CONFIG="company.json")
+    def test_company_off_is_ok_from_health_or_file(self):
+        self.save("briefing.json", {"enabled": False})
+        for health in ({"briefing": {"enabled": False}}, None):
+            with self.subTest(health=health):
+                row = doctor.check_briefing(health)
+                self.assertEqual(row["status"], "ok")
+                self.assertEqual(row["detail"], "꺼짐 · 회사 설정(루틴 제거)")
+                self.assertEqual(row["hint"], "")
+
+    @patch.dict(os.environ, JIN_BRIEFING_OFF="1", JIN_COMPANY_CONFIG="")
+    def test_explicit_server_off_does_not_claim_company_mode(self):
         row = doctor.check_briefing({"briefing": {"enabled": False}})
-        self.assertEqual(row["status"], "warn")
-        self.assertIn("꺼짐", row["detail"])
+        self.assertEqual(row["status"], "ok")
+        self.assertIn("서버 설정", row["detail"])
+        self.assertNotIn("회사", row["detail"])
+
+    @patch.dict(os.environ, JIN_BRIEFING_OFF="1", JIN_COMPANY_CONFIG="company.json")
+    def test_off_setting_does_not_hide_enabled_briefing_problems(self):
+        self.save("briefing.json", {"enabled": False})
+        for tick in ("", iso(40)):
+            with self.subTest(tick=tick):
+                row = doctor.check_briefing({"briefing": {"enabled": True, "lastTickAt": tick}})
+                self.assertEqual(row["status"], "warn")
+                self.assertIn("켜짐", row["detail"])
 
     def test_no_tick_yet(self):
         row = doctor.check_briefing(None)

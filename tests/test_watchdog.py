@@ -224,6 +224,33 @@ class StaleRoomTest(Base):
         self.assertEqual(len(room_issues), 1)
         self.assertEqual(room_issues[0]["stepStatus"], "review")
         self.assertIn("승인 대기", room_issues[0]["detail"])
+        self.assertEqual(self.wd.status()["summary"], "승인 대기 1곳")
+        self.assertIn("승인 대기", watchdog.alert_text(room_issues[0]))
+
+    def test_review_rooms_keep_alerts_and_are_counted_separately(self):
+        for minutes in (1583, 1546):
+            room = self.room()
+            self.store.submit_answer(room["id"], "답")
+            self.age_room(room["id"], minutes)
+        before = self.store.watch_rooms()
+        for tick in range(3):
+            res = self.wd.tick(self.now + tick * 60)
+            self.assertEqual(res["notified"], 2 if tick == 2 else 0)
+        st = self.wd.status()
+        self.assertEqual(st["summary"], "승인 대기 2곳")
+        self.assertEqual((st["count"], st["roomCount"], st["stalledRoomCount"], st["reviewCount"]),
+                         (2, 2, 0, 2))
+        self.assertEqual(self.store.watch_rooms(), before)
+        for name in self.notices():
+            notice = json.loads((self.kakao / "data" / "requests" / name).read_text(encoding="utf-8"))
+            self.assertIn("승인 대기", notice["args"]["text"])
+            self.assertNotIn("멈춘", notice["args"]["text"])
+
+        self.age_room(self.room()["id"], 50)
+        self.wd.tick(self.now + 180)
+        st = self.wd.status()
+        self.assertEqual(st["summary"], "멈춘 작업방 1곳 · 승인 대기 2곳")
+        self.assertEqual((st["roomCount"], st["stalledRoomCount"], st["reviewCount"]), (3, 1, 2))
 
     def test_threshold_follows_setting(self):
         room = self.room()
@@ -680,6 +707,18 @@ class DeliveryTest(Base):
         self.assertTrue(st["kakaoBlocked"])
         self.assertEqual(self.notices(), [])
 
+    def test_blocked_kakao_keeps_room_breakdown_and_other_connection(self):
+        room = self.room()
+        self.store.submit_answer(room["id"], "답")
+        self.age_room(room["id"], 90)
+        self.age_room(self.room()["id"], 50)
+        wd = self.watch(kakaobot={"found": True, "heldNotices": 2}, drive=self.drive_down())
+        wd.tick(self.now)
+        st = wd.status()
+        self.assertEqual(st["summary"], "카톡봇 발송 보류 · 알림 2건 · 멈춘 작업방 1곳 · 승인 대기 1곳 · 연결 오류 1곳")
+        self.assertEqual((st["count"], st["connectionCount"], st["kakaoBlocked"]), (4, 2, True))
+        self.assertEqual(self.notices(), [])
+
     def test_blocked_other_notices_resume_after_recovery(self):
         bot = {"found": True, "state": "check", "roomsErr": 1, "kakaoBlocked": True}
         wd = self.watch(kakaobot=bot, drive=self.drive_down())
@@ -1022,14 +1061,17 @@ class UiTest(unittest.TestCase):
             "var BK = { state: %s, watchdogBusy: false, watchdogMore: %s, health: %s };"
             % (json.dumps(state), "true" if more else "false", json.dumps(health, ensure_ascii=False)),
             "function viewOnly() { return false; }",
-            "function el() { return null; }",
+            "var badge = { setAttribute: function(k, v) { this[k] = v; } }, label = {};",
+            "function el(id) { return { 'watchdog-badge': badge, 'watchdog-text': label }[id]; }",
             "function esc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;')"
             ".replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;'); }",
             "function icon() { return ''; }",
             js_function("watchdogState"),
             js_function("watchdogStatusText"),
             js_function("watchdogCard"),
-            "process.stdout.write(JSON.stringify({ html: watchdogCard(),"
+            js_function("bkWatchdogBadge"),
+            "bkWatchdogBadge();",
+            "process.stdout.write(JSON.stringify({ html: watchdogCard(), badge: badge, label: label.textContent,"
             " text: watchdogStatusText(BK.health.watchdog), none: watchdogStatusText(null) }));",
         ]
         with tempfile.TemporaryDirectory() as tmp:
@@ -1051,9 +1093,24 @@ class UiTest(unittest.TestCase):
         self.assertIn("wd-clear", html)
         self.assertIn("09:00", html)
         self.assertEqual(out["text"], "이상 없음 · 마지막 점검 09:00")
+        self.assertEqual(out["label"], "감시 정상")
+
+    def test_badge_and_card_use_same_review_summary(self):
+        reviews = [{"key": "room:r%d" % n, "kind": "room", "stepStatus": "review",
+                    "detail": "25시간째 승인 대기"} for n in (1, 2)]
+        waiting = {"key": "room:r3", "kind": "room", "stepStatus": "waiting", "detail": "40분째 답 대기"}
+        for issues, expected in ((reviews, "승인 대기 2곳"), (reviews + [waiting], "멈춘 작업방 1곳 · 승인 대기 2곳")):
+            with self.subTest(summary=expected):
+                out = self.render({"watchdog": {**watchdog.issue_summary(issues), "enabled": True,
+                                                "lastTickAt": "2026-12-18T03:05:00+09:00", "issues": issues}})
+                self.assertEqual(out["label"], expected)
+                self.assertEqual(out["badge"]["data-state"], "warn")
+                self.assertEqual(out["badge"]["aria-label"], "자동 감시: %d건 — %s" % (len(issues), expected))
+                self.assertEqual(out["badge"]["title"], expected + " · 마지막 점검 03:05")
+                self.assertIn(expected, out["html"])
 
     def test_card_lists_room_and_connection_issues(self):
-        out = self.render({"watchdog": {"enabled": True, "count": 2, "summary": "멈춘 작업방 1곳 · 연결 오류 1곳",
+        out = self.render({"watchdog": {"enabled": True, "count": 2, "summary": "승인 대기 1곳 · 연결 오류 1곳",
                                         "staleMin": 45, "cooldownMin": 90, "watchKakaobotOff": True,
                                         "lastTickAt": "2026-12-18T09:10:00+09:00",
                                         "issues": [
@@ -1069,7 +1126,7 @@ class UiTest(unittest.TestCase):
         self.assertIn('<option value="45" selected>', html)
         self.assertIn('<option value="90" selected>', html)
         self.assertEqual(html.count('aria-checked="true"'), 2)   # 감시 켜짐 · 카톡봇 꺼짐 알림 켜짐
-        self.assertIn("멈춘 작업방 1곳 · 연결 오류 1곳", out["text"])
+        self.assertIn("승인 대기 1곳 · 연결 오류 1곳", out["text"])
 
     def test_card_shows_rate_limit_and_quiet_hours(self):
         out = self.render({"watchdog": {"enabled": True, "count": 0, "summary": "이상 없음",
@@ -1131,7 +1188,7 @@ class UiTest(unittest.TestCase):
         self.assertIn('aria-expanded="false"', html)
         self.assertIn('id="wd-details" class="wd-details" hidden', html)
         self.assertIn("세부 설정 펼치기", html)
-        self.assertIn("현재 기준 — 멈춤 <b>30분</b> · 피클 답 대기 <b>180분</b> · 첫 알림 <b>연속 3회</b>"
+        self.assertIn("현재 기준 — 답 · 승인 대기 <b>30분</b> · 피클 답 대기 <b>180분</b> · 첫 알림 <b>연속 3회</b>"
                       " · 같은 문제 다시 알림 <b>60분</b> · 한 시간 <b>3건</b> · 밤 <b>23:00~07:00 조용히</b>", html)
         # 펼치면 세부 설정이 보입니다
         opened = self.render(w, more=True)["html"]

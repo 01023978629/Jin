@@ -131,6 +131,26 @@ class StateBackupTest(unittest.TestCase):
         saved = json.loads((self.backups / "20261218-2200" / "rooms.json").read_text(encoding="utf-8"))
         self.assertEqual(saved, {"v": 2})
 
+    def test_backup_distinguishes_read_error_and_cleans_tmp_on_write_failure(self):
+        self.put_json("rooms.json", {"v": 1})
+        self.put_json("runtime-state.json", {"v": 2})
+        real_reader = state_backup._read_valid_json_bytes
+
+        def flaky_reader(path):
+            if Path(path).name == "runtime-state.json":
+                raise PermissionError("locked")
+            return real_reader(path)
+
+        with patch.object(state_backup, "_read_valid_json_bytes", side_effect=flaky_reader):
+            result = state_backup.run_backup(self.data, now=NOW)
+        self.assertEqual(result["files"], ["rooms.json"])
+        self.assertEqual(result["skipped"], [{"file": "runtime-state.json", "reason": "read_error"}])
+
+        with patch.object(state_backup.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                state_backup.run_backup(self.data, now=NOW + timedelta(minutes=1))
+        self.assertFalse(any(p.name.startswith(".tmp-") for p in self.backups.iterdir()))
+
     # ── 7일 보존 ────────────────────────────────────────────────────────────
     def test_prune_keeps_boundary_and_nonstandard_folders(self):
         old = self.make_backup_dir("20261210-2200", {"rooms.json": "{}"})       # 8일 전 → 삭제
@@ -153,6 +173,24 @@ class StateBackupTest(unittest.TestCase):
         result = state_backup.run_backup(self.data, keep_days=7, now=NOW)
         self.assertEqual(result["removed"], ["20261210-2200"])
         self.assertFalse((self.backups / "20261210-2200").exists())
+
+    def test_prune_exact_minute_boundary_and_failed_removal(self):
+        expired = self.make_backup_dir("20261211-2159", {"rooms.json": "{}"})  # 7일 1분 전 → 삭제
+        exact = self.make_backup_dir("20261211-2200", {"rooms.json": "{}"})    # 정확히 7일 전 → 유지
+        locked = self.make_backup_dir("20261209-2200", {"rooms.json": "{}"})
+        real_rmtree = state_backup.shutil.rmtree
+
+        def flaky_rmtree(path, *args, **kwargs):
+            if Path(path).name == "20261209-2200":
+                return None
+            return real_rmtree(path, *args, **kwargs)
+
+        with patch.object(state_backup.shutil, "rmtree", side_effect=flaky_rmtree):
+            removed = state_backup.prune_backups(self.backups, keep_days=7, now=NOW)
+        self.assertEqual(removed, ["20261211-2159"])
+        self.assertFalse(expired.exists())
+        self.assertTrue(exact.is_dir())
+        self.assertTrue(locked.is_dir())
 
     # ── 복구 안전장치 ──────────────────────────────────────────────────────
     def test_restore_rejects_bad_name_and_missing_backup(self):
@@ -227,6 +265,90 @@ class StateBackupTest(unittest.TestCase):
         self.assertEqual(result["from"], "20261218-2200")
         saved = json.loads((self.data / "rooms.json").read_text(encoding="utf-8"))
         self.assertEqual(saved, {"v": "newest"})
+
+    def test_restore_aborts_on_invalid_utf8_backup(self):
+        self.put_json("rooms.json", {"v": "current"})
+        d = self.make_backup_dir("20261218-2200")
+        (d / "rooms.json").write_bytes(b"\xff\xfe{bad")
+        result = state_backup.restore_backup("20261218-2200", data_dir=self.data)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "corrupted_backup")
+        self.assertEqual(json.loads((self.data / "rooms.json").read_text(encoding="utf-8")), {"v": "current"})
+
+    def test_restore_rolls_back_and_cleans_tmp_when_replace_fails(self):
+        self.put_json("rooms.json", {"v": "current"})
+        self.put_json("runtime-state.json", {"v": "current"})
+        self.make_backup_dir("20261218-2200", {
+            "rooms.json": json.dumps({"v": "old"}),
+            "runtime-state.json": json.dumps({"v": "old"}),
+        })
+        real_replace = state_backup.os.replace
+        calls = {"n": 0}
+
+        def fail_second(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise PermissionError("file in use")
+            return real_replace(src, dst)
+
+        out = io.StringIO()
+        with patch.object(state_backup.os, "replace", side_effect=fail_second), \
+                patch.object(state_backup, "DATA", self.data), contextlib.redirect_stdout(out):
+            rc = state_backup.main(["--restore", "20261218-2200", "--json"])
+        self.assertEqual(rc, 1)
+        doc = json.loads(out.getvalue())
+        self.assertFalse(doc["ok"])
+        self.assertEqual(doc["error"], "replace_failed")
+        self.assertEqual(doc["file"], "runtime-state.json")
+        self.assertEqual(json.loads((self.data / "rooms.json").read_text(encoding="utf-8")), {"v": "current"})
+        self.assertEqual(json.loads((self.data / "runtime-state.json").read_text(encoding="utf-8")), {"v": "current"})
+        self.assertEqual(list(self.data.glob("*.tmp")), [])
+
+    def test_restore_stops_before_touching_anything_when_current_file_is_unreadable(self):
+        self.put_json("rooms.json", {"v": "current"})
+        self.put_json("runtime-state.json", {"v": "current"})
+        self.make_backup_dir("20261218-2200", {
+            "rooms.json": json.dumps({"v": "old"}),
+            "runtime-state.json": json.dumps({"v": "old"}),
+        })
+        real_read = Path.read_bytes
+
+        def locked(path):
+            if path == self.data / "runtime-state.json":
+                raise PermissionError("file in use")
+            return real_read(path)
+
+        with patch.object(Path, "read_bytes", locked):
+            doc = state_backup.restore_backup("20261218-2200", data_dir=self.data)
+        self.assertEqual((doc["ok"], doc["error"], doc["file"]), (False, "read_failed", "runtime-state.json"))
+        for name in ("rooms.json", "runtime-state.json"):
+            self.assertEqual(json.loads((self.data / name).read_text(encoding="utf-8")), {"v": "current"})
+        self.assertEqual(list(self.data.glob("*.tmp")), [])
+
+    def test_restore_names_files_it_could_not_roll_back(self):
+        self.put_json("rooms.json", {"v": "current"})
+        self.put_json("runtime-state.json", {"v": "current"})
+        self.make_backup_dir("20261218-2200", {
+            "rooms.json": json.dumps({"v": "old"}),
+            "runtime-state.json": json.dumps({"v": "old"}),
+        })
+        real_replace, real_write = state_backup.os.replace, Path.write_bytes
+
+        def fail_second(src, dst):
+            if Path(dst).name == "runtime-state.json":
+                raise PermissionError("file in use")
+            return real_replace(src, dst)
+
+        def locked(path, data):
+            if path == self.data / "rooms.json":
+                raise PermissionError("file in use")
+            return real_write(path, data)
+
+        with patch.object(state_backup.os, "replace", side_effect=fail_second), \
+                patch.object(Path, "write_bytes", locked):
+            doc = state_backup.restore_backup("20261218-2200", data_dir=self.data)
+        self.assertEqual((doc["error"], doc["notRolledBack"]), ("replace_failed", ["rooms.json"]))
+        self.assertIn("되돌리지 못한 파일: rooms.json", doc["message"])
 
     # ── CLI ────────────────────────────────────────────────────────────────
     def test_cli_json_backup_and_restore_dry_run(self):

@@ -42,28 +42,44 @@ def at(hhmm):
 class UnitBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
         base = Path(self._tmp.name)
-        self._orig = (server.QUEUE_FILE, server.RUNTIME_FILE, server.LOGS_FILE, server.live_file)
-        server.QUEUE_FILE = base / "command-queue.json"
-        server.RUNTIME_FILE = base / "runtime-state.json"
-        server.LOGS_FILE = base / "server-logs.json"
         live = base / "live-state.json"
+        paths = patch.multiple(server, QUEUE_FILE=base / "command-queue.json",
+                               RUNTIME_FILE=base / "runtime-state.json", LOGS_FILE=base / "server-logs.json",
+                               AI_RUNS_DIR=base / "ai-runs", live_file=lambda: live)
+        paths.start()
+        self.addCleanup(paths.stop)
+        # 교대 로그를 확인하는 두 시험에서도 finish_item이 실행기에 '기록만' 지시를 넘깁니다.
+        files = patch.multiple(server.ai_runner, RUNS_DIR=server.AI_RUNS_DIR, RUNTIME_FILE=server.RUNTIME_FILE,
+                               LIVE_FILE=live, LIVE_LOCAL=base / "live-state.local.json")
+        files.start()
+        self.addCleanup(files.stop)
         server.write_json(live, {
             "settings": {"schedule": LIVE_SCHEDULE},
             "teams": [{"id": "lead", "usage": 10}, {"id": "promo", "usage": 10},
                       {"id": "field", "usage": 10}, {"id": "publish", "usage": 10}],
         })
-        server.live_file = lambda: live
         server.write_json(server.RUNTIME_FILE, server.runtime_default())
-
-    def tearDown(self):
-        server.QUEUE_FILE, server.RUNTIME_FILE, server.LOGS_FILE, server.live_file = self._orig
-        self._tmp.cleanup()
 
     def set_settings(self, **kw):
         rt = server.load_runtime()
         rt["settings"].update(kw)
         server.write_json(server.RUNTIME_FILE, rt)
+
+
+class RunnerIsolationTest(UnitBase):
+    @patch.object(server.HEAVY, "memory", lambda: (50, 50))
+    def test_dry_run_writes_to_temporary_directory(self):
+        runs = Path(self._tmp.name) / "ai-runs"
+        self.assertEqual(server.AI_RUNS_DIR, runs)
+        self.assertEqual(server.ai_runner.RUNS_DIR, runs)
+        item = {"id": "c1", "text": "기록만", "run_kind": "dry-run", "status": "running"}
+        server.write_json(server.QUEUE_FILE, {"items": [item]})
+        self.assertTrue(server.finish_item(item))
+        run_id = server.queue_doc()["items"][0]["run_id"]
+        saved = json.loads((runs / (run_id + ".json")).read_text(encoding="utf-8"))
+        self.assertEqual((saved["queueId"], saved["mode"]), ("c1", "dry-run"))
 
 
 class ScheduleTest(UnitBase):
@@ -307,14 +323,12 @@ class PausedTeamTest(UnitBase):
 
     @patch.object(server.HEAVY, "memory", lambda: (50, 50))  # 시험 PC의 메모리 대기 제외
     def test_paused_handoff_is_logged_as_pause(self):
-        item = {"id": "c1", "text": "기록만", "executor_who": "코덱스1",
+        item = {"id": "c1", "text": "기록만", "run_kind": "dry-run", "executor_who": "코덱스1",
                 "handoff": {"from": "lead", "fromWho": "클로드", "to": "promo", "toWho": "코덱스1",
                             "paused": True, "fromPct": 10, "threshold": 70}}
         server.write_json(server.QUEUE_FILE, {"schema": "jin-command-queue/1", "items": [dict(item, status="running")]})
-        try:
-            server.finish_item(item)
-        except Exception:                                 # noqa: BLE001 — 실행기는 이 시험의 대상이 아닙니다
-            pass
+        self.assertTrue(server.finish_item(item))
+        self.assertEqual(server.queue_doc()["items"][0]["mode"], "dry-run")
         logs = server.read_json(server.LOGS_FILE, {"logs": []}).get("logs") or []
         titles = [str(x.get("message") or "") for x in logs]
         self.assertTrue(any("일시정지 교대" in t for t in titles), titles)

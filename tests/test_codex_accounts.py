@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -136,6 +136,7 @@ class RunnerAccountTest(unittest.TestCase):
         self.assertTrue(agent["ready"])
         self.assertEqual(agent["env"], {})
 
+    @patch.dict(os.environ, PATH="")
     def test_make_pass_passes_prompt_and_account_environment(self):
         prompt = "작업 지시\n한글과 공백을 확인"
         cases = (("codex", "코덱스1", "codex", ".codex"), ("codex2", "코덱스2", "codex", ".codex-2"),
@@ -186,14 +187,74 @@ class RunnerAccountTest(unittest.TestCase):
                                  account="codex", cli_slot=gate.slot)
         self.run_cmd.assert_not_called()
 
-    def test_make_pass_falls_back_when_account_is_unavailable(self):
-        for account, message in (("none", "[부르지 않음] 이 팀에는 부를 AI 계정이 정해져 있지 않습니다"),
-                                 ("codex2", "[코덱스2] 코덱스2 로그인 정보가 없습니다 (codex login 필요)")):
-            with self.subTest(account=account):
-                make = ai_runner._make_pass(self.repo, "Jin", "점검", allow_live=True, account=account)
-                self.assertEqual(make["mode"], "local-check")
-                self.assertEqual(make["cli"], "")
-                self.assertIn(message, make["stdout"])
+    def test_no_assignment_stays_local(self):
+        make = ai_runner._make_pass(self.repo, "Jin", "점검", allow_live=True, account="none")
+        self.assertEqual((make["mode"], make["cli"]), ("local-check", ""))
+        self.assertIn("[부르지 않음] 이 팀에는 부를 AI 계정이 정해져 있지 않습니다", make["stdout"])
+        self.which.assert_not_called()
+
+    def test_run_records_actual_subscription_without_changing_assignment(self):
+        fake_auth(self.home, ".codex")  # 코덱스1도 쓸 수 있지만 클로드가 먼저입니다.
+
+        def fake_run(args, cwd, **kwargs):
+            if args == ["claude-test.exe", "-p"]:
+                return 0, "검토 결과", "", 12
+            return git_only(args, cwd, **kwargs)
+
+        self.run_cmd.side_effect = fake_run
+        with patch.object(ai_runner, "repo_path", return_value=self.repo), \
+                patch.object(ai_runner, "make_worktree", return_value={"ok": True, "path": self.repo}), \
+                patch.object(ai_runner, "finish_worktree", return_value={}):
+            doc = ai_runner.run(kind="coding", text="검토", allow_live=True, account="codex3")
+        self.assertTrue(doc["ok"], doc["summary"])
+        saved = json.loads((self.base / "runs" / (doc["id"] + ".json")).read_text(encoding="utf-8"))
+        self.assertEqual(saved["account"], "codex3")
+        make = saved["loop"]["rounds"][0]["make"]
+        self.assertEqual((make["account"], make["accountLabel"], make["cli"]), ("claude", "클로드", "claude"))
+        self.assertEqual(make["hits"], [])
+        self.assertIn("코덱스3 로그인 정보가 없습니다", make["skipped"]["codex3"])
+        self.assertIn(make["skipped"]["codex3"], make["stdout"])
+        self.assertIn("→ 클로드", make["stdout"])
+        self.assertIn("코덱스3 로그인 정보가 없습니다", make["summary"])
+        self.assertIn("→ 클로드", make["summary"])
+        self.assertNotIn("한도 소진", make["stdout"])
+
+    def test_skips_and_limits_use_the_replacement_home_and_separate_logs(self):
+        home = str(fake_auth(self.home, ".codex-2").parent)
+
+        def fake_run(args, cwd, **kwargs):
+            if args[0] == "claude-test.exe":
+                return 1, "You've hit your session limit", "", 2
+            if args[0] == "codex-test.exe":
+                self.assertEqual(kwargs["env"]["CODEX_HOME"], home)
+                return 0, home, "", 3
+            return git_only(args, cwd, **kwargs)
+
+        self.run_cmd.side_effect = fake_run
+        slot = MagicMock()
+        with patch.object(ai_runner, "paid_run") as paid:
+            make = ai_runner._make_pass(self.repo, "Jin", "점검", allow_live=True, account="codex3", cli_slot=slot)
+        slot.assert_called_once_with()
+        self.assertEqual((make["account"], make["hits"]), ("codex2", ["claude"]))
+        self.assertEqual(list(make["skipped"]), ["codex3", "codex"])
+        self.assertIn("한도 소진 · claude → codex2", make["stdout"])
+        self.assertIn("<home>", make["stdout"])
+        self.assertNotIn(".codex-2", make["stdout"])
+        paid.assert_not_called()
+
+    def test_no_ready_subscription_stops_with_assigned_reason_before_review(self):
+        self.which.side_effect = {"codex": "codex-test.exe"}.get
+        slot = MagicMock()
+        with patch.object(ai_runner, "_review_pass") as review, patch.object(ai_runner, "paid_run") as paid:
+            result = ai_runner._coding_loop(self.repo, "Jin", "점검", ai_runner.normalize_loop(),
+                                            allow_live=True, account="codex2", cli_slot=slot)
+        self.assertEqual((result["ok"], result["exit_code"]), (False, 126))
+        self.assertIn("코덱스2 로그인 정보가 없습니다", result["stderr"])
+        self.assertEqual(result["loop"]["stoppedReason"], "subscription_unavailable")
+        self.assertEqual(result["loop"]["roundsRun"], 1)
+        slot.assert_not_called()
+        review.assert_not_called()
+        paid.assert_not_called()
 
     def test_run_records_and_passes_along_account_and_timeout(self):
         for loop_enabled, options, expected in (
@@ -297,7 +358,9 @@ with patch.object(ai_runner.shutil, 'which', side_effect={'codex': 'codex-test.e
         self.assertEqual(doc["cliTimeoutSec"], 600)
         self.assertEqual(doc["agentAccounts"], DEFAULT_ACCOUNTS)
         self.assertEqual([(a["id"], a["label"], a["cli"], a["ready"]) for a in doc["accounts"]], [
-            ("claude", "클로드", "claude", True), ("codex", "코덱스1", "codex", False),
+            ("claude", "클로드", "claude", True),
+            ("claude-api", "클로드 API (사용량 과금)", "claude", ai_runner.claude_api_credential.is_registered()),
+            ("codex", "코덱스1", "codex", False),
             ("codex2", "코덱스2", "codex", True), ("codex3", "코덱스3", "codex", False),
             ("muse", "뮤즈", "muse", False),
             ("dots1", "다츠1", "", True), ("dots2", "다츠2", "", True), ("dots3", "다츠3", "", True),

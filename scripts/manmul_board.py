@@ -25,10 +25,10 @@ def bot_health(s):
     guide = GUIDE.get(s.get("reason"), "카카오톡 창과 봇 실행 상태를 확인하세요.")
     if not s["found"]:
         guide = "카톡봇 설치 위치와 JIN_KAKAOBOT_DIR 설정을 확인하세요."
-    elif s["paused"]:
-        guide = "일시 정지 중입니다. 정지 사유와 해제 예정 시각을 확인하세요."
     elif s["state"] == "off":
         guide = "PC에서 카톡봇 실행 상태를 확인하고 상태 파일이 갱신되는지 확인하세요."
+    elif s["paused"]:
+        guide = "일시 정지 중입니다. 정지 사유와 해제 예정 시각을 확인하세요."
     elif s["state"] == "on" and not s["roomsErr"] and not s["heldNotices"]:
         guide = ""
     elif s["heldNotices"] and not s["roomsErr"]:
@@ -153,7 +153,9 @@ def publicity(text, today, local):
             continue
         item = groups.setdefault(title, dict(line=number, kind=work_type(title), date=when.isoformat(),
                                              links=set(), channels=set()))
-        item["date"] = max(item["date"], when.isoformat())
+        if when.isoformat() >= item["date"]:
+            item["date"] = when.isoformat()
+            item["line"] = number
         item["channels"].add(channel)
         if re.search(r"https?://[^\s)]+", link) and not re.search("예약|실패|삭제|보류|미게시", note):
             item["links"].add(channel)
@@ -202,8 +204,9 @@ def snapshot(data, names, local=False, *, now=None, bot=None, journal=None, heal
     today = now.date()
     root = bot if bot is not None else kakaobot_status.find_bot_dir()
     base = root / "data" if root else None
+    folder = manmul_paths.folder(data, root)
     journal = journal or Path(os.environ.get("JIN_PROMO_JOURNAL") or
-                              manmul_paths.folder(data, root) / "사례 작성" / "홍보_게시기록.md")
+                              folder / "사례 작성" / "홍보_게시기록.md")
     result = dict(ok=True, local=local, at=now.isoformat(timespec="seconds"), sources={})
     try:
         result["bot"] = bot_health(health if health is not None else kakaobot_status.summarize())
@@ -233,13 +236,49 @@ def snapshot(data, names, local=False, *, now=None, bot=None, journal=None, heal
         except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
             result["sources"][key] = dict(error="자료 확인 필요")
 
-    add("field", base and base / "ledger.json", lambda d: field(d, today))
-    export = os.environ.get("JIN_FIELD_SNAPSHOT") if bot is None else None
-    add("projects", Path(export) if export else base and base / "app_sites.json",
-        lambda d: projects(d, today))
+    cfg_file = os.environ.get("JIN_COMPANY_CONFIG") if bot is None else None
+    if cfg_file:
+        cfg = manmul_paths.read_settings(Path(cfg_file))
+        # Only read historical records. Keep the bot's message and approval queues separate.
+        histories = {}
+        def previous(name):
+            for old in (Path(cfg["previous"]), Path(cfg_file).parent / "manmul"):
+                try:
+                    record = json.loads((old / name).read_text("utf-8-sig"))
+                    if isinstance(record,dict):
+                        histories[name] = old / name
+                        return record
+                except (ValueError,OSError):
+                    continue
+            return {}
+        def ledger(d):
+            history = previous("ledger.json").get("jobs", {})
+            return field(dict(jobs={**history, **d["jobs"]}),today)
+        def agreements(d):
+            return contracts(d if d.get("contracts") else previous("contracts.json") or d,today,local)
+        add("field",base / "ledger.json" if base else None,ledger)
+        add("contracts",base / "contracts.json" if base else None,agreements)
+        if "contracts.json" in histories:
+            add("contracts",histories["contracts.json"],lambda d: contracts(d,today,local))
+        if "ledger.json" in histories:
+            stamp = datetime.fromtimestamp(histories["ledger.json"].stat().st_mtime,KST)
+            if stamp.isoformat(timespec="minutes") > result["sources"]["field"].get("at",""):
+                result["sources"]["field"].update(at=stamp.isoformat(timespec="minutes"),stale=now-stamp>timedelta(hours=48))
+        best = None
+        for source, file in (("회사 폴더",folder / "_현장.json"),("Google Drive",Path(cfg["drive"]))):
+            add("projects",file,lambda d: dict(projects(d,today),total=len(rows(d,"projects")),origin=source))
+            item = result["sources"]["projects"]
+            if item.get("value",{}).get("total") and (not best or item["at"] >= best["at"]):
+                best = item
+        if best:
+            result["sources"]["projects"] = best
+    else:
+        add("field", base and base / "ledger.json", lambda d: field(d, today))
+        export = os.environ.get("JIN_FIELD_SNAPSHOT") if bot is None else None
+        add("projects", Path(export) if export else base and base / "app_sites.json",lambda d: projects(d,today))
+        add("contracts", base and base / "contracts.json", lambda d: contracts(d,today,local))
     add("quotes", base and base / "docs.json",
         lambda d: sum(row.get("kind") == "estimate" for row in rows(d, "docs")))
-    add("contracts", base and base / "contracts.json", lambda d: contracts(d, today, local))
     add("promo", journal, lambda text: publicity(text, today, local), True)
     if "value" in result["sources"]["promo"]:
         try:

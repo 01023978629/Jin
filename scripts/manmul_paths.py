@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 
+import company_config
 import kakaobot_status
 
 LOCAL = "paths.local.json"
@@ -28,11 +29,18 @@ def read_settings(path):
     return doc
 
 
-def _configured(path):
+def normalize(value):
+    if not isinstance(value, str) or "\x00" in value:
+        return ""
+    text = value.strip()
+    while len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
+        text = text[1:-1].strip()
+    return text
+
+
+def _configured(path, key="manmulFolder"):
     try:
-        value = read_settings(path).get("manmulFolder")
-        if isinstance(value, str) and "\x00" not in value:
-            return value.strip()
+        return normalize(read_settings(path).get(key))
     except (OSError, ValueError, RecursionError):
         pass
     return ""
@@ -40,7 +48,10 @@ def _configured(path):
 
 def folder(data, bot=None):
     # 지정한 곳이 사라져도 다른 폴더의 원장을 대신 표시하지 않는다.
-    value = os.environ.get("JIN_MANMUL_DIR", "").strip() or _configured(data / LOCAL)
+    value = normalize(os.environ.get("JIN_MANMUL_DIR", "")) or _configured(data / LOCAL)
+    if not value:
+        # 폴더 기본값은 PC에서 공유한다. 회사 모드 활성화는 server.py에서 설치 경로로 제한한다.
+        value = _configured(Path(os.environ.get("JIN_COMPANY_CONFIG") or company_config.company_file()), "root")
     if not value:
         bot = bot if bot is not None else kakaobot_status.find_bot_dir()
         if bot:

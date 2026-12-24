@@ -85,7 +85,7 @@ class ConvertTests(unittest.TestCase):
     def test_cli_whitespace_boundary_and_cache(self):
         for tail in ("", " TAIL", "\nTAIL"):
             with self.subTest(tail=tail):
-                self.source.write_bytes(tail.encode())
+                self.source.write_bytes(b"body" + tail.encode())
                 code = "import sys; sys.stdout.write('A'*60000 + %r)" % tail
                 with patch.object(dc, "_launcher", return_value=([sys.executable, "-c", code], "test")) as launch:
                     result = dc.convert(str(self.source))
@@ -94,6 +94,162 @@ class ConvertTests(unittest.TestCase):
                     self.assertEqual("A" * 60000 + ("\n(뒤는 잘림)" if tail else ""), result["text"])
                     self.assertEqual(result, dc.convert(str(self.source)))
                     launch.assert_called_once()
+
+    def test_path_guards(self):
+        sibling = self.root / "allowed-other"
+        sibling.mkdir()
+        outside = sibling / "note.md"
+        outside.write_bytes(b"secret")
+        for bad in (str(outside), str(self.folder / ".." / "allowed-other" / "note.md"),
+                    "", "   ", None, 123, "bad\x00name.txt", str(self.folder / "missing.txt")):
+            with self.subTest(path=bad):
+                result = dc.convert(bad)
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["reason"])
+        missing = dc.convert(str(self.folder / "missing.txt"))
+        self.assertIn("찾을 수 없", missing["reason"])
+
+    def test_extension_guard(self):
+        for name in ("script.py", "sample.txt.exe", "notes.txt.bak", "noext"):
+            with self.subTest(name=name):
+                file = self.folder / name
+                file.write_bytes(b"data")
+                self.assertIn("CSV", dc.convert(str(file))["reason"])
+        file = self.folder / "UPPER.PDF"
+        file.write_bytes(b"%PDF")
+        with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \
+                patch.object(dc, "_run", return_value=(0, "pdf text", "", 0)):
+            result = dc.convert(str(file))
+        self.assertTrue(result["ok"], result["reason"])
+        self.assertEqual(".pdf", result["ext"])
+        self.assertEqual("UPPER.PDF", result["name"])
+
+    def test_empty_file(self):
+        self.source.write_bytes(b"")
+        result = dc.convert(str(self.source))
+        self.assertFalse(result["ok"])
+        self.assertIn("빈 파일", result["reason"])
+
+    def test_text_encoding_normalized(self):
+        cases = (
+            ("bom-utf8", "utf-8-sig", "보고서 제목\n본문"),
+            ("cp949", "cp949", "보고서 제목\n본문"),
+            ("utf16", "utf-16", "보고서 제목"),
+        )
+        for stem, encoding, expected in cases:
+            with self.subTest(encoding=encoding):
+                source = self.folder / (stem + ".txt")
+                source.write_bytes(expected.encode(encoding))
+                seen = {}
+
+                def fake_run(args, cwd, timeout, seen=seen):
+                    seen["name"] = args[-1]
+                    seen["bytes"] = (Path(cwd) / args[-1]).read_bytes()
+                    return 0, seen["bytes"].decode("utf-8"), "", 0
+
+                with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \
+                        patch.object(dc, "_run", side_effect=fake_run):
+                    result = dc.convert(str(source))
+                self.assertTrue(result["ok"], result["reason"])
+                self.assertEqual(expected, result["text"])
+                self.assertEqual(expected.encode("utf-8"), seen["bytes"])
+                self.assertEqual("document.txt", seen["name"])
+
+    def test_korean_filename_passed_safely(self):
+        source = self.folder / "한글 보고서 (최종).txt"
+        source.write_bytes("내용입니다".encode("cp949"))
+        seen = {}
+
+        def fake_run(args, cwd, timeout):
+            seen["args"] = list(args)
+            seen["text"] = (Path(cwd) / args[-1]).read_text(encoding="utf-8")
+            return 0, seen["text"], "", 0
+
+        with patch.object(dc, "_launcher", return_value=(["markitdown"], "PATH")), \
+                patch.object(dc, "_run", side_effect=fake_run):
+            result = dc.convert(str(source))
+        self.assertTrue(result["ok"], result["reason"])
+        self.assertEqual("한글 보고서 (최종).txt", result["name"])
+        self.assertEqual("내용입니다", result["text"])
+        self.assertEqual(["markitdown", "document.txt"], seen["args"])
+
+    def test_corrupt_cache_is_rebuilt(self):
+        with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \
+                patch.object(dc, "_run", return_value=(0, "정상 변환", "", 0)) as run:
+            first = dc.convert(str(self.source))
+            self.assertTrue(first["ok"], first["reason"])
+            cache = self.data / "convert-cache"
+            cached = next(cache.glob("*.raw.txt"))
+            cached.write_bytes(b"\xff\xfe\xfa\xea")
+            second = dc.convert(str(self.source))
+        self.assertTrue(second["ok"], second["reason"])
+        self.assertEqual("정상 변환", second["text"])
+        self.assertEqual(2, run.call_count)
+
+    def test_empty_corrupt_cache_is_rebuilt(self):
+        with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \
+                patch.object(dc, "_run", side_effect=[(0, "첫 변환", "", 0), (0, "다시 변환", "", 0)]) as run:
+            first = dc.convert(str(self.source))
+            self.assertTrue(first["ok"], first["reason"])
+            cached = next((self.data / "convert-cache").glob("*.raw.txt"))
+            cached.write_bytes(b"")
+            second = dc.convert(str(self.source))
+        self.assertTrue(second["ok"], second["reason"])
+        self.assertEqual("다시 변환", second["text"])
+        self.assertEqual(2, run.call_count)
+
+    def test_undecodable_text_uses_replacement(self):
+        source = self.folder / "broken.txt"
+        source.write_bytes(b"\x80\xff")
+        seen = {}
+
+        def fake_run(args, cwd, timeout):
+            seen["bytes"] = (Path(cwd) / args[-1]).read_bytes()
+            return 0, seen["bytes"].decode("utf-8"), "", 0
+
+        with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \
+                patch.object(dc, "_run", side_effect=fake_run):
+            result = dc.convert(str(source))
+        self.assertTrue(result["ok"], result["reason"])
+        self.assertEqual("\ufffd\ufffd", result["text"])
+        self.assertEqual("\ufffd\ufffd".encode("utf-8"), seen["bytes"])
+
+    def test_korean_and_space_folder_path(self):
+        folder = self.root / "공유 자료 폴더"
+        folder.mkdir()
+        source = folder / "한글 보고서.txt"
+        source.write_bytes("한글 내용".encode("cp949"))
+        (self.data / "attach.local.json").write_text(
+            json.dumps({"attachRoots": ["  " + str(folder) + "  "]}, ensure_ascii=False), encoding="utf-8")
+        seen = {}
+
+        def fake_run(args, cwd, timeout):
+            seen["text"] = (Path(cwd) / args[-1]).read_text(encoding="utf-8")
+            return 0, seen["text"], "", 0
+
+        with patch.object(dc, "_launcher", return_value=(["markitdown"], "PATH")), \
+                patch.object(dc, "_run", side_effect=fake_run):
+            result = dc.convert("  " + str(source) + "  ")
+        self.assertTrue(result["ok"], result["reason"])
+        self.assertEqual("한글 내용", result["text"])
+        self.assertEqual("한글 보고서.txt", result["name"])
+
+    def test_failed_conversion_cleans_temp_files(self):
+        cache = self.data / "convert-cache"
+        with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \
+                patch.object(dc, "_run", return_value=(1, "", "boom", 0)):
+            failed = dc.convert(str(self.source))
+        self.assertFalse(failed["ok"])
+        self.assertIn("변환하지 못했어요", failed["reason"])
+        self.assertEqual([], list(cache.iterdir()))
+        with patch.object(dc, "_launcher", return_value=(["fake"], "PATH")), \
+                patch.object(dc, "_run", return_value=(0, "ok", "", 0)), \
+                patch.object(dc.os, "replace", side_effect=OSError("locked")):
+            locked = dc.convert(str(self.source))
+        self.assertFalse(locked["ok"])
+        self.assertIn("파일을 읽거나", locked["reason"])
+        self.assertEqual([], list(cache.iterdir()))
+        self.assertFalse(any(p.name.endswith(".tmp") for p in cache.rglob("*")))
 
     def test_real_cli(self):
         if not dc.status()["ready"]:

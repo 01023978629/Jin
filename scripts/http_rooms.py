@@ -6,17 +6,44 @@ from datetime import datetime, timezone
 import doc_convert
 
 
+def _current_step(room):
+    """현재 단계를 단계 번호(no)로 찾습니다 — 데이터가 어긋나 있어도 예외를 내지 않습니다."""
+    steps = room.get("steps")
+    current = room.get("current")
+    if not isinstance(steps, list) or type(current) is not int:
+        return None
+    for step in steps:
+        if isinstance(step, dict) and step.get("no") == current:
+            return step
+    return None
+
+
+def _drive_sent_at(value):
+    """드라이브로 보낸 시각 — 형식이 깨졌거나 시간대가 없으면 알 수 없음(None)으로 둡니다."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else None
+
+
 def _drive_wait(room, drive):
-    if not room.get("waiting"):
+    if not isinstance(room, dict) or not room.get("waiting"):
         return room
-    step = room["steps"][room["current"] - 1]
-    if step["agent"] == "pickle1":
-        sent = step.get("driveSentAt")
-        minutes = None
-        if sent:
-            elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(sent)
-            minutes = max(0, int(elapsed.total_seconds() // 60))
-        room["driveWait"] = {"minutes": minutes, "lastAt": drive.last_at if drive else ""}
+    step = _current_step(room)
+    if step is None or step.get("agent") != "pickle1":
+        return room
+    sent = _drive_sent_at(step.get("driveSentAt"))
+    minutes = None
+    if sent is not None:
+        elapsed = datetime.now(timezone.utc) - sent
+        minutes = max(0, int(elapsed.total_seconds() // 60))
+    room["driveWait"] = {"minutes": minutes, "lastAt": drive.last_at if drive else ""}
     return room
 
 
@@ -25,26 +52,31 @@ def api_rooms(handler, method, path, ctx):
     store = ctx.rooms
     if store is None:
         return handler._err(503, "rooms_off", "작업방 모듈을 불러오지 못했습니다")
+    this_pc = getattr(handler, "_this_pc", False)    # 확인 전이면 다른 기기로 봅니다
     parts = [p for p in path.split("/") if p][1:]
     try:
         if method in ("GET", "HEAD"):
             if parts == ["rooms"]:
                 doc, auto = store.overview(), ctx.rooms_auto_view()
                 doc["rooms"] = [_drive_wait(ctx.with_pr_ci(r), ctx.drive) for r in doc.get("rooms") or []]   # PR · 검사 배지
-                if not handler._this_pc:
+                if not this_pc:
                     doc, auto = ctx.rooms_for_others(doc), ctx.rooms_auto_for_others(auto)
                 return handler._json({"ok": True, **doc, "auto": auto})
             if len(parts) == 2 and parts[0] == "rooms":
-                if not handler._this_pc and store.pc_only(parts[1]):
+                if not this_pc and store.pc_only(parts[1]):
                     # 이 PC 에서만 다루는 방(손님 글이 든 답장 초안)은 다른 기기에는 없는 방처럼 둡니다.
                     return handler._err(404, "not_found", "없는 작업방입니다: %s" % parts[1])
                 room = _drive_wait(ctx.with_pr_ci(store.detail(parts[1])), ctx.drive)
-                if not handler._this_pc and room.get("origin") == "반복 예약":
+                if not this_pc and room.get("origin") == "반복 예약":
                     for field in ("messages", "outputs"):
-                        room[field] = [dict(entry, text="") for entry in room[field]]
+                        entries = room.get(field)
+                        entries = entries if isinstance(entries, list) else []
+                        room[field] = [dict(entry, text="") for entry in entries if isinstance(entry, dict)]
                 return handler._json({"ok": True, "room": room})
             return handler._err(405, "method_not_allowed", "POST 로 불러 주세요")
-        if not handler._this_pc:
+        if method != "POST":
+            return handler._err(405, "method_not_allowed", "GET 또는 POST 로 불러 주세요")
+        if not this_pc:
             return handler._err(403, "local_only", "작업방은 이 PC 의 로컬 화면에서만 바꿀 수 있습니다")
         try:
             body = handler._body()
@@ -128,6 +160,8 @@ def api_watchdog(handler, method, ctx):
     this_pc = getattr(handler, "_this_pc", True)
     if method in ("GET", "HEAD"):
         return handler._json({"ok": True, "watchdog": watchdog.status()})
+    if method != "POST":
+        return handler._err(405, "method_not_allowed", "GET 또는 POST 로 불러 주세요")
     if not this_pc:
         return handler._err(403, "local_only", "자동 감시 설정은 이 PC 의 Jin 화면에서만 바꿀 수 있습니다")
     try:

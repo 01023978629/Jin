@@ -282,7 +282,8 @@ def room_stats(items, when, stale_min=STALE_MIN_DEFAULT, pickle_stale_min=PICKLE
     stale = 0
     if watchdog is not None and hasattr(watchdog, "stale_rooms"):
         try:
-            stale = len(watchdog.stale_rooms(items, float(when), int(stale_min) * 60, int(pickle_stale_min) * 60))
+            overdue = watchdog.stale_rooms(items, float(when), int(stale_min) * 60, int(pickle_stale_min) * 60)
+            stale = watchdog.issue_summary(overdue)["stalledRoomCount"]
         except Exception as e:                      # noqa: BLE001 — 세지 못해도 나머지 줄은 만듭니다
             record_swallowed_error("briefing.stale_count", e)
             stale = 0
@@ -297,6 +298,8 @@ def wd_snapshot(status):
     return {"enabled": status.get("enabled") is True,
             "count": int(status.get("count") or 0),
             "roomCount": int(status.get("roomCount") or 0),
+            "stalledRoomCount": int(status.get("stalledRoomCount") or 0),
+            "reviewCount": int(status.get("reviewCount") or 0),
             "connectionCount": int(status.get("connectionCount") or 0),
             "kakaoBlocked": status.get("kakaoBlocked") is True,
             "summary": clean_line(status.get("summary") or "", 80)}
@@ -374,7 +377,8 @@ def wd_line(wd):
         return "자동 감시 꺼짐"
     if not wd.get("count"):
         return "연결 · 감시 이상 없음"
-    return "감시 중 문제 %d건 — %s" % (wd["count"], wd.get("summary") or "")
+    label = "자동 감시" if wd.get("reviewCount") else "감시 중 문제"
+    return "%s %d건 — %s" % (label, wd["count"], wd.get("summary") or "")
 
 
 def drive_line(drive):

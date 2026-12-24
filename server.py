@@ -104,6 +104,14 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 SCRIPTS = ROOT / "scripts"
 SOURCES = ROOT / "sources"
+sys.path.insert(0, str(SCRIPTS))
+import company_config
+
+COMPANY_FILE = company_config.installed_file(ROOT)
+if COMPANY_FILE is not None:
+    os.environ["JIN_ROUTINES_OFF"] = "1"
+    os.environ["JIN_BRIEFING_OFF"] = "1"
+    os.environ["JIN_COMPANY_CONFIG"] = str(COMPANY_FILE)
 
 LIVE_REPO = DATA / "live-state.json"           # 저장소에 커밋된 파일 (공개)
 LIVE_LOCAL = DATA / "live-state.local.json"    # 이 PC 의 동기화 결과 (Git 제외 · 카톡봇 상태 포함)
@@ -155,8 +163,6 @@ def is_loopback_peer(addr):
     return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
 
 # v5.5 실행 엔진 — scripts/ai_runner.py (표준 라이브러리만)
-sys.path.insert(0, str(SCRIPTS))
-
 import http_rooms
 import doc_convert
 import keepawake
@@ -183,6 +189,7 @@ def guarded_limits(home, now):
 
 USAGE_LIVE = None if os.environ.get("JIN_USAGE_LIVE") == "0" else LiveCodexUsage(reader=guarded_limits)
 try:
+    import claude_key_form
     import ai_runner                                        # noqa: E402
     AI_ENGINE = True
 except Exception as _ai_err:                                # noqa: BLE001
@@ -317,6 +324,7 @@ def static_blocked(parts):
     return None
 
 
+# 반복 예약도 설정을 읽으므로 두 잠금이 모두 필요하면 ROUTINES.lock을 먼저 잡습니다.
 STATE_LOCK = threading.RLock()          # 파일 읽기/쓰기 직렬화
 SYNC_LOCK = threading.Lock()            # 동기화는 한 번에 하나
 SYNC_STATE = {"running": False, "last": None, "startedAt": ""}
@@ -627,6 +635,45 @@ def queue_doc():
         if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
             doc = {"schema": "jin-command-queue/1", "updatedAt": "", "items": []}
         return doc
+
+
+def command_statuses(items):
+    return {item["id"]: item["status"] for item in items
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and item.get("status")}
+
+
+def sync_order_statuses(orders, statuses):
+    """큐에 연결된 지시만 서버 코드로 맞춥니다. 브라우저에만 있던 지시는 그대로 둡니다."""
+    changed = False
+    for order in orders:
+        if not isinstance(order, dict) or not isinstance(order.get("id"), str):
+            continue
+        status = statuses.get(order["id"])
+        if status and status != order.get("status"):
+            order["status"] = status
+            changed = True
+    return changed
+
+
+def sync_saved_orders(items, rt=None):
+    """STATE_LOCK 안에서 저장합니다. 접수·수정 외에는 상태가 달라진 경우에만 씁니다."""
+    edited = rt is not None
+    if not edited:
+        rt = read_json(RUNTIME_FILE, None)
+    if not isinstance(rt, dict) or not isinstance(rt.get("orders"), list):
+        return
+    changed = sync_order_statuses(rt["orders"], command_statuses(items))
+    if changed or edited:
+        try:
+            write_json(RUNTIME_FILE, rt)
+        except OSError as exc:
+            # 큐는 이미 저장됐습니다. 보조 기록 문제로 워커를 멈추거나 작업을 다시 실행하지 않습니다.
+            record_swallowed_error("queue.runtime", exc)
+
+
+def save_queue_statuses(doc, rt=None):
+    write_json(QUEUE_FILE, doc)
+    sync_saved_orders(doc["items"], rt)
 
 
 def live_stamp():
@@ -1094,6 +1141,8 @@ def recover_interrupted_commands():
         doc = queue_doc()
         interrupted = [it for it in doc["items"] if isinstance(it, dict) and it.get("status") == "running"]
         if not interrupted:
+            # 이전 버전에서 이미 끝났지만 '진행 중'으로 남은 지시도 시작할 때 한 번 맞춥니다.
+            sync_saved_orders(doc["items"])
             return
         stamp = now_iso()
         for item in interrupted:
@@ -1103,7 +1152,7 @@ def recover_interrupted_commands():
             for key in ("paused", "paused_at", "paused_where"):
                 item.pop(key, None)
         doc["updatedAt"] = stamp
-        write_json(QUEUE_FILE, doc)
+        save_queue_statuses(doc)
     add_log("command", "허브 재시작으로 중단", "이전 실행 작업 %d건 정리" % len(interrupted), ok=False)
 
 
@@ -1156,7 +1205,7 @@ def set_item_flag(iid, **flags):
                     new.pop("paused_at", None)
                 doc["items"][idx] = new
                 doc["updatedAt"] = now_iso()
-                write_json(QUEUE_FILE, doc)
+                save_queue_statuses(doc)
                 return new
     return None
 
@@ -1203,8 +1252,17 @@ def pause_item(iid, paused):
     return {"ok": True, "mode": "paused" if paused else "resumed", "item": new or cur}
 
 
+def order_from_command(item):
+    """화면에 보낼 지시 정보만 복사합니다. 실행 결과와 로그는 큐에 남깁니다."""
+    order = {key: item[key] for key in ("id", "text", "team", "who", "status", "step", "stepDate")
+             if key in item}
+    order.update(at=item["at"][11:16], origin="rep", run_kind=item.get("run_kind", ""),
+                 repo=item.get("repo", ""), loop=item.get("loop") or {})
+    return order
+
+
 def enqueue_command(text, team="auto", who="", source="api", kind="지시", ref="", item_id=None,
-                    run_kind="", repo="", loop=None):
+                    run_kind="", repo="", loop=None, step=None, step_date=None):
     """큐에 새 지시를 넣고 워커를 깨웁니다. 이미 열려 있는 큐 문서를 안전하게 다룹니다.
 
     run_kind 는 실행 유형(auto · coding · sync · doctor), repo 는 코딩 대상 저장소입니다.
@@ -1233,13 +1291,76 @@ def enqueue_command(text, team="auto", who="", source="api", kind="지시", ref=
             item["loop"] = cfg
     if ref:
         item["ref"] = ref[:80]
+    # 다른 탭과 휴대폰도 접수한 날짜의 같은 단계에만 태스크를 표시합니다.
+    if (type(step) is int and 1 <= step <= 5 and isinstance(step_date, str)
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", step_date)):
+        item.update(step=step, stepDate=step_date)
     with STATE_LOCK:
         doc = queue_doc()
         doc["items"] = ([item] + [i for i in doc["items"] if i.get("id") != item["id"]])[:RUNTIME_KEEP]
         doc["updatedAt"] = item["at"]
-        write_json(QUEUE_FILE, doc)
+        # 워커가 먼저 끝낸 지시를 다시 queued로 저장하지 않도록 접수와 기록을 묶습니다.
+        rt = None
+        if item["kind"] == "지시":
+            rt = load_runtime()
+            others = [o for o in rt["orders"] if isinstance(o, dict) and o.get("id") != item["id"]]
+            rt["orders"] = ([order_from_command(item)] + others)[:RUNTIME_KEEP]
+            rt["savedAt"] = item["at"]
+        save_queue_statuses(doc, rt)
     WAKE.set()
     return item
+
+
+def revise_commands(body):
+    """Validate the entire batch under the same lock as claim_next before publishing."""
+    import uuid
+    rows = body.get("rows") if isinstance(body,dict) else None
+    mode = body.get("mode") if rows else None
+    if mode not in ("create","edit") or not isinstance(rows,list) or not 1 <= len(rows) <= 20:
+        raise ValueError("한 번에 1~20건만 처리할 수 있습니다")
+    with STATE_LOCK:
+        doc = queue_doc()
+        rt = load_runtime()
+        index = {row["id"]: row for row in doc["items"]}
+        stamp = now_iso()
+        group = uuid.uuid4().hex[:12]
+        changed = {}
+        for row in rows:
+            if not isinstance(row,dict) or not isinstance(row.get("text"),str) or not 1 <= len(row["text"].strip()) <= 500:
+                raise ValueError("명령마다 1~500자로 입력해 주세요")
+            text = row["text"].strip()
+            if mode == "edit":
+                ident = row.get("id")
+                old = index.get(ident)
+                if not old or old["status"] != "queued" or old["text"] != row.get("original") or ident in changed:
+                    raise ValueError("이미 실행됐거나 바뀐 지시가 있어 전체 수정을 취소했습니다. 목록을 다시 확인해 주세요.")
+                old.update(text=text, editedAt=stamp)
+                changed[ident] = old
+            else:
+                repo = row.get("repo")
+                team = body.get("team","auto")
+                loop = normalize_loop_request(body.get("loop"))
+                if repo not in ("Jin","manmool","hyeonjang","mm-kakaobot") or team not in ["auto"] + TEAM_CHAIN or not loop:
+                    raise ValueError("대상 저장소와 팀, 루프 설정을 확인하세요")
+                ident = "c" + uuid.uuid4().hex[:16]
+                changed[ident] = dict(id=ident,at=stamp,text=text,team=team,who=TEAM_WHO.get(team,"자동"),
+                    source="revision",kind="수정",run_kind="coding",repo=repo,loop=loop,
+                    status="queued",attempts=0,batch=group)
+        if mode == "create":
+            new = list(reversed(list(changed.values())))
+            merged = new + doc["items"]
+            if any(r["status"] in ("queued","running") for r in merged[RUNTIME_KEEP:]):
+                raise ValueError("대기 중인 작업이 많아 새 지시를 받지 못했습니다")
+            doc["items"] = merged[:RUNTIME_KEEP]
+            rt["orders"] = ([order_from_command(r) for r in new] + rt["orders"])[:RUNTIME_KEEP]
+        else:
+            for order in rt["orders"]:
+                if order.get("id") in changed:
+                    order["text"] = changed[order["id"]]["text"]
+        doc["updatedAt"] = rt["savedAt"] = stamp
+        save_queue_statuses(doc, rt)
+    WAKE.set()
+    return list(changed.values())
 
 
 def claim_next():
@@ -1275,7 +1396,7 @@ def claim_next():
                 doc["items"][idx] = new
                 break
         doc["updatedAt"] = now_iso()
-        write_json(QUEUE_FILE, doc)
+        save_queue_statuses(doc)
         head["text"] = head.get("text") or ""
         return head
 
@@ -1317,7 +1438,7 @@ def queue_wait(iid, message):
                 else:
                     row.pop("heavyWait", None)
                 doc["updatedAt"] = now_iso()
-                write_json(QUEUE_FILE, doc)
+                save_queue_statuses(doc)
                 break
 
 
@@ -1336,7 +1457,7 @@ def recover_waiters():
                     row["status"] = "queued"
         if changed:
             doc["updatedAt"] = now_iso()
-            write_json(QUEUE_FILE, doc)
+            save_queue_statuses(doc)
 
 
 def run_command_action(item):
@@ -1541,7 +1662,7 @@ def finish_item(item):
                 doc["items"][idx] = new
                 break
         doc["updatedAt"] = now_iso()
-        write_json(QUEUE_FILE, doc)
+        save_queue_statuses(doc)
     with PAUSE_LOCK:
         PAUSE_EVENTS.pop(item.get("id") or "", None)
 
@@ -1567,7 +1688,7 @@ def cancel_item(iid):
                             "result_summary": "대기 중 취소 — 실행하지 않았습니다"})
                 doc["items"][idx] = new
                 doc["updatedAt"] = now_iso()
-                write_json(QUEUE_FILE, doc)
+                save_queue_statuses(doc)
                 add_log("command", "작업 취소 · 대기", tail(cur.get("text"), 80))
                 return {"ok": True, "mode": "canceled", "item": new}
             if st == "running":
@@ -1575,7 +1696,7 @@ def cancel_item(iid):
                 new["cancel_requested"] = True
                 doc["items"][idx] = new
                 doc["updatedAt"] = now_iso()
-                write_json(QUEUE_FILE, doc)
+                save_queue_statuses(doc)
                 add_log("command", "취소 요청 · 실행 중", tail(cur.get("text"), 80))
                 return {"ok": True, "mode": "cancel_requested", "item": new}
             return {"ok": False, "error": "not_cancelable",
@@ -1607,7 +1728,7 @@ def retry_item(iid):
                                "maxRounds": lp.get("maxRounds", 3)}
             doc["items"][idx] = new
             doc["updatedAt"] = now_iso()
-            write_json(QUEUE_FILE, doc)
+            save_queue_statuses(doc)
             add_log("command", "재실행 대기열에 넣음", tail(cur.get("text"), 80))
             WAKE.set()
             return {"ok": True, "item": new}
@@ -2414,6 +2535,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             refresh = (query.get("refresh") or [""])[0] == "1"
             report = account_usage(DATA / "t3.json", live=USAGE_LIVE, refresh=refresh)
             if ai_runner:
+                report["claudeApi"] = ai_runner.claude_meter.summary()
                 muse = ai_runner.resolve_agent("muse", wait=False)
                 status = "로그인 필요" if muse["reason"] == ai_runner.MUSE_LOGIN else muse["reason"] or "로그인됨"
                 report["accounts"].append({"provider": "muse", "label": "뮤즈", "status": status,
@@ -2424,6 +2546,9 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         if path == "/api/manmul" and method == "GET":
             return self._json(manmul_board.snapshot(
                 DATA, rooms.AGENT_NAME if rooms else {}, local=self._this_pc))
+
+        if path == "/api/claude-api-key":
+            return self._api_claude_api_key(method, parts)
         if path == "/api/health":
             return self._api_health()
         if path == "/api/keepawake" and method == "GET":
@@ -2444,6 +2569,13 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._api_live_agents()
         if path == "/api/agent-settings":
             return self._api_agent_settings(method)
+        if path == "/api/actions/revisions" and method == "POST":
+            if not self._this_pc:
+                return self._err(403, "local_only", "이 PC에서만 가능합니다")
+            try:
+                return self._json({"ok":True, "items": revise_commands(self._body())})
+            except (ValueError, TypeError, KeyError) as exc:
+                return self._err(400, "bad_revision", str(exc))
         if path == "/api/actions/command" and method == "POST":
             return self._api_command()
         if path.startswith("/api/actions/command/") and method == "POST":
@@ -2533,6 +2665,38 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             record_swallowed_error("routines.api", RuntimeError(type(e).__name__))
             return self._err(500, "server_error", "반복 예약을 처리하지 못했습니다")
 
+
+    def _api_claude_api_key(self, method, parts):
+        headers = {"Referrer-Policy": "no-referrer"}
+        if (not self._this_pc or self.server.server_address[0] != "127.0.0.1"
+                or parts.query):
+            return self._err(403, "local_only", "이 PC의 Jin 화면에서만 등록할 수 있습니다")
+        if method == "GET":
+            return self._send(200, claude_key_form.PAGE.encode("utf-8"), "text/html; charset=utf-8",
+                              {**headers, "Content-Security-Policy": claude_key_form.CSP})
+        if (self.headers.get_all("Origin", []) != ["http://" + self.headers.get("Host", "")]
+                or self.headers.get_all("Sec-Fetch-Site", []) != ["same-origin"]
+                or self.headers.get_content_type() != "application/json"):
+            return self._err(403, "local_only", "Jin의 키 등록 화면에서 다시 시도해 주세요")
+        try:
+            if not self._raw or len(self._raw) > 2048:
+                return self._err(400, "invalid_key", "키 형식을 확인해 주세요")
+            data = self._body()
+            key = data.get("key")
+            if set(data) != {"key"} or not isinstance(key, str) or not ai_runner.claude_api_credential.valid_api_key(key):
+                return self._err(400, "invalid_key", "키 형식을 확인해 주세요")
+            with STATE_LOCK:
+                store = ai_runner.claude_api_credential
+                if store.is_registered():
+                    return self._err(409, "already_registered", "이미 등록된 키가 있습니다")
+                if not store._save(key):
+                    return self._err(503, "save_failed", "Windows 자격 증명에 저장하지 못했습니다")
+            return self._send(200, b'{"ok":true}', "application/json; charset=utf-8", headers)
+        except (ValueError, TypeError, AttributeError, OSError):
+            return self._err(400, "invalid_key", "키를 등록하지 못했습니다")
+        finally:
+            self._raw = None
+
     def _api_phone_view(self, method):
         """휴대폰 보기 스위치 — 보기도 바꾸기도 이 PC 의 Jin 화면에서만 됩니다."""
         if not self._this_pc:
@@ -2601,6 +2765,7 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             "pickleDrive": (PICKLE_DRIVE.status(show_folder=this_pc) if PICKLE_DRIVE is not None else None),
             "watchdog": (WATCHDOG.status() if WATCHDOG is not None else None),
             "briefing": (BRIEFING.status() if BRIEFING is not None else None),
+            "briefingDisabledBy": company_config.briefing_disabled_by(),
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
                        "current": WORKER.current or ("routine" if ROUTINES.busy.is_set() else ""), "pollSec": WORKER_POLL},
             "scheduler": {"enabled": bool((rt.get("scheduler") or {}).get("enabled")),
@@ -2897,7 +3062,9 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
 
     def _api_runtime(self, method):
         if method == "GET":
-            rt = load_runtime()
+            with STATE_LOCK:
+                rt = load_runtime()
+                sync_order_statuses(rt["orders"], command_statuses(queue_doc()["items"]))
             return self._json({"ok": True, "runtime": rt,
                                "logs": (read_json(LOGS_FILE, {"logs": []}).get("logs") or [])[:8]})
         try:
@@ -2907,8 +3074,16 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
 
         with ROUTINES.lock, STATE_LOCK:
             rt = load_runtime()
+            statuses = command_statuses(queue_doc()["items"])
             if isinstance(body.get("orders"), list):
-                rt["orders"] = body["orders"][:RUNTIME_KEEP]
+                # 다른 탭의 예전 목록(최대 60건)이 서버에서 접수·수정한 지시를 지우지 않게 합니다.
+                saved = [o for o in rt["orders"] if isinstance(o, dict)
+                         and isinstance(o.get("id"), str) and o["id"] in statuses]
+                known = {o["id"] for o in saved}
+                incoming = [o for o in body["orders"] if isinstance(o, dict)
+                            and isinstance(o.get("id"), str) and o["id"] not in known]
+                rt["orders"] = (saved + incoming)[:RUNTIME_KEEP]
+            sync_order_statuses(rt["orders"], statuses)
             if isinstance(body.get("decisions"), list):
                 seen = {d.get("id") for d in rt["decisions"] if isinstance(d, dict)}
                 merged = [d for d in body["decisions"] if isinstance(d, dict) and d.get("id") not in seen]
@@ -2966,23 +3141,16 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         if run_kind not in ("auto", "coding", "sync", "doctor", "dry-run"):
             return self._err(400, "bad_kind", "kind 는 auto · coding · sync · doctor · dry-run 중 하나입니다")
         repo = str(body.get("repo") or "Jin").strip()
-        if repo not in ("Jin", "manmool", "hyeonjang"):
+        if repo not in ("Jin", "manmool", "hyeonjang", "mm-kakaobot"):
             return self._err(400, "bad_repo", "repo 는 Jin · manmool · hyeonjang 중 하나입니다")
         loop_cfg = normalize_loop_request(body.get("loop"))
         if body.get("loop") is not None and loop_cfg is None:
             return self._err(400, "bad_loop", "loop 는 {enabled, maxRounds(1~5)} 또는 true/false 입니다")
         item = enqueue_command(text, team=team, who=who,
                                source=str(body.get("source") or "ui")[:40], item_id=wanted_id,
-                               run_kind=run_kind, repo=repo, loop=loop_cfg)
-        with STATE_LOCK:
-            rt = load_runtime()
-            order = {"id": item["id"], "at": item["at"][11:16], "text": item["text"],
-                     "team": item["team"], "who": item["who"], "status": "queued", "origin": "rep",
-                     "run_kind": run_kind, "repo": repo, "loop": loop_cfg or {}}
-            rt["orders"] = ([order] + [o for o in rt["orders"] if o.get("id") != order["id"]])[:RUNTIME_KEEP]
-            rt["savedAt"] = item["at"]
-            write_json(RUNTIME_FILE, rt)
-            total = len(queue_doc().get("items") or [])
+                               run_kind=run_kind, repo=repo, loop=loop_cfg,
+                               step=body.get("step"), step_date=body.get("stepDate"))
+        total = len(queue_doc()["items"])
 
         add_log("command", "작업 지시 접수 · " + (item["who"] or item["team"]), item["text"])
         self._json({
@@ -3026,11 +3194,12 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
     def _api_queue(self):
         doc = queue_doc()
         all_items = doc.get("items") or []
-        # 폴링이 2.5초마다 오므로 최근 40건만 보냅니다 (통계는 전체로 계산).
+        # 2.5초마다 보내는 상세는 최근 40건으로 제한하고, 이전 지시는 팀별 큐에 필요한 상태만 보냅니다.
         items = all_items[:40]
         self._json({
             "ok": True,
             "items": items,
+            "olderStatuses": command_statuses(all_items[len(items):]),
             "truncated": max(0, len(all_items) - len(items)),
             "stats": queue_stats(all_items),
             "worker": {"alive": WORKER.is_alive(), "processed": WORKER.processed,
@@ -3293,6 +3462,12 @@ def main():
     # 포트 0은 바인딩할 때 OS가 빈 포트를 배정하므로 공유할 잠금 대상이 없다.
     if args.port == 0:
         return run_hub(args)
+    # 시작 프로그램으로 켜지면 PATH 에 codex 가 없습니다 — Codex 앱에 딸린 codex 를 찾아 PATH 에 붙입니다.
+    if ai_runner is not None:
+        try:
+            ai_runner.ensure_codex_on_path()
+        except Exception as e:                           # noqa: BLE001
+            record_swallowed_error("codex_path", e)
     with keeper.hub_lock(DATA, args.port) as acquired:
         if not acquired:
             keeper.log_result(DATA / "keeper.log", "duplicate-hub port=%d" % args.port)
@@ -3420,7 +3595,7 @@ def run_hub(args):
         threading.Thread(target=ROUTINES.run_forever, name="jin-routines", daemon=True).start()
         add_log("routines", "반복 예약 시작", "%d초 주기" % routines.POLL_SEC)
 
-    if BRIEFING is not None and not args.no_worker and not os.environ.get("JIN_BRIEFING_OFF"):
+    if BRIEFING is not None and not args.no_worker and not company_config.briefing_disabled_by():
         # 아침 · 저녁 브리핑 — 60초마다 시각을 보고, 루프 2 · 4단계 시각이 되면 카톡으로 한 번 보냅니다.
         def _bf_log(msg):
             add_log("briefing", "아침·저녁 브리핑 오류", msg, ok=False)

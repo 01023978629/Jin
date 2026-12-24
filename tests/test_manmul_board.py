@@ -25,6 +25,22 @@ class ManmulTests(unittest.TestCase):
                                       unknown=1, outstanding=1))
         self.assertNotIn("balance", board.contracts({"contracts": rows}, NOW.date(), False))
 
+    def test_paid_or_unknown_old_balance_due_is_not_overdue(self):
+        rows = [
+            dict(status="confirmed", amount=6000, paid=6000, balanceDue="2026-12-01"),
+            dict(status="confirmed", amount=6000, paid=7000, balanceDue="2026-12-01"),
+            dict(status="confirmed", amount=6000, paid=None, balanceDue="2026-12-01")]
+        result = board.contracts({"contracts": rows}, NOW.date(), True)
+        self.assertEqual(result, dict(balance=0, proposed=0, confirmed=3, unknown=1,
+                                      outstanding=0, overdue=0))
+
+    def test_bot_health_off_guide_before_paused(self):
+        s = dict(state="off", paused=True, found=True, label="꺼짐", reason="", roomsErr=0,
+                 rooms=0, heldNotices=0)
+        report = board.bot_health(s)
+        self.assertIn("실행 상태", report["guide"])
+        self.assertNotIn("일시 정지", report["guide"])
+
     def test_field_and_inquiries(self):
         j = dict(status="완료", date="2026-12-19", photos=1)
         d = board.field(dict(jobs={"a": j, "b": dict(j, status="취소"),
@@ -43,6 +59,18 @@ class ManmulTests(unittest.TestCase):
         self.assertEqual(report["count"], 1)
         self.assertEqual(report["items"], [dict(number=1, kind="기타", date="2026-12-19", linked=["블로그"], check=["당근"])])
         self.assertNotIn("private", str(report))
+
+    def test_publicity_line_follows_latest_date(self):
+        old = "| 2026-12-10 | 욕실 방수 | 블로그 | https://example.org/a | |\n"
+        new = "| 2026-12-18 | 욕실 방수 | 당근 | https://example.org/b | |\n"
+        pad = "| 2026-12-12 | 주방 배관 | 메타 | https://example.org/c | |\n"
+        text = HEADER + pad + old + new
+        report = board.publicity(text, NOW.date(), True)
+        item = report["items"][0]
+        self.assertEqual(item["date"], "2026-12-18")
+        self.assertEqual(item["line"], 4)
+        self.assertEqual(item["linked"], ["당근", "블로그"])
+        self.assertNotIn("line", board.publicity(text, NOW.date(), False)["items"][0])
 
     def test_drafts_are_not_publications(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -67,9 +95,10 @@ class ManmulTests(unittest.TestCase):
             p = root / "data"
             p.mkdir()
             (p / "docs.json").write_text("{", encoding="utf-8")
-            (p / "app_sites.json").write_text(json.dumps(dict(savedAt="2026-12-01", projects=[], schedule=[])))
+            (p / "app_sites.json").write_text(json.dumps(dict(savedAt="2026-12-01", projects=[], schedule=[])),
+                                              encoding="utf-8")
             (p / "contracts.json").write_text(json.dumps(dict(contracts=[
-                dict(status="confirmed", amount=12345678, paid=0, site="private")])))
+                dict(status="confirmed", amount=12345678, paid=0, site="private")])), encoding="utf-8")
             s = board.snapshot(p, {}, bot=root, journal=root / "missing", now=NOW, health=dict(
                 state="check", found=True, label="check", reason="카톡 숨김·잠김",
                 roomsErr=10, rooms=10, heldNotices=0, paused=False))

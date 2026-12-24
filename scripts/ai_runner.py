@@ -34,13 +34,12 @@ import argparse
 import codecs
 import io
 from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 import threading
 import json
 import os
 import re
-from contextlib import nullcontext
 import shutil
 import subprocess
 import sys
@@ -55,6 +54,10 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import heavy_queue
+import claude_api_credential
+import claude_meter
+import jin_api_gate
+import jin_switch
 
 try:
     from error_log import record_swallowed_error
@@ -73,9 +76,10 @@ RUNTIME_FILE = DATA / "runtime-state.json"
 REPO_PATHS_FILE = DATA / "repo-paths.json"
 
 KINDS = ("auto", "coding", "sync", "doctor", "cli")
-REPOS = ("Jin", "manmool", "hyeonjang")
+REPOS = ("Jin", "manmool", "hyeonjang", "mm-kakaobot")
 AGENT_ACCOUNTS = {
     "claude": {"label": "클로드", "cli": "claude", "home": ""},
+    "claude-api": {"label": "클로드 API (사용량 과금)", "cli": "claude", "home": ""},
     "codex":  {"label": "코덱스1", "cli": "codex", "home": ".codex"},
     "codex2": {"label": "코덱스2", "cli": "codex", "home": ".codex-2"},
     "codex3": {"label": "코덱스3", "cli": "codex", "home": ".codex-3"},
@@ -100,7 +104,8 @@ CLI_TIMEOUT_MIN = 60
 CLI_TIMEOUT_MAX = 3600
 CLI_TIMEOUT = CLI_TIMEOUT_DEFAULT   # 기존 이름과 호환
 CLI_DISABLED_MESSAGE = "실제 AI 실행이 꺼져 있어 CLI 를 부르지 않았습니다"
-CHECK_TIMEOUT = 60               # unittest discover
+CHECK_TIMEOUT = 900              # unittest discover — 새 PC 에서 1,008개가 3~7분 걸려 60초로는 늘 끊겼습니다
+                                 # JIN_CHECK_TIMEOUT(초, 60~3600)으로 바꿀 수 있습니다
 GIT_TIMEOUT = 20
 WORKTREE_BRANCH_PREFIX = "jin-ai/"
 WORKTREE_DIR_NAME = "jin-ai-worktrees"
@@ -325,7 +330,17 @@ def is_stall(rc, err):
     return rc == 124 and bool(re.fullmatch(r"멈춤 — [0-9]+분 동안 출력 없음", err))
 
 
+CLAUDE_API_STOP = "클로드 API 실행 실패"
+CLAUDE_API_NOT_READY = "클로드 API 시작 불가"
+
+
 def _stop_reason(rc, err):
+    if rc == 126 and err.startswith("구독 실행 중단"):
+        return "subscription_unavailable"
+    if rc == 126 and err.startswith(CLAUDE_API_NOT_READY):
+        return "claude_api_not_ready"
+    if rc == 125 and err.startswith(CLAUDE_API_STOP):
+        return "claude_api_failed"
     if is_stall(rc, err):
         return "cli_stall"
     if rc == 124 and re.fullmatch(r"[0-9]+초 제한을 넘겨 중단했습니다", err):
@@ -411,9 +426,14 @@ def _communicate_cli(p, prompt, timeout, stop, answer_limit, preserve_stdout=Fal
 
 
 def run_cmd(args, cwd, timeout=30, env=None, input_text=None, *, answer_limit=0, on_started=None,
-            preserve_stdout=False):
+            preserve_stdout=False, claude_api=False):
     t0 = time.time()
     e = dict(os.environ)
+    if claude_api:
+        # Do not inherit alternate auth providers, proxies configured via
+        # Claude variables, or a user/project Claude configuration directory.
+        e = {k: v for k, v in e.items() if not k.upper().startswith(
+            ("ANTHROPIC_", "CLAUDE_")) and k.upper() != "DISABLE_BARE"}
     e.update(env or {})
     p = None
     try:
@@ -671,6 +691,73 @@ def muse_reason(exe, wait=True):
             _muse_lock.wait()
 
 
+_CODEX_APP_DIR = {"added": ""}      # ensure_codex_on_path() 가 PATH 끝에 붙인 Codex 앱 폴더
+_CODEX_PACKAGES = (r"Software\Classes\Local Settings\Software\Microsoft\Windows"
+                   r"\CurrentVersion\AppModel\Repository\Packages")
+
+
+def codex_app_dir() -> str:
+    """Codex 앱(Microsoft Store)에 딸린 codex.exe 가 있는 폴더 — 윈도우에서만, 없으면 빈 글.
+
+    앱 버전마다 설치 폴더 이름이 바뀌므로 사용자 레지스트리의 패키지 목록에서 가장 높은 버전을 고릅니다."""
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+    except ImportError:
+        return ""
+    found = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CODEX_PACKAGES) as root:
+            for i in range(4096):
+                try:
+                    name = winreg.EnumKey(root, i)
+                except OSError:
+                    break
+                if not name.startswith("OpenAI.Codex_"):
+                    continue
+                try:
+                    with winreg.OpenKey(root, name) as sub:
+                        folder = winreg.QueryValueEx(sub, "PackageRootFolder")[0]
+                    version = tuple(int(x) for x in name.split("_")[1].split("."))
+                except (OSError, ValueError, IndexError):
+                    continue
+                exe = Path(folder) / "app" / "resources" / "codex.exe"
+                try:
+                    if exe.is_file():
+                        found.append((version, str(exe.parent)))
+                except OSError:
+                    continue
+    except OSError:
+        return ""
+    return max(found)[1] if found else ""
+
+
+def ensure_codex_on_path(refresh=False) -> str:
+    """PATH 에 codex 가 없으면 Codex 앱 폴더를 PATH 끝에 붙이고, 찾은 codex 경로(없으면 빈 글)를 돌려줍니다.
+
+    Jin 이 Codex 앱 안에서 켜지면 앱의 PATH 를 물려받아 codex 를 찾지만, 로그인 때 시작 프로그램으로
+    켜지면 PATH 에 없어 코덱스 팀이 모두 'codex CLI 를 찾지 못했습니다' 로 멈췄습니다.
+    따로 설치한 codex 가 PATH 에 있으면 그것이 먼저입니다. JIN_CODEX_APP_PATH=0 이면 하지 않습니다.
+    refresh=True 는 앱이 업데이트돼 예전에 붙인 폴더가 사라졌을 때 새 폴더로 바꿉니다."""
+    if os.environ.get("JIN_CODEX_APP_PATH") == "0":
+        return shutil.which("codex") or ""
+    old = _CODEX_APP_DIR["added"]
+    if refresh and old:
+        parts = os.environ.get("PATH", "").split(os.pathsep)
+        os.environ["PATH"] = os.pathsep.join(p for p in parts if p != old)
+        _CODEX_APP_DIR["added"] = ""
+    exe = shutil.which("codex")
+    if exe:
+        return exe
+    folder = codex_app_dir()
+    if not folder:
+        return ""
+    os.environ["PATH"] = os.environ.get("PATH", "").rstrip(os.pathsep) + os.pathsep + folder
+    _CODEX_APP_DIR["added"] = folder
+    return shutil.which("codex") or ""
+
+
 def resolve_agent(account, *, wait=True) -> dict:
     account = _account_id(account)
     config = AGENT_ACCOUNTS[account]
@@ -691,8 +778,14 @@ def resolve_agent(account, *, wait=True) -> dict:
         agent["ready"] = not agent["reason"]
         return agent
     agent["exe"] = shutil.which(cli) or ""
+    if not agent["exe"] and cli == "codex" and _CODEX_APP_DIR["added"]:
+        # 서버가 붙여 둔 Codex 앱 폴더가 앱 업데이트로 사라졌으면 새 폴더로 바꿉니다.
+        agent["exe"] = ensure_codex_on_path(refresh=True)
     if not agent["exe"]:
         agent["reason"] = "%s CLI 를 찾지 못했습니다" % cli
+        return agent
+    if account == "claude-api" and not claude_api_credential.is_registered():
+        agent["reason"] = "클로드 API 키를 Windows 자격 증명 관리자에 등록하세요"
         return agent
     if config["home"]:
         home = agent_home_root() / config["home"]
@@ -709,10 +802,38 @@ def resolve_agent(account, *, wait=True) -> dict:
     return agent
 
 
+def cli_env(agent) -> dict:
+    """현재 계정의 CLI에만 넘길 환경 변수. Jin의 PATH는 바꾸지 않습니다."""
+    env = {"CI": "1", "NO_COLOR": "1", **agent["env"]}
+    if os.name != "nt" or agent["cli"] != "codex":
+        return env
+
+    # Store판 pwsh는 코덱스의 unelevated 샌드박스에서 시작되지 않습니다.
+    # 별칭 또는 패키지 경로가 있으면 PowerShell 7도 빼서 Windows PowerShell 5.1을 쓰게 합니다.
+    parts = env.get("PATH", os.environ.get("PATH", "")).split(os.pathsep)
+    store, ps7 = set(), set()
+    for entry in parts:
+        folder = Path(entry.strip().strip('"'))
+        name, parent = folder.name.lower(), folder.parent.name.lower()
+        if name == "windowsapps" or (parent == "windowsapps" and name.startswith("microsoft.powershell_")):
+            if os.path.isfile(folder / "pwsh.exe"):
+                store.add(entry)
+        elif parent == "powershell" and name == "7":
+            ps7.add(entry)
+    if store:
+        env["PATH"] = os.pathsep.join(p for p in parts if p not in store and p not in ps7)
+    return env
+
+
 def cli_args(agent, workdir) -> list:
     exe = agent["exe"]
     if agent["cli"] == "claude":
         args = [exe, "-p"]
+        if agent.get("account") == "claude-api":
+            # Bare print mode uses the explicit API key, not session OAuth.
+            # Only file-editing tools: a shell or plugin could inherit the key.
+            args += ["--model", claude_meter.MODEL, "--bare", "--permission-mode", "acceptEdits", "--setting-sources=", "--disable-slash-commands", "--tools", "Read,Edit,Write,Grep,Glob",
+                     "--strict-mcp-config", "--no-session-persistence", "--disallowed-tools", "mcp__*"]
     else:
         args = [exe, "exec", "--cd", str(workdir), "--sandbox", "workspace-write", "--color", "never", "-"]
     # 프롬프트는 cmd /c 를 지나지 않도록 표준 입력으로 넘깁니다.
@@ -874,6 +995,61 @@ def _pycache_env():
         return {"PYTHONDONTWRITEBYTECODE": "1"}
 
 
+def _check_timeout():
+    """검토 단계 unittest 제한 시간(초). JIN_CHECK_TIMEOUT 이 있으면 60~3600 사이로 씁니다."""
+    try:
+        value = int(os.environ.get("JIN_CHECK_TIMEOUT") or CHECK_TIMEOUT)
+    except ValueError:
+        value = CHECK_TIMEOUT
+    return max(60, min(3600, value))
+
+
+def _test_python():
+    """unittest 를 돌릴 파이썬과 덧붙일 환경 변수.
+
+    윈도우 venv 의 python.exe 는 바탕 파이썬을 자식으로 한 번 더 띄우는 런처라, 테스트가 띄운
+    시험 서버의 PID 가 어긋나 'PID 불일치' 오류가 수십 건 납니다. 그래서 venv 의 바탕 파이썬을 쓰고,
+    venv 에 깔린 패키지는 PYTHONPATH 로 이어 줍니다.
+    pythonw.exe 로 시작하면 테스트의 자식 프로세스가 출력 통로를 상속하지 못할 수 있어
+    같은 폴더의 콘솔용 python.exe 를 우선합니다."""
+    if os.name != "nt":
+        return sys.executable, {}
+    exe = sys.executable
+    extra = {}
+    base = getattr(sys, "_base_executable", "")
+    if sys.prefix != sys.base_prefix and base and Path(base).is_file():
+        exe = base
+        site = Path(sys.prefix) / "Lib" / "site-packages"
+        if site.is_dir():
+            extra["PYTHONPATH"] = os.pathsep.join(p for p in (str(site), os.environ.get("PYTHONPATH", "")) if p)
+    if Path(exe).name.lower() == "pythonw.exe":
+        console = Path(exe).with_name("python.exe")
+        if console.is_file():
+            exe = str(console)
+    return exe, extra
+
+
+def _review_node():
+    """검토용 node와 unittest가 같은 실행 파일을 찾도록 덧붙일 환경 변수."""
+    node = shutil.which("node")
+    if node or os.name != "nt":
+        return node, {}
+
+    try:
+        exe = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe"
+    except RuntimeError:  # 사용자 홈을 알 수 없어도 앱 폴더는 확인합니다.
+        exe = None
+    if exe is None or not os.path.isfile(exe):
+        folder = codex_app_dir()
+        if not folder:
+            return None, {}
+        exe = Path(folder) / "cua_node/bin/node.exe"
+        if not os.path.isfile(exe):
+            return None, {}
+    path = os.environ.get("PATH", "").rstrip(os.pathsep)
+    return str(exe), {"PATH": os.pathsep.join(p for p in (path, str(exe.parent)) if p)}
+
+
 def _python_files(path):
     skip = {".git", "sources", "__pycache__", "node_modules", ".venv", "venv", "tests"}
     out = []
@@ -916,9 +1092,50 @@ def _git_snapshot(path):
 
 
 # ── 라운드 루프 : 1 · 만들기 ────────────────────────────────────────────────
+def paid_run(path, prompt, timeout, room=False):
+    status = claude_meter.summary()
+    blocked = status.get("blocked") if status else "크레딧 확인 필요"
+    if blocked:
+        return 125, "", CLAUDE_API_STOP + " · " + blocked, 0
+    agent = resolve_agent("claude-api")
+    key = claude_api_credential.read_api_key() if agent["ready"] else None
+    if not key:
+        return 126, "", CLAUDE_API_NOT_READY, 0
+    args = cli_args(agent, path)
+    if room:
+        args[args.index("--tools")+1] = ""
+    with jin_api_gate.relay(key) as gate:
+        env = {"CI":"1", "NO_COLOR":"1", "ANTHROPIC_API_KEY":gate.token,
+               "ANTHROPIC_BASE_URL":"http://127.0.0.1:%d" % gate.server_port,
+               "DISABLE_PROMPT_CACHING":"1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1",
+               "CLAUDE_CODE_MAX_OUTPUT_TOKENS":"8192", "NO_PROXY":"127.0.0.1,localhost"}
+        rc,out,err,ms = run_cmd(args,path,timeout=timeout,input_text=prompt,env=env,claude_api=True)
+        if gate.error or not gate.finished or rc:
+            return 125, "", CLAUDE_API_STOP + " · " + (gate.error or "호출 중단 또는 응답 미확인"), ms
+        return rc, out.replace(gate.token,"[redacted]").replace(key,"[redacted]"), "", ms
+
+
+def masked_skip_reasons(skipped, path):
+    """만들기와 작업방 기록에 남길 계정별 준비 실패 사유입니다."""
+    return {name: mask_text(mask_repo_paths(reason, path)) for name, reason in skipped.items()}
+
+
+def subscription_note(hits, skipped):
+    """교대 사유를 구분하고, 유료 경로 앞에는 실제 한도 소진 계정을 표시합니다."""
+    parts = []
+    if skipped:
+        parts.append("준비 안 됨")
+        for name, reason in skipped.items():
+            label = AGENT_ACCOUNTS[name]["label"]
+            parts.append(reason if reason.startswith(label) else "[%s] %s" % (label, reason))
+    if hits:
+        parts.append("한도 소진 · " + " → ".join(hits))
+    return " · ".join(parts)
+
+
 def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None, allow_live=False,
                account="none", cli_timeout=CLI_TIMEOUT_DEFAULT, cli_slot=nullcontext):
-    """1 · 만들기 — 허용되고 배정된 계정이 준비되면 CLI 를 부르고, 아니면 점검 대상을 준비합니다.
+    """1 · 만들기 — 실행이 허용되면 배정된 구독 계정부터 준비된 계정을 찾습니다.
 
     allow_live 는 설정 화면의 '실제 AI 실행 허용'(기본 꺼짐)입니다. 꺼져 있으면 CLI 를 부르지 않아
     구독 사용량을 쓰지 않습니다 (테스트 · 자동 루프에서 모르게 실행되는 일을 막습니다)."""
@@ -931,27 +1148,69 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
     cli_name = ""
     mode = "local-check"
     rc = 0
+    hits, skipped = [], {}
+    handoff = ""
     agent = resolve_agent(account) if allow_live and account != "muse" else None
-    if agent and agent["ready"] and agent.get("cli"):
-        mode = "live-cli"
-        cli_name = agent["cli"]
+    if agent and (account in jin_switch.SUBS or (agent["ready"] and agent.get("cli"))):
         prompt = _loop_prompt(text, repo, round_no, prev_issues)
-        with cli_slot():
-            rc, out, err, ms = run_cmd(cli_args(agent, path), path, timeout=timeout,
-                                       env={"CI": "1", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", **agent["env"]},
-                                       input_text=prompt)
+        last_agent = None
+        # 처음 실행할 때만 자리를 얻고, 교대 중에는 같은 자리를 유지합니다.
+        with ExitStack() as stack:
+            def invoke(active):
+                nonlocal last_agent
+                if last_agent is None:
+                    stack.enter_context(cli_slot())
+                last_agent = active
+                _call_pause(pause_check, "계정 전환 확인")
+                env = {"PYTHONDONTWRITEBYTECODE": "1", **cli_env(active)}
+                return run_cmd(cli_args(active, path), path, timeout=timeout, env=env, input_text=prompt)
+
+            def api():
+                if last_agent is None:
+                    stack.enter_context(cli_slot())
+                _call_pause(pause_check, "API 예산 확인")
+                return paid_run(path, prompt, timeout)
+
+            if account in jin_switch.SUBS:
+                account, result, hits, skipped = jin_switch.choose(
+                    account, resolve_agent, invoke, api, first_agent=agent)
+                label = AGENT_ACCOUNTS[account]["label"]
+                skipped = masked_skip_reasons(skipped, path)
+                if hits or skipped:
+                    note = subscription_note(hits, skipped)
+                    if account not in skipped and account not in hits:
+                        handoff = note + " → "
+                        note = handoff + (account if hits else label)
+                    stdout_parts.append(note)
+                rc, out, err, ms = result
+                if account in skipped:
+                    err = "구독 실행 중단 · " + skipped[account] + " · API 미사용"
+                elif account in hits:
+                    rc, err = 126, "구독 실행 중단 · " + label + " 한도 소진 · API 미사용"
+                elif rc and account != "claude-api" and not _stop_reason(rc, err):
+                    rc, err = 126, "구독 실행 중단 · " + label + " 로그인 또는 실행 오류 · API 미사용"
+            elif account == "claude-api":
+                rc, out, err, ms = api()
+            else:
+                rc, out, err, ms = invoke(agent)
         # CLI 출력에 로그인 경로가 있어도 실행 기록에는 남기지 않습니다.
-        home = agent["env"].get("CODEX_HOME")
+        home = last_agent["env"].get("CODEX_HOME") if last_agent else None
         if home:
             pattern = re.compile(r"[\\/]".join(map(re.escape, re.split(r"[\\/]", home))),
                                  re.IGNORECASE if os.name == "nt" else 0)
             out = pattern.sub("<home>", out)
             err = pattern.sub("<home>", err)
         out, err = tail(mask_text(mask_repo_paths(out, path))), tail(mask_text(mask_repo_paths(err, path)))
-        stdout_parts.append("[%s 비대화형 실행 · 라운드 %d] %s\n%s" % (
-            cli_name, round_no, "성공" if rc == 0 else "종료코드 %d" % rc, out))
+        if account not in skipped:
+            mode = "live-cli"
+            cli_name = AGENT_ACCOUNTS[account]["cli"]
+            stdout_parts.append("[%s 비대화형 실행 · 라운드 %d] %s\n%s" % (
+                cli_name, round_no, "성공" if rc == 0 else "종료코드 %d" % rc, out))
         if err:
             stderr_parts.append(err)
+    elif agent and account == "claude-api":
+        rc = 126
+        stderr_parts.append(CLAUDE_API_NOT_READY + " · " + agent["reason"])
     else:
         stdout_parts.append("[%s] %s" % (label, agent["reason"]) if agent else CLI_DISABLED_MESSAGE)
     snap = _git_snapshot(path)
@@ -961,11 +1220,11 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
             repo, len(py_files)))
     if snap.get("log"):
         stdout_parts.append("[최근 커밋]\n" + snap["log"])
-    if mode == "live-cli" and _stop_reason(rc, err):
-        summary = err
+    if _stop_reason(rc, "\n\n".join(stderr_parts)):
+        summary = "\n\n".join(stderr_parts)
     elif mode == "live-cli":
         summary = "만들기 · %s(%s) · %s · %.1f초" % (
-            label, cli_name, "성공" if rc == 0 else "종료코드 %d" % rc, ms / 1000)
+            handoff + label, cli_name, "성공" if rc == 0 else "종료코드 %d" % rc, ms / 1000)
     else:
         summary = "만들기 · local-check · 점검 대상 %d개 파일 · %s" % (
             len(py_files), ("변경 %d개" % len(snap["changed"])) if snap["changed"] else "변경 없음(clean)")
@@ -976,6 +1235,8 @@ def _make_pass(path, repo, text, round_no=1, prev_issues=None, pause_check=None,
         "mode": mode,
         "account": account,
         "accountLabel": label,
+        "hits": hits,
+        "skipped": skipped,
         "cli": cli_name,
         "timeoutSec": timeout,
         "exitCode": rc,
@@ -1129,11 +1390,13 @@ def _review_pass(path, repo):
         add_issue("문법", "%s — Python 문법 오류" % rel, msg, rel)
 
     # 2) 테스트 (unittest 실제 실행)
+    node, node_env = _review_node()
     tests_total, tests_passed, tests_ok = 0, 0, True
     if (path / "tests").is_dir():
+        test_py, test_env = _test_python()
         rc, out, err, ms = run_cmd(
-            [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
-            path, timeout=CHECK_TIMEOUT, env=env_py)
+            [test_py, "-m", "unittest", "discover", "-s", "tests", "-q"],
+            path, timeout=_check_timeout(), env={**env_py, **test_env, **node_env})
         text_all = (out or "") + "\n" + (err or "")
         m = re.search(r"Ran (\d+) test", text_all)
         tests_total = int(m.group(1)) if m else 0
@@ -1189,11 +1452,10 @@ def _review_pass(path, repo):
     # 5) JS 문법 (node --check 가 있으면 실제 파싱, 없으면 간이 구조 검사)
     js_files = [p for p in (path / "app.js", path / "data" / "boot.js",
                             path / "data" / "mock-state.js") if p.is_file()]
-    node = shutil.which("node")
     js_bad = []
     if js_files and node:
         for p in js_files:
-            rc, out, err, _ms = run_cmd([node, "--check", str(p)], path, timeout=30)
+            rc, out, err, _ms = run_cmd([node, "--check", str(p)], path, timeout=30, env=node_env)
             if rc != 0:
                 js_bad.append((p.name, tail(err or out, 160)))
         label = "JS 문법(node --check)"
@@ -1276,7 +1538,7 @@ def _stopped_result(make, cfg, rounds, started):
             "status": "stopped", "statusLabel": reason, "stoppedReason": code,
             "verdict": "stopped", "rounds": rounds, "rules": cfg["rules"], "approval": None,
             "summary": reason, "durationMs": round((time.time() - started) * 1000)}
-    return {"ok": False, "mode": "t3-loop" if cfg["enabled"] else "live-cli", "exit_code": 124,
+    return {"ok": False, "mode": "t3-loop" if cfg["enabled"] else "live-cli", "exit_code": make["exitCode"],
             "summary": reason, "stderr": reason, "loop": loop, "detail": {"cli": make["cli"]},
             "git_status": make["gitStatus"], "diff_stat": make["diffStat"]}
 
@@ -1667,7 +1929,7 @@ def run(kind="auto", repo="Jin", text="", queue_id="", executor="", executor_who
         "summary": "",
         "detail": {},
         "loop": {},
-        "note": "표준 라이브러리만 사용 · 외부 게시/푸시/결제 없음 · 민감정보 마스킹",
+        "note": "표준 라이브러리만 사용 · 외부 게시/푸시 없음 · 구독 소진 시 API 비용 발생 가능 · 민감정보 마스킹",
     }
     try:
         if is_app_account(account):

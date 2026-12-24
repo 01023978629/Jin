@@ -3,7 +3,7 @@
 코덱스 계정은 두 곳에서 읽습니다.
 - 실시간: `codex app-server` 의 account/rateLimits/read — 코덱스 앱이 보여 주는 그 값입니다(한도는 쓰지 않습니다).
   5분마다 한 번만 묻고, 화면의 [새로 확인]은 바로 묻습니다.
-- 기록: ~/.codex*/sessions 의 rollout 기록 — 마지막으로 CLI 가 돈 때의 값과, '한도에 닿음' 오류입니다.
+- 기록: ~/.codex*/sessions 의 rollout 기록 — auth.json 갱신 이후의 수치와 '한도에 닿음' 오류입니다.
 둘 가운데 더 늦게 본 값을 쓰고, 어느 쪽 값인지(source)와 본 때(checkedAt)를 함께 돌려줍니다.
 """
 
@@ -26,23 +26,30 @@ LIVE_TTL = 300                # 실시간 값을 다시 묻는 간격(초)
 LIVE_TIMEOUT = 40             # 계정 하나를 묻는 데 기다리는 시간(초) — app-server 가 뜨는 데 10~20초
 STALE_HOURS = 6               # 이보다 오래된 기록은 화면에 '오래됨'
 NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
-LIMIT_RE = re.compile(r"try again at ([A-Z][a-z]{2})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}):(\d{2}) ?([AP]M)",
-                      re.IGNORECASE)
+LIMIT_RE = re.compile(r"try again at (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? )?"
+                      r"(\d{1,2}):(\d{2}) ?([ap]m)\b", re.IGNORECASE)
 MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun",
                                       "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
 
 
-def limit_reset_at(message):
-    """'… try again at Dec 19th, 2026 10:54 PM.' → 그 시각(KST). 코덱스는 이 PC 의 시각으로 적습니다."""
+def limit_reset_at(message, stamp=None):
+    """날짜 없는 'try again at 8:53 PM'은 조회일이 아니라 오류가 발생한 한국 시각 기준입니다."""
     m = LIMIT_RE.search(message or "")
-    if not m:
+    if not m or not 1 <= int(m.group(4)) <= 12:
         return None
-    month = MONTHS.get(m.group(1).lower()[:3])
     hour = int(m.group(4)) % 12 + (12 if m.group(6).upper() == "PM" else 0)
     try:
-        return datetime(int(m.group(3)), month, int(m.group(2)), hour, int(m.group(5)), tzinfo=KST)
-    except (TypeError, ValueError):
+        minute = int(m.group(5))
+        if m.group(1):
+            month = MONTHS[m.group(1).lower()]
+            return datetime(int(m.group(3)), month, int(m.group(2)), hour, minute, tzinfo=KST)
+        if stamp is not None:
+            local = stamp.astimezone(KST).replace(second=0, microsecond=0)
+            reset = local.replace(hour=hour, minute=minute)
+            return reset if reset >= local else reset + timedelta(days=1)
+    except (KeyError, ValueError, OverflowError):
         return None
+    return None
 
 
 def _limit_hit(event):
@@ -58,7 +65,19 @@ def _limit_hit(event):
     return None
 
 
-def rate_windows(home, now):
+def _auth_mtime(home):
+    """rollout에는 계정 ID가 없습니다. 로그인 파일은 내용 없이 변경 시각만 봅니다."""
+    try:
+        return (home / "auth.json").stat().st_mtime_ns
+    except OSError:
+        return None                                    # 로그아웃·교체 중에는 이전 기록을 숨깁니다
+
+
+def _log_usage(home, now, auth_mtime):
+    """창별 마지막 수치와, 어느 창인지 확인할 수 없는 한도 오류를 구분합니다."""
+    if auth_mtime is None:
+        return [], None
+    cutoff = auth_mtime / 1_000_000_000
     root = home / "sessions"
     paths = []
     hit = None                                         # 가장 최근의 '한도에 닿음' (본 때, 풀리는 때)
@@ -80,20 +99,7 @@ def rate_windows(home, now):
                         event = json.loads(line)
                     except ValueError:
                         continue
-                    message = _limit_hit(event)
-                    if message is not None:
-                        try:
-                            stamp = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
-                        except (KeyError, ValueError, TypeError, AttributeError):
-                            continue
-                        if stamp.tzinfo is None:
-                            stamp = stamp.replace(tzinfo=timezone.utc)
-                        if hit is None or stamp > hit[0]:
-                            hit = (stamp, limit_reset_at(message))
-                        continue
-                    payload = event.get("payload")
-                    limits = payload.get("rate_limits") if isinstance(payload, dict) else None
-                    if not isinstance(limits, dict):
+                    if not isinstance(event, dict):
                         continue
                     try:
                         stamp = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
@@ -101,6 +107,18 @@ def rate_windows(home, now):
                         continue
                     if stamp.tzinfo is None:
                         stamp = stamp.replace(tzinfo=timezone.utc)
+                    # 로그인 전부터 쓰던 파일에 새 줄이 추가될 수 있어 각 이벤트를 비교합니다.
+                    if stamp.timestamp() < cutoff:
+                        continue
+                    message = _limit_hit(event)
+                    if message is not None:
+                        if hit is None or stamp > hit[0]:
+                            hit = (stamp, limit_reset_at(message, stamp))
+                        continue
+                    payload = event.get("payload")
+                    limits = payload.get("rate_limits") if isinstance(payload, dict) else None
+                    if not isinstance(limits, dict) or (limits.get("limit_id") or "codex") != "codex":
+                        continue
                     for name in ("primary", "secondary"):
                         window = limits.get(name)
                         if not isinstance(window, dict):
@@ -108,14 +126,13 @@ def rate_windows(home, now):
                         pct, reset = window.get("used_percent"), window.get("resets_at")
                         if type(pct) not in (int, float) or not 0 <= pct <= 100:
                             continue
-                        key = (limits.get("limit_id") or "codex", name)
-                        if key not in latest or stamp > latest[key][0]:
+                        if name not in latest or stamp > latest[name][0]:
                             minutes = window.get("window_minutes")
-                            latest[key] = (stamp, pct, reset, minutes)
+                            latest[name] = (stamp, pct, reset, minutes)
         except OSError:
             continue
     windows = []
-    for (_, name), (stamp, pct, reset, minutes) in latest.items():
+    for name, (stamp, pct, reset, minutes) in latest.items():
         if type(reset) in (float, int):
             try:
                 reset_at = datetime.fromtimestamp(reset, KST)
@@ -132,28 +149,30 @@ def rate_windows(home, now):
             "observedAt": stamp.astimezone(KST).isoformat(timespec="seconds"),
             "source": "log",
         })
-    if hit is not None:
-        _apply_limit_hit(windows, hit, now)
-    return sorted(windows, key=lambda window: (window["minutes"] or 0, window["kind"]))
+    unknown = None
+    if hit is not None and all(row[0] < hit[0] for row in latest.values()):
+        unknown = _apply_limit_hit(windows, hit, now)
+    return sorted(windows, key=lambda window: (window["minutes"] or 0, window["kind"])), unknown
+
+
+def rate_windows(home, now):
+    """확인된 창만 반환합니다. 창을 모르는 오류는 account_usage에서 따로 표시합니다."""
+    return _log_usage(home, now, _auth_mtime(home))[0]
 
 
 def _apply_limit_hit(windows, hit, now):
-    """마지막 rate_limits 기록보다 뒤에 '한도에 닿음' 오류가 있으면 그 창을 100% 로 둡니다.
-
-    한도에 닿은 계정은 rate_limits 칸이 비어(null) 오니, 이것이 없으면 닿기 전의 옛 % 가 그대로 남습니다."""
+    """오류 문구는 분까지만 나옵니다. 정확히 한 창과 일치할 때만 그 창을 갱신합니다."""
     stamp, reset_at = hit
-    observed = stamp.astimezone(KST).isoformat(timespec="seconds")
-    if any(window["observedAt"] > observed for window in windows):
-        return                                         # 그 뒤에 새 기록이 있으면 그쪽이 맞습니다
-    if reset_at is not None and reset_at <= now:
-        return                                         # 이미 풀렸습니다
-    kind = "secondary" if reset_at is None or reset_at - stamp > timedelta(hours=6) else "primary"
-    target = next((window for window in windows if window["kind"] == kind), None)
-    if target is None:
-        target = {"kind": kind, "minutes": 10080 if kind == "secondary" else 300}
-        windows.append(target)
-    target.update({"usedPct": 100, "expired": False, "limitReached": True, "observedAt": observed, "source": "log",
-                   "resetsAt": reset_at.isoformat(timespec="seconds") if reset_at else target.get("resetsAt")})
+    if reset_at is None:
+        return hit
+    matches = [w for w in windows if w["resetsAt"] and
+               datetime.fromisoformat(w["resetsAt"]).replace(second=0) == reset_at]
+    if len(matches) != 1:
+        return hit if reset_at > now else None
+    # 문구에서 빠진 초는 rate_limits에 남아 있습니다.
+    if not matches[0]["expired"]:
+        matches[0].update({"usedPct": 100, "limitReached": True,
+                           "observedAt": stamp.astimezone(KST).isoformat(timespec="seconds")})
 
 
 # ── 실시간(코덱스 app-server) ─────────────────────────────────────────────────
@@ -258,8 +277,8 @@ def read_live_limits(home, now, timeout=LIVE_TIMEOUT, exe=None):
                 continue
             if isinstance(msg, dict) and msg.get("id") == want:
                 if "error" in msg:
-                    err = msg["error"]
-                    raise LiveError(str(err.get("message") if isinstance(err, dict) else err)[:120])
+                    # 서버의 오류 원문에 로그인 정보가 들어 있을 수 있습니다.
+                    raise LiveError("codex app-server 에서 한도를 확인하지 못했습니다")
                 return msg.get("result")
 
     threading.Thread(target=pump, daemon=True, name="jin-usage-pump").start()
@@ -288,6 +307,18 @@ class LiveCodexUsage:
         self.errors = {}                               # 계정 → 마지막 실패 글
         self.tried = {}                                # 계정 → 마지막으로 물은 때(clock)
         self.running = {}                              # 계정 → 묻는 중인 스레드
+        self.logins = {}                               # 계정 → 홈과 로그인 파일 변경 시각
+
+    def _check_login(self, provider, home):
+        login = (home, _auth_mtime(home))
+        if self.logins.get(provider) == login:
+            return True
+        self.logins[provider] = login
+        self.data.pop(provider, None)
+        self.errors.pop(provider, None)
+        self.tried.pop(provider, None)
+        self.running.pop(provider, None)
+        return False
 
     def _refresh(self, provider, home):
         try:
@@ -298,6 +329,8 @@ class LiveCodexUsage:
         except Exception as e:                         # noqa: BLE001 — 화면에는 짧게만
             got, error = None, type(e).__name__
         with self.lock:
+            if self.running.get(provider) is not threading.current_thread() or not self._check_login(provider, home):
+                return                                 # 로그인 전에 시작한 조회의 뒤늦은 응답
             if got is not None:
                 self.data[provider] = got
                 self.errors.pop(provider, None)
@@ -307,25 +340,25 @@ class LiveCodexUsage:
 
     def lookup(self, homes, force=False, wait=0.0):
         """homes = [(계정, 폴더)…]. 오래됐거나 force 면 새로 묻고, wait 초까지 기다립니다."""
-        started = []
         with self.lock:
             now = self.clock()
             for provider, home in homes:
+                self._check_login(provider, home)
                 due = force or provider not in self.tried or now - self.tried[provider] >= self.ttl
                 if due and provider not in self.running:
                     worker = threading.Thread(target=self._refresh, args=(provider, home), daemon=True,
                                               name="jin-usage-" + provider)
                     self.running[provider] = worker
                     self.tried[provider] = now
-                    started.append(worker)
+                    worker.start()
             waiting = [self.running[p] for p, _ in homes if p in self.running]
-        for worker in started:
-            worker.start()
         if wait > 0:
             deadline = time.monotonic() + wait
             for worker in waiting:
                 worker.join(max(0.0, deadline - time.monotonic()))
         with self.lock:
+            for provider, home in homes:
+                self._check_login(provider, home)
             return {p: {"live": self.data.get(p), "error": self.errors.get(p, ""), "busy": p in self.running}
                     for p, _ in homes}
 
@@ -466,27 +499,40 @@ def account_usage(t3_config, now=None, live=None, refresh=False):
     """live = LiveCodexUsage(실시간 값을 함께 볼 때). refresh 면 실시간 값을 바로 새로 묻고 기다립니다."""
     now = now or datetime.now(KST)
     homes = [(provider, Path.home() / folder) for provider, folder in ACCOUNTS.items()]
+    logins = {provider: _auth_mtime(home) for provider, home in homes}
     snapshot = live.lookup(homes, force=refresh, wait=LIVE_TIMEOUT + 5 if refresh else 0) if live else {}
     accounts = []
     for number, (provider, home) in enumerate(homes, start=1):
         try:
-            windows = rate_windows(home, now)
+            windows, unknown = _log_usage(home, now, logins[provider])
         except OSError:
-            windows = []
-        source = "log" if windows else "none"
-        reached = any(window.get("limitReached") and not window["expired"] for window in windows)
+            windows, unknown = [], None
         state = snapshot.get(provider) or {}
+        if logins[provider] != _auth_mtime(home):
+            windows, unknown, state = [], None, {}       # 조회 도중 계정이 바뀌었습니다
+        source = "log" if windows or unknown else "none"
+        checked = unknown[0].astimezone(KST).isoformat(timespec="seconds") if unknown else _newest(windows)
+        reached = bool(unknown) or any(w.get("limitReached") and not w["expired"] for w in windows)
         got = state.get("live")
-        if got and got["windows"] and (_newest(got["windows"]) or "") >= (_newest(windows) or ""):
-            windows = [dict(window, expired=window["expired"] or (
-                window["resetsAt"] is not None and datetime.fromisoformat(window["resetsAt"]) <= now))
-                for window in got["windows"]]
-            source, reached = "live", got["limitReached"]
+        live_checked = _newest(got["windows"]) if got else None
+        if live_checked and live_checked >= (checked or ""):
+            source, checked, unknown = "live", live_checked, None
+            windows = [dict(window) for window in got["windows"]]
+            reached = got["limitReached"]
+            # 캐시가 유효한 5분 사이에도 한도 창은 초기화될 수 있습니다.
+            for window in windows:
+                if window["resetsAt"] and datetime.fromisoformat(window["resetsAt"]) <= now:
+                    window["expired"] = True
+                    window.pop("limitReached", None)
+            if any(w.get("limitReached") for w in got["windows"]):
+                reached = any(w.get("limitReached") for w in windows)
         active = [window["usedPct"] for window in windows if not window["expired"]]
-        checked = _newest(windows)
         entry = {"provider": provider, "label": "코덱스%d" % number, "windows": windows,
-                 "usedPct": max(active, default=None), "source": source, "checkedAt": checked,
+                 "usedPct": None if unknown else max(active, default=None), "source": source, "checkedAt": checked,
                  "stale": bool(checked) and _stale(checked, now), "limitReached": bool(reached)}
+        if unknown:
+            entry["limitWindowUnknown"] = True
+            entry["limitResetsAt"] = unknown[1].isoformat(timespec="seconds") if unknown[1] else None
         if live is not None:
             entry["liveError"] = state.get("error", "") if source != "live" else ""
             entry["liveBusy"] = bool(state.get("busy"))

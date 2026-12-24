@@ -173,14 +173,12 @@ class LimitSwitchUnitTest(test_ux_flow.UnitBase):
 
     @patch.object(server.HEAVY, "memory", lambda: (50, 50))  # 시험 PC의 메모리 대기 제외
     def test_switch_off_is_logged(self):
-        item = {"id": "c1", "text": "기록만", "executor_who": "클로드",
+        item = {"id": "c1", "text": "기록만", "run_kind": "dry-run", "executor_who": "클로드",
                 "handoff": {"from": "lead", "fromWho": "클로드", "to": "lead", "toWho": "클로드",
                             "fromPct": 90, "toPct": 90, "threshold": 70, "switchOff": True}}
         server.write_json(server.QUEUE_FILE, {"schema": "jin-command-queue/1", "items": [dict(item, status="running")]})
-        try:
-            server.finish_item(item)
-        except Exception:                                 # noqa: BLE001 — 실행기는 이 시험의 대상이 아닙니다
-            pass
+        self.assertTrue(server.finish_item(item))
+        self.assertEqual(server.queue_doc()["items"][0]["mode"], "dry-run")
         logs = server.read_json(server.LOGS_FILE, {"logs": []}).get("logs") or []
         titles = [str(x.get("message") or "") for x in logs]
         self.assertTrue(any("한도 교대 꺼짐" in t for t in titles), titles)
