@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from rooms import RoomStore, RoomError
 from build_live_state import checks_of
+from linked_prs import advance, observations
 
 REPO = "01023978629/Jin"
 MERGED = "2026-01-02T03:04:05Z"
@@ -127,3 +128,58 @@ class LinkedPrTest(unittest.TestCase):
         event, = self.poll(state="MERGED", mergedAt=MERGED)
         self.assertEqual("fail", event["pr"]["from"])
         self.assertEqual("merged", event["pr"]["to"])
+
+    def test_invalid_repo_and_non_positive_pr_numbers(self):
+        bad_repos = {"": {"prs": [{"number": 7, "state": "OPEN", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}]},
+                     "bad": {"prs": [{"number": 7, "state": "OPEN", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}]},
+                     "owner/..": {"prs": [{"number": 7, "state": "OPEN", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}]},
+                     123: {"prs": [{"number": 7, "state": "OPEN", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}]}}
+        self.assertEqual({}, observations({"repos": bad_repos}))
+        for number in (0, -1, True, "7", None):
+            self.assertEqual({}, observations({"repos": {REPO: {"prs": [{"number": number, "state": "OPEN", "statusCheckRollup": []}]}}}))
+        trimmed = observations({"repos": {f" {REPO} ": {"observedAt": " 2026-01-01T00:00:01z ",
+                                                         "prs": [{"number": 7, "state": " open ",
+                                                                  "statusCheckRollup": [{"conclusion": "SUCCESS"}]}]}}})
+        self.assertEqual(("pass", None, "2026-01-01T00:00:01z"), trimmed[(REPO.lower(), 7)])
+
+    def test_duplicate_pr_entries_keep_highest_severity(self):
+        obs = observations({"repos": {REPO: {"observedAt": "2026-01-01T00:00:01Z", "prs": [
+            {"number": 7, "state": "OPEN", "statusCheckRollup": [{"conclusion": "SUCCESS"}]},
+            {"number": 7, "state": "OPEN", "statusCheckRollup": [{"conclusion": "FAILURE"}]},
+            {"number": 8, "state": "MERGED", "mergedAt": "   "},
+            {"number": 8, "state": "MERGED", "mergedAt": MERGED},
+            {"number": 8, "state": "OPEN", "statusCheckRollup": [{"conclusion": "SUCCESS"}]},
+        ]}}})
+        self.assertEqual("fail", obs[(REPO.lower(), 7)][0])
+        self.assertEqual(("merged", MERGED), obs[(REPO.lower(), 8)][:2])
+
+    def test_malformed_status_check_rollup_does_not_crash(self):
+        obs = observations({"repos": {REPO: {"observedAt": "2026-01-01T00:00:01Z", "prs": [
+            {"number": 7, "state": "OPEN", "statusCheckRollup": [None, {"conclusion": 123}, {"status": []}]},
+        ]}}})
+        self.assertEqual("pending", obs[(REPO.lower(), 7)][0])
+
+    def test_advance_guards_invalid_link_state_and_missing_keys(self):
+        self.assertIsNone(advance(None, "fail", None, "2026-01-01T00:00:01Z"))
+        self.assertIsNone(advance({}, "unknown", None, "2026-01-01T00:00:01Z"))
+        link = {"ciState": "pass", "observedAt": "2026-01-01T00:00:00z", "url": "javascript:alert(1)"}
+        event = advance(link, "fail", None, "2026-01-01T00:00:01z")
+        self.assertEqual("ci.regression", event["kind"])
+        self.assertEqual("", event["url"])
+        self.assertEqual("", event["repo"])
+
+    def test_advance_backfills_blank_merged_at(self):
+        link = {"repo": REPO, "number": "7", "url": f"https://github.com/{REPO}/pull/7",
+                "ciState": "merged", "mergedAt": "   "}
+        self.assertIsNone(advance(link, "merged", MERGED, "2026-01-02T03:04:06Z"))
+        self.assertEqual(MERGED, link["mergedAt"])
+
+    def test_cp949_and_lone_surrogate_safety(self):
+        link = {"repo": f"{REPO}\ud800", "number": "7",
+                "url": f"https://github.com/{REPO}/pull/7\x00",
+                "ciState": "pass", "observedAt": "2026-01-01T00:00:00Z"}
+        event = advance(link, "fail", None, "2026-01-01T00:00:01Z")
+        self.assertNotIn("\x00", event["url"])
+        self.assertNotIn("\ud800", event["repo"])
+        event["text"].encode("utf-8")
+        f"{REPO}#7 · CI 통과 → 실패".encode("cp949")
