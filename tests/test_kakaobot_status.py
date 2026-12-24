@@ -554,7 +554,7 @@ class DefensiveInputTest(unittest.TestCase):
                 mock.patch.object(Path, "is_file", bad_is_file):
             s = kakaobot_status.summarize(self.base)
         self.assertEqual(set(s), CONTRACT_KEYS)
-        self.assertFalse(s["paused"])
+        self.assertTrue(s["paused"])
         self.assertEqual((s["state"], s["label"]),
                          ("off", "상태 파일 없음 · 꺼져 있거나 아직 한 번도 켜지지 않음"))
 

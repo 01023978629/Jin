@@ -85,11 +85,11 @@ def _parse_iso(text):
 
 
 def _pause_active(path, now):
-    """pause.json 이 있고 until 이 아직 안 지났으면 멈춤 (until 을 못 읽으면 멈춤으로 봅니다)."""
+    """pause.json 이 있고 until 이 아직 안 지났으면 멈춤 (pause.json 확인이나 until 해석을 못 하면 멈춤으로 봅니다)."""
     try:
         exists = path.exists()
     except OSError:
-        return False
+        return True
     if not exists:
         return False
     doc = _read_json(path)
