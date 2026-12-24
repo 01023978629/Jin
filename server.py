@@ -32,6 +32,7 @@ Python 3 하나로 바로 뜹니다.
   · GET/POST /api/phone-view  휴대폰 보기(같은 와이파이의 휴대폰에서 화면 보기) 상태 · 켜기/끄기 — 이 PC 화면에서만
   · GET/POST /api/watchdog    멈춘 작업방 · 연결 오류 자동 감시 상태 · 설정 · 지금 한 번 점검 (계획 2차)
   · GET/POST /api/briefing    아침 · 저녁 자동 브리핑 — 최근 브리핑 · 지금 만들기 · 설정 (계획 3차)
+  · GET/POST /api/fast-mode   ⚡ 고속 모드 — 켜면 24시 자동 루프를 1·3·5분 같은 짧은 간격으로 반복
 
 휴대폰 보기 — 같은 와이파이의 휴대폰에서 Jin 화면을 봅니다 (보기 전용)
   · 이 PC 의 Jin 화면 설정에서 스위치를 켜면 '포트 + 1'(기본 8766)에 보기 전용 문이 하나 더 열립니다.
@@ -126,6 +127,7 @@ def live_file():
     카톡봇 상태 같은 이 PC 만의 값이 공개 저장소로 올라가지 않습니다."""
     return LIVE_LOCAL if LIVE_LOCAL.is_file() else LIVE_REPO
 RUNTIME_FILE = DATA / "runtime-state.json"
+FAST_MODE_FILE = DATA / "fast-mode.json"       # ⚡ 고속 모드 설정 (이 PC 전용 · Git 제외)
 QUEUE_FILE = DATA / "command-queue.json"
 LOGS_FILE = DATA / "server-logs.json"
 AI_RUNS_DIR = DATA / "ai-runs"
@@ -171,6 +173,7 @@ import muse_review
 from build_live_state import TEAMS
 import keeper
 import routines
+import fast_mode
 import manmul_board
 import manmul_paths
 from account_usage import LiveCodexUsage, account_usage, read_live_limits, LiveError
@@ -294,7 +297,8 @@ DENY_NAMES = {"attach.local.json", "attach.local.json.tmp", "worker.lock", ".liv
               "droidpod.json", "droidpod-inbox.json",                   # 휴대폰 공기계 토큰 · 받은 알림(손님 글)
               "pickle-drive.json",                                     # 드라이브 폴더 경로(이 PC 의 절대 경로)
               "watchdog.json", "watchdog-state.json",                     # 감시 설정 · 마지막 점검 기록
-              "briefing.json", "briefing-state.json", "routines.local.json", "routine-state.local.json"}                    # 브리핑 설정 · 보낸 기록 · 미리보기
+              "briefing.json", "briefing-state.json", "routines.local.json", "routine-state.local.json",
+              "fast-mode.json", "fast-mode.json.tmp"}                   # 브리핑 설정 · 보낸 기록 · 미리보기 · 고속 모드 설정(임시 파일 포함)
 
 
 def static_blocked(parts):
@@ -350,6 +354,8 @@ STOP = threading.Event()        # 서버 종료 신호
 WAKE = threading.Event()        # 새 지시 · 재실행으로 워커를 깨우는 신호
 CYCLE_LOCK = threading.Lock()   # 24시 사이클은 한 번에 하나
 SCHED_STATE = {"running": False, "last": None}
+QUIET_CYCLE = threading.local()         # 고속 모드의 사이 사이클 — 성공 기록을 남기지 않습니다
+FULL_CYCLE = {"at": None}               # 기록 · 백업까지 한 마지막 사이클(monotonic)
 DOCTOR_CACHE = {"at": 0.0, "doc": None}
 
 # v5.6 — 실행 중인 루프 일시정지 (작업 id → threading.Event, set 이면 멈춤)
@@ -505,6 +511,8 @@ def add_log(kind, message, detail="", ok=True, ms=None):
     entry = {"at": now_iso(), "kind": kind, "message": message, "detail": detail, "ok": bool(ok)}
     if ms is not None:
         entry["ms"] = int(ms)
+    if ok and getattr(QUIET_CYCLE, "on", False):
+        return entry                        # 고속 모드의 잦은 성공 기록이 다른 기록 200줄을 밀어내지 않게
     with STATE_LOCK:
         doc = read_json(LOGS_FILE, {"schema": "jin-server-logs/1", "logs": []})
         logs = doc.get("logs") if isinstance(doc.get("logs"), list) else []
@@ -1759,6 +1767,33 @@ def scheduler_state():
     }
 
 
+def fast_mode_state():
+    """⚡ 고속 모드 설정과 지금 적용되는 루프 반복 간격 — 화면이 그대로 그립니다."""
+    rt = load_runtime()
+    sch = normalize_scheduler(rt.get("scheduler"))
+    cfg = fast_mode.read(FAST_MODE_FILE)
+    normal = fast_mode.normal_interval_sec(sch)
+    effective = fast_mode.effective_interval_sec(sch, cfg)
+    return {
+        "ok": True,
+        "enabled": cfg["enabled"],
+        "interval_sec": cfg["interval_sec"],
+        "interval_label": fast_mode.interval_label(cfg["interval_sec"]),
+        "presets": list(fast_mode.PRESETS_SEC),
+        "min_sec": fast_mode.MIN_INTERVAL_SEC,
+        "max_sec": fast_mode.MAX_INTERVAL_SEC,
+        "loop_interval_sec": normal,
+        "loop_interval_min": normal // 60,
+        "loop_interval_label": fast_mode.interval_label(normal),
+        "effective_interval_sec": effective,
+        "effective_interval_label": fast_mode.interval_label(effective),
+        "scheduler_enabled": sch["enabled"],
+        "nextAt": sch.get("nextAt", ""),
+        "updatedAt": cfg.get("updatedAt", ""),
+        "at": now_iso(),
+    }
+
+
 def automatic_backup(only_if_due=False):
     """CYCLE_LOCK 안에서 호출합니다. 별도 프로세스인 doctor와 실패 표시를 공유합니다."""
     data = RUNTIME_FILE.parent
@@ -1808,6 +1843,13 @@ def run_cycle(reason="auto"):
         return {"ok": False, "error": "cycle_running", "message": "이미 사이클이 돌고 있습니다"}
     SCHED_STATE["running"] = True
     t0 = time.time()
+    # 고속 모드에서는 동기화만 자주 하고, 백업과 성공 기록은 원래 주기에 한 번만 남깁니다.
+    # 1분마다 백업하면 일주일에 1만 개가 쌓입니다. 실패는 언제나 기록합니다.
+    normal = fast_mode.normal_interval_sec(normalize_scheduler(load_runtime().get("scheduler")))
+    QUIET_CYCLE.on = (reason == "auto" and fast_mode.read(FAST_MODE_FILE)["enabled"]
+                      and FULL_CYCLE["at"] is not None and time.monotonic() - FULL_CYCLE["at"] < normal)
+    if not QUIET_CYCLE.on:
+        FULL_CYCLE["at"] = time.monotonic()
     add_log("loop", "24시 루프 사이클 시작 · " + ("자동" if reason == "auto" else "수동"),
             "원천 동기화 + 지금 단계 점검")
     result = {"sync": None, "stage": None}
@@ -1854,7 +1896,8 @@ def run_cycle(reason="auto"):
             latest = load_runtime()
             sch = normalize_scheduler(latest.get("scheduler"))
             sch["lastCycleAt"] = cycle["at"]
-            sch["nextAt"] = ((now + timedelta(minutes=sch["sync_interval_min"])).isoformat(timespec="seconds")
+            fast = fast_mode.read(FAST_MODE_FILE)
+            sch["nextAt"] = (fast_mode.next_at(now, sch, fast).isoformat(timespec="seconds")
                              if sch["enabled"] else "")
             sch["cycles"] = int(sch.get("cycles") or 0) + 1
             sch["lastCycle"] = cycle
@@ -1862,7 +1905,7 @@ def run_cycle(reason="auto"):
             write_json(RUNTIME_FILE, latest)
         # 30분마다 도는 이 사이클에서 런타임 상태를 자동 백업합니다 (계획 12차).
         # 백업은 실패해도 사이클을 멈추지 않고 /api/health errors 에 남깁니다.
-        if jin_backup is not None:
+        if jin_backup is not None and not QUIET_CYCLE.on:
             result["backup"] = automatic_backup()
         add_log("loop", "24시 루프 사이클 종료", "다음 %s" % (sch["nextAt"][11:16] or "—"),
                 ok=cycle["ok"], ms=cycle["ms"])
@@ -1871,6 +1914,7 @@ def run_cycle(reason="auto"):
                 "sync": ({k: sync_doc.get(k) for k in ("ok", "fallback", "message", "reason")}
                          if sync_doc else None)}
     finally:
+        QUIET_CYCLE.on = False
         SCHED_STATE["running"] = False
         CYCLE_LOCK.release()
 
@@ -1936,9 +1980,17 @@ class LoopScheduler(threading.Thread):
             if not sch["enabled"]:
                 return
             now = datetime.now(KST)
+            fast = fast_mode.read(FAST_MODE_FILE)
+            interval = fast_mode.effective_interval_sec(sch, fast)
             next_at = parse_iso(sch.get("nextAt"))
             if next_at is None:
-                sch["nextAt"] = (now + timedelta(minutes=sch["sync_interval_min"])).isoformat(timespec="seconds")
+                sch["nextAt"] = (now + timedelta(seconds=interval)).isoformat(timespec="seconds")
+                rt["scheduler"] = sch
+                write_json(RUNTIME_FILE, rt)
+                return
+            # ⚡ 고속 모드가 켜져 있는데 다음 실행이 더 먼 장래로 잡혀 있으면 지금부터 짧은 간격으로 당깁니다.
+            if fast.get("enabled") and next_at > now + timedelta(seconds=interval):
+                sch["nextAt"] = (now + timedelta(seconds=interval)).isoformat(timespec="seconds")
                 rt["scheduler"] = sch
                 write_json(RUNTIME_FILE, rt)
                 return
@@ -2480,6 +2532,27 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             record_swallowed_error("http_post", e)
             self._err(500, "server_error", "서버에서 예상하지 못한 오류가 났습니다")
 
+    def do_PUT(self):
+        self._route_unsupported("PUT")
+
+    def do_DELETE(self):
+        self._route_unsupported("DELETE")
+
+    def do_PATCH(self):
+        self._route_unsupported("PATCH")
+
+    def do_OPTIONS(self):
+        self._route_unsupported("OPTIONS")
+
+    def _route_unsupported(self, method):
+        """GET · HEAD · POST 외의 요청 방식 — 본문을 읽지 않고 405 로 거절합니다(연결은 끊습니다)."""
+        try:
+            self._route(method)
+        except Exception as e:                           # noqa: BLE001
+            traceback.print_exc()
+            record_swallowed_error("http_" + method.lower(), e)
+            self._err(500, "server_error", "서버에서 예상하지 못한 오류가 났습니다")
+
     def _route(self, method):
         parts = urlsplit(self.path)
         path = unquote(parts.path)
@@ -2499,6 +2572,11 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         if blocked:
             self.close_connection = True
             return self._err(*blocked)
+        if method not in ("GET", "HEAD", "POST"):
+            # PUT · DELETE · PATCH · OPTIONS 는 받지 않습니다 — 본문을 읽지 않고 연결을 끊어
+            # 남은 본문이 다음 요청(keep-alive)을 망치지 않게 합니다.
+            self.close_connection = True
+            return self._err(405, "method_not_allowed", "GET 또는 POST 로 불러 주세요")
         self._this_pc = self._is_this_pc(method, path)
         if method == "POST" and not self._this_pc:
             # 다른 기기(같은 와이파이의 휴대폰 등)는 보기만 됩니다 — 지시 · 승인 · 설정 · 동기화까지 전부.
@@ -2592,6 +2670,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
             return self._api_run_detail(path)
         if path == "/api/scheduler":
             return self._api_scheduler(method)
+        if path == "/api/fast-mode":
+            return self._api_fast_mode(method)
         if path == "/api/doctor":
             return self._api_doctor()
         if path == "/api/logs":
@@ -3253,7 +3333,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                     sch["enabled"] = body["enabled"]
                     changed.append("24시 자동 루프 " + ("켬" if body["enabled"] else "껐음"))
                     if body["enabled"]:
-                        sch["nextAt"] = (datetime.now(KST) + timedelta(minutes=sch["sync_interval_min"])).isoformat(timespec="seconds")
+                        fast = fast_mode.read(FAST_MODE_FILE)
+                        sch["nextAt"] = fast_mode.next_at(datetime.now(KST), sch, fast).isoformat(timespec="seconds")
             if body.get("sync_interval_min") is not None:
                 try:
                     v = max(5, min(720, int(body["sync_interval_min"])))
@@ -3262,7 +3343,8 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
                 if v != sch["sync_interval_min"]:
                     sch["sync_interval_min"] = v
                     changed.append("주기 %d분" % v)
-                sch["nextAt"] = (datetime.now(KST) + timedelta(minutes=v)).isoformat(timespec="seconds")
+                fast = fast_mode.read(FAST_MODE_FILE)
+                sch["nextAt"] = fast_mode.next_at(datetime.now(KST), sch, fast).isoformat(timespec="seconds")
             if isinstance(body.get("auto_stage_check"), bool):
                 if sch["auto_stage_check"] != body["auto_stage_check"]:
                     sch["auto_stage_check"] = body["auto_stage_check"]
@@ -3283,6 +3365,41 @@ class Handler(ResponseMixin, BaseHTTPRequestHandler):
         out = scheduler_state()
         out["changed"] = changed
         out["runNow"] = cycle
+        return self._json(out)
+
+    def _api_fast_mode(self, method):
+        """⚡ 고속 모드 — 보기는 어디서나, 바꾸기는 이 PC 의 Jin 화면에서만(POST 는 _route 가 먼저 막습니다)."""
+        if method == "GET":
+            return self._json(fast_mode_state())
+        if method != "POST":
+            return self._err(405, "method_not_allowed", "GET 또는 POST 로 불러 주세요")
+        try:
+            body = self._body()
+        except ValueError as e:
+            return self._err(400, "invalid_body", str(e))
+        with STATE_LOCK:
+            current = fast_mode.read(FAST_MODE_FILE)
+            try:
+                updated, changed = fast_mode.apply_update(current, body)
+            except ValueError as e:
+                return self._err(400, "bad_fast_mode", str(e), {"fastMode": fast_mode_state()})
+            rescheduled = (current["enabled"] != updated["enabled"]
+                           or (updated["enabled"] and current["interval_sec"] != updated["interval_sec"]))
+            fast_mode.write(FAST_MODE_FILE, updated)
+            if rescheduled:
+                rt = load_runtime()
+                sch = normalize_scheduler(rt.get("scheduler"))
+                if sch["enabled"]:
+                    # 다음 실행 시각을 새 간격으로 다시 잡습니다 — 끄면 원래(일반) 주기로 돌아갑니다.
+                    sch["nextAt"] = fast_mode.next_at(datetime.now(KST), sch, updated).isoformat(timespec="seconds")
+                    rt["scheduler"] = sch
+                    write_json(RUNTIME_FILE, rt)
+        if changed:
+            detail = ("⚡ %s마다 반복" % fast_mode.interval_label(updated["interval_sec"])
+                      if updated["enabled"] else "일반 주기로 복귀")
+            add_log("loop", "고속 모드 설정 · " + " · ".join(changed), detail)
+        out = fast_mode_state()
+        out["changed"] = changed
         return self._json(out)
 
     def _save_manmul_folder(self):
