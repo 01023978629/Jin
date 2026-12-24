@@ -1,0 +1,4 @@
+# FastAPI 업무 연동 브리지 (docs/FASTAPI_BRIDGE.md) — 선택 설치
+# 없어도 scripts/bridge_fastapi.py 는 표준 라이브러리 서버 · 최소 ASGI 앱으로 동작합니다.
+fastapi>=0.110
+uvicorn>=0.29
