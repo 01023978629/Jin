@@ -2135,35 +2135,42 @@
     if (BK.state !== 'server') return '';
     var doc = BK.museReview;
     if (!doc) return '<section class="card" id="muse-review">뮤즈 코드 검토 · 확인 중</section>';
-    var cfg = doc.museReview;
+    var cfg = doc.museReview || {};
     var disabled = viewOnly() || BK.museSaving ? ' disabled' : '';
     var login = doc.login;
     var account = ((BK.health.ai || {}).accounts || []).find(function (a) { return a.id === 'muse'; });
     if (login === '미확인' && account) login = account.ready ? '로그인됨' : account.reason;
+    var daysLeft = Number(doc.daysLeft) || 0;
+    var today = Number(doc.today) || 0;
+    var dailyMax = Number(cfg.dailyMax) || 0;
+    var status = esc(doc.status) + (doc.notice ? ' · ' + esc(doc.notice) : '');
     return '<section class="card" id="muse-review">' +
       '<div class="card-head"><h2>' + icon('shield') + '뮤즈 코드 검토</h2>' +
-      '<span class="sub">' + esc(doc.status) + '</span></div>' +
-      '<div class="rule-row"><span class="set-body"><strong>7일 뒤 꺼짐 (남은 ' + doc.daysLeft + '일)</strong>' +
+      '<span class="sub">' + status + '</span></div>' +
+      '<div class="rule-row"><span class="set-body"><strong>7일 뒤 꺼짐 (남은 ' + esc(daysLeft) + '일)</strong>' +
       '<small>Jin PR · CI 통과 후 읽기 전용 · ' + esc(login) + '</small></span>' +
-      '<button class="switch" role="switch" aria-label="뮤즈 코드 검토" aria-checked="' + cfg.enabled +
+      '<button class="switch" role="switch" aria-label="뮤즈 코드 검토" aria-checked="' + (cfg.enabled === true) +
       '" data-act="muse-toggle"' + disabled + '></button></div>' +
-      '<label class="rule-row"><span class="set-body"><strong>오늘 ' + doc.today + ' / ' + cfg.dailyMax +
+      '<label class="rule-row"><span class="set-body"><strong>오늘 ' + esc(today) + ' / ' + esc(dailyMax) +
       '회</strong><small>' + (viewOnly() ? '보기 전용 · 원문은 PC에서 확인' : '유료 · 실제 AI 실행 허용 필요') +
       '</small></span><select class="sb-select" aria-label="뮤즈 하루 상한" data-act="muse-max"' + disabled + '>' +
       [1, 2, 3, 4, 5].map(function (n) {
-        return '<option value="' + n + '"' + (cfg.dailyMax === n ? ' selected' : '') + '>하루 ' + n + '회</option>';
+        return '<option value="' + n + '"' + (dailyMax === n ? ' selected' : '') + '>하루 ' + n + '회</option>';
       }).join('') + '</select></label>' +
-      doc.pending.map(function (j) { return '<p class="order-hint">#' + j.number + ' · ' + esc(j.status) + '</p>'; }).join('') +
-      (doc.recent.map(function (j) {
-        var label = '#' + j.number + ' · ' + esc(j.sha.slice(0, 12)) +
-          (j.count == null ? ' · 원문 확인' : j.count === 0 ? ' · 지적 없음' : ' · 지적 ' + j.count + '건');
+      (doc.pending || []).map(function (j) {
+        return '<p class="order-hint">#' + esc(Number(j.number) || 0) + ' · ' + esc(j.status) + '</p>';
+      }).join('') +
+      ((doc.recent || []).map(function (j) {
+        var count = j.count == null ? null : Number(j.count);
+        var label = '#' + esc(Number(j.number) || 0) + ' · ' + esc(String(j.sha || '').slice(0, 12)) +
+          (count == null || isNaN(count) ? ' · 원문 확인' : count === 0 ? ' · 지적 없음' : ' · 지적 ' + esc(count) + '건');
         return j.text ? '<details><summary>' + label + '</summary><pre>' + esc(j.text) + '</pre></details>' :
           '<p class="order-hint">' + label + '</p>';
       }).join('') || '<p class="order-hint">아직 검토 결과가 없습니다.</p>') + '</section>';
   }
 
   function loadMuseReview(patch) {
-    if (BK.museSaving || (patch && viewOnly())) return;
+    if (BK.state !== 'server' || BK.museSaving || (patch && viewOnly())) return;
     BK.museAt = Date.now();
     var seq = BK.museSeq = (BK.museSeq || 0) + 1;
     BK.museSaving = !!patch;
@@ -2783,7 +2790,10 @@
   /* 렌더 뒤 실제 폭을 재서 손보는 일들 */
   function afterRender(tab) {
     if (tab === 'manmul') refreshManmul(false);
-    if (tab === 'settings') loadAtlas(false);
+    if (tab === 'settings') {
+      loadAtlas(false);
+      if (!BK.museAt || Date.now() - BK.museAt >= 30000) loadMuseReview();
+    }
     if (tab === 'team') layoutShiftPins();
     if (tab === 'rooms') roomsAfterRender();
   }
@@ -4286,6 +4296,10 @@
     watchdogAt: 0,
     briefingBusy: false,
     briefingAt: 0,
+    museReview: null,       /* GET /api/muse-review 결과 (PC 설정 카드) */
+    museAt: 0,              /* 마지막으로 뮤즈 검토 상태를 읽은 시각 — 0 이면 아직 읽지 않음 */
+    museSaving: false,
+    museSeq: 0,
     liveAt: '',             /* /api/queue 가 알려 준 LIVE 파일 도장 — 바뀌면 화면이 새 데이터를 다시 읽습니다 */
     livePending: false,
     liveBusy: false,
@@ -4953,7 +4967,7 @@
       if (ui.tab === 'manmul') refreshManmul(false);
       bkLoadQueue();
       bkRenderRoutines();
-      if (ui.tab === 'settings' && Date.now() - BK.museAt >= 30000) loadMuseReview();
+      if (ui.tab === 'settings' && (!BK.museAt || Date.now() - BK.museAt >= 30000)) loadMuseReview();
       if (Date.now() - BK.routinesAt >= 30000) bkLoadRoutines();
       if (Date.now() - BK.accountUsageAt >= 30000) bkLoadAccountUsage();
       if (Date.now() - BK.watchdogAt >= 30000) bkLoadWatchdog();
