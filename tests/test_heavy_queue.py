@@ -70,3 +70,79 @@ class HeavyTest(unittest.TestCase):
         self.assertEqual(doctor.check_heavy({"heavy": stats})["status"], "warn")
         stats["waiting"] = 0
         self.assertEqual(doctor.check_heavy({"heavy": stats})["status"], "ok")
+
+    def test_valid_and_normalize_edge_cases(self):
+        self.assertFalse(heavy_queue.valid("unknownKey", 10))
+        self.assertFalse(heavy_queue.valid("heavyMax", True))
+        self.assertFalse(heavy_queue.valid("heavyMax", 1.5))
+        self.assertFalse(heavy_queue.valid("heavyMax", 0))
+        self.assertFalse(heavy_queue.valid("heavyMax", 1441))
+        self.assertTrue(heavy_queue.valid("heavyMax", 1))
+        self.assertTrue(heavy_queue.valid("heavyMinFreePct", 0))
+        self.assertTrue(heavy_queue.valid("heavyMaxCommitPct", 100))
+        self.assertFalse(heavy_queue.valid("heavyMinFreePct", -1))
+        self.assertFalse(heavy_queue.valid("heavyMaxCommitPct", 101))
+
+        self.assertEqual(heavy_queue.normalize(None), heavy_queue.DEFAULTS)
+        self.assertEqual(heavy_queue.normalize(["bad"]), heavy_queue.DEFAULTS)
+        self.assertEqual(
+            heavy_queue.normalize({"heavyMax": 4, "heavyMinFreePct": "bad", "heavyWaitMin": True}),
+            dict(heavy_queue.DEFAULTS, heavyMax=4),
+        )
+
+    def test_wait_false_raises_without_reporting(self):
+        self.memory.return_value = (1, 98)
+        messages = []
+        with self.assertRaises(heavy_queue.WaitExpired):
+            with self.gate.slot(report=messages.append, wait=False):
+                self.fail()
+        self.assertEqual(messages, [])
+        self.assertEqual(self.gate.snapshot()["waiting"], 0)
+
+    def test_callback_exceptions_cleanup_queue(self):
+        self.memory.side_effect = RuntimeError("mem fail")
+        with self.assertRaises(RuntimeError):
+            with self.gate.slot():
+                self.fail()
+        self.assertEqual(self.gate.snapshot(), dict(running=0, waiting=0, max=2))
+
+        self.memory.side_effect = None
+        self.memory.return_value = (1, 10)
+        with self.assertRaises(RuntimeError):
+            with self.gate.slot(report=lambda msg: (_ for _ in ()).throw(RuntimeError("report fail"))):
+                self.fail()
+        self.assertEqual(self.gate.snapshot(), dict(running=0, waiting=0, max=2))
+
+        self.memory.side_effect = [(1, 10), (50, 50)]
+        calls = []
+
+        def flaky_report(msg):
+            calls.append(msg)
+            if msg == "":
+                raise RuntimeError("clear fail")
+
+        with self.assertRaises(RuntimeError):
+            with self.gate.slot(report=flaky_report):
+                self.fail()
+        self.assertEqual(calls[-1], "")
+        self.assertEqual(self.gate.snapshot(), dict(running=0, waiting=0, max=2))
+
+    def test_invalid_runtime_settings_fallback(self):
+        bad_gate = heavy_queue.HeavyQueue(
+            lambda: {
+                "heavyMax": 0,
+                "heavyWaitMin": True,
+                "heavyMinFreePct": 12.5,
+                "heavyMaxCommitPct": "bad",
+            },
+            stopped=None,
+            memory=Mock(return_value=(30, 60)),
+            poll=0,
+        )
+        self.assertEqual(bad_gate.snapshot(), dict(running=0, waiting=0, max=2))
+        with bad_gate.slot(canceled=None):
+            self.assertEqual(bad_gate.snapshot()["running"], 1)
+        self.assertEqual(bad_gate.snapshot()["running"], 0)
+
+        float_gate = heavy_queue.HeavyQueue(lambda: {"heavyMax": 1.5}, memory=Mock(return_value=(30, 60)), poll=0)
+        self.assertEqual(float_gate.snapshot()["max"], 2)

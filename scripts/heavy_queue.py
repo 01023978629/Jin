@@ -10,7 +10,7 @@ DEFAULTS = dict(heavyMax=2, heavyMinFreePct=12, heavyMaxCommitPct=90, heavyWaitM
 
 
 def valid(key, value):
-    if type(value) is not int:
+    if key not in DEFAULTS or type(value) is not int:
         return False
     if key.endswith("Pct"):
         return 0 <= value <= 100
@@ -18,6 +18,8 @@ def valid(key, value):
 
 
 def normalize(settings):
+    if not isinstance(settings, dict):
+        return dict(DEFAULTS)
     return {k: settings[k] if valid(k, settings.get(k)) else v for k, v in DEFAULTS.items()}
 
 
@@ -39,13 +41,27 @@ class HeavyQueue:
         self.line = deque()
         self.running = 0
 
+    def _cfg(self):
+        raw = self.settings() if callable(self.settings) else self.settings
+        if not isinstance(raw, dict):
+            return dict(DEFAULTS)
+        out = dict(DEFAULTS)
+        for k in DEFAULTS:
+            v = raw.get(k)
+            if k == "heavyWaitMin":
+                if type(v) in (int, float) and 0 < v <= 1440:
+                    out[k] = v
+            elif valid(k, v):
+                out[k] = v
+        return out
+
     def snapshot(self):
-        limit = self.settings()["heavyMax"]
+        limit = self._cfg()["heavyMax"]
         with self.changed:
             return dict(running=self.running, waiting=len(self.line), max=limit)
 
     def _reason(self, ticket, cfg):
-        if self.line[0] is not ticket:
+        if not self.line or self.line[0] is not ticket:
             return "앞 작업 대기 중"
         if self.running >= cfg["heavyMax"]:
             return "동시 실행 %d개" % self.running
@@ -62,12 +78,13 @@ class HeavyQueue:
         entered = False
         last = ""
         start = time.monotonic()
+        poll = self.poll if type(self.poll) in (int, float) and self.poll > 0 else 1.0
         with self.changed:
             self.line.append(ticket)
         try:
             while True:
-                cfg = self.settings()
-                if self.stopped() or canceled():
+                cfg = self._cfg()
+                if (self.stopped and self.stopped()) or (canceled and canceled()):
                     raise Canceled()
                 with self.changed:
                     left = cfg["heavyWaitMin"] * 60 - (time.monotonic() - start)
@@ -83,12 +100,12 @@ class HeavyQueue:
                     if not wait:
                         raise WaitExpired()
                     if not report or last == reason:
-                        self.changed.wait(min(left, self.poll))
+                        self.changed.wait(min(left, poll))
                         continue
                 last = reason
                 report("메모리 대기 · " + reason)
                 with self.changed:
-                    self.changed.wait(min(left, self.poll))
+                    self.changed.wait(min(left, poll))
             if last:
                 report("")
             yield
