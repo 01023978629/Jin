@@ -77,16 +77,27 @@ def status_file(bot_dir, extra_dirs=()):
     return max(found)[1] if found else paths[-1]
 
 
+def _parse_iso(text):
+    """ISO 시각 문자열 — 끝의 Z/z 는 +00:00 로 보고 해석합니다 (3.10·3.12 공통)."""
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    return datetime.fromisoformat(text)
+
+
 def _pause_active(path, now):
     """pause.json 이 있고 until 이 아직 안 지났으면 멈춤 (until 을 못 읽으면 멈춤으로 봅니다)."""
-    if not path.exists():
+    try:
+        exists = path.exists()
+    except OSError:
+        return False
+    if not exists:
         return False
     doc = _read_json(path)
     until = doc.get("until") if isinstance(doc, dict) else None
     if not isinstance(until, str) or not until:
         return True
     try:
-        t = datetime.fromisoformat(until.replace("Z", "+00:00"))
+        t = _parse_iso(until)
         if t.tzinfo is None:
             t = t.replace(tzinfo=KST)
         return t.timestamp() > now
@@ -181,7 +192,7 @@ def _iso_kst(value):
     if not isinstance(value, str) or ("T" not in value and " " not in value):
         return None
     try:
-        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        at = _parse_iso(value)
         return at.astimezone(KST) if at.tzinfo else at.replace(tzinfo=KST)
     except (ValueError, OverflowError, OSError):
         return None
@@ -229,6 +240,12 @@ def _read_errors(rooms, down, now):
         except (ValueError, OverflowError, OSError):
             continue
     first = min(times, default=None)
+    unread_min = None
+    if first:
+        try:
+            unread_min = max(0, int((now - first.timestamp()) // 60))
+        except (ValueError, OverflowError, OSError):
+            unread_min = None
     reason, count = counts.most_common(1)[0] if counts else ("카톡 꺼짐" if down else "", 0)
     if counts["카톡 숨김·잠김"]:
         reason, count = "카톡 숨김·잠김", counts["카톡 숨김·잠김"]
@@ -236,7 +253,7 @@ def _read_errors(rooms, down, now):
             "reason": reason, "reasonCount": count,
             "unreadSince": first.isoformat() if first else "",
             "lastErrorAt": max(error_times).isoformat() if error_times else "",
-            "unreadMin": max(0, int((now - first.timestamp()) // 60)) if first else None}
+            "unreadMin": unread_min}
 
 
 def _jobs(doc):
@@ -290,7 +307,11 @@ def summarize(bot_dir=None, now=None, run_dir=None):
     status_path = status_file(d, extra)
     paused = _pause_active(d / "data" / "pause.json", now)
     base["paused"] = paused
-    if not status_path.is_file():
+    try:
+        has_status = status_path.is_file()
+    except OSError:
+        has_status = False
+    if not has_status:
         base.update(state="off", label="상태 파일 없음 · 꺼져 있거나 아직 한 번도 켜지지 않음")
         return base
 
@@ -363,7 +384,8 @@ def detail_text(s):
         return ""
     if not s.get("found"):
         return "이 PC 에서 카톡봇 폴더를 찾지 못했습니다"
-    bits = [s.get("label") or ""]
+    label = s.get("label")
+    bits = [label if isinstance(label, str) else ""]
     rooms, rooms_err = _count(s.get("rooms")), _count(s.get("roomsErr"))
     reading_error = rooms_err and s.get("state") == "check" and not s.get("paused")
     if reading_error:

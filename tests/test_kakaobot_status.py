@@ -496,6 +496,69 @@ class DefensiveInputTest(unittest.TestCase):
         (self.base / "data").mkdir(parents=True)
         self.assertIsNone(kakaobot_status._read_json(self.base / "data"))
 
+    def test_extreme_okat_timestamp_does_not_crash(self):
+        for ok_at in ("0001-01-01T00:00:00", "9999-12-31T23:59:59"):
+            with self.subTest(ok_at=ok_at):
+                make_bot(self.base, {"running": True, "rooms": [
+                    {"err": "복사 실패", "okAt": ok_at}]})
+                s = kakaobot_status.summarize(self.base)
+                self.assertEqual((s["roomsErr"], s["reason"]), (1, "복사 실패"))
+                self.assertTrue(s["unreadMin"] is None or s["unreadMin"] >= 0)
+
+        class BadTime(datetime):
+            def timestamp(self):
+                raise OverflowError("year out of range")
+
+        make_bot(self.base, {"running": True, "rooms": [
+            {"err": "복사 실패", "okAt": "2026-12-24T10:00:00"}]})
+        with mock.patch.object(kakaobot_status, "datetime", BadTime):
+            s = kakaobot_status.summarize(self.base)
+        self.assertEqual(s["unreadSince"], "2026-12-24T10:00:00+09:00")
+        self.assertIsNone(s["unreadMin"])
+
+    def test_lowercase_z_timestamps_are_accepted(self):
+        self.assertEqual(kakaobot_status._iso_kst("2026-12-24T10:00:00z"),
+                         kakaobot_status._iso_kst("2026-12-24T10:00:00Z"))
+        make_bot(self.base, {"running": True, "rooms": []})
+        pause = self.base / "data" / "pause.json"
+        pause.write_text('{"until": "2999-01-01T00:00:00z"}', encoding="utf-8")
+        self.assertTrue(kakaobot_status.summarize(self.base)["paused"])
+        pause.write_text('{"until": "2000-01-01T00:00:00z"}', encoding="utf-8")
+        self.assertFalse(kakaobot_status.summarize(self.base)["paused"])
+
+    def test_detail_text_non_string_label(self):
+        self.assertEqual(kakaobot_status.detail_text(
+            {"found": True, "label": 123, "rooms": 2, "roomsOk": 1, "updatedAt": 5}),
+            "방 2곳 중 정상 1곳")
+        self.assertEqual(kakaobot_status.detail_text(
+            {"found": True, "label": ["켜짐"], "rooms": 1, "roomsOk": 1}),
+            "방 1곳 중 정상 1곳")
+
+    def test_filesystem_oserror_is_tolerated(self):
+        make_bot(self.base, {"running": True, "rooms": []})
+        pause = self.base / "data" / "pause.json"
+        status = self.base / "data" / "status.json"
+        real_exists, real_is_file = Path.exists, Path.is_file
+
+        def bad_exists(p, *a, **k):
+            if p == pause:
+                raise OSError("denied")
+            return real_exists(p, *a, **k)
+
+        def bad_is_file(p, *a, **k):
+            if p == status:
+                raise OSError("denied")
+            return real_is_file(p, *a, **k)
+
+        with mock.patch.object(Path, "exists", bad_exists), \
+                mock.patch.object(Path, "is_file", bad_is_file):
+            s = kakaobot_status.summarize(self.base)
+        self.assertEqual(set(s), CONTRACT_KEYS)
+        self.assertFalse(s["paused"])
+        self.assertEqual((s["state"], s["label"]),
+                         ("off", "상태 파일 없음 · 꺼져 있거나 아직 한 번도 켜지지 않음"))
+
+
 class LiveStateTest(unittest.TestCase):
     """sources/kakaobot.json 이 있으면 설정의 연결 목록과 live.sources 에 이름 없이 들어갑니다."""
 
