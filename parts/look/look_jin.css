@@ -1,0 +1,26 @@
+/* 지금 Jin 껍데기(옆 메뉴, 윗줄, 단추, 알약)에 직접 적힌 색을 새 모양으로 바꿉니다.
+   순서: styles.css, office.css, inbox.css, look.css, 그리고 이 파일이 맨 뒤. */
+:root[data-theme] body{font-size:17px;background:var(--bg);word-break:keep-all}
+:root[data-theme] .sidebar{background:var(--side);border-right:0}
+:root[data-theme] .brand-mark{background:var(--tape);color:var(--tape-ink);box-shadow:none}
+:root[data-theme] :is(.brand-text small,.side-usage-top){color:#a9b8b0}
+:root[data-theme] .side-usage{background:#ffffff0f;border-color:transparent}
+:root[data-theme] .nav-item{min-height:48px;color:#dfe9e3;font-size:16px;font-weight:600}
+:root[data-theme] .nav-item:hover{background:#ffffff14;color:#fff}
+:root[data-theme] .nav-item.active{background:#fff;color:#14201b;box-shadow:none}
+:root[data-theme] .nav-item.active svg{color:inherit}
+:root[data-theme] :is(.nav-badge,.tab-badge){background:var(--tape);color:var(--tape-ink);font-size:13px}
+:root[data-theme] .topbar{background:var(--bg);backdrop-filter:none;border-bottom-color:var(--line)}
+:root[data-theme] .card{box-shadow:none;border-color:var(--line);border-radius:var(--r-lg)}
+:root[data-theme] .btn{height:auto;min-height:44px;background:var(--sunk);border-color:transparent;color:var(--ink);box-shadow:none;font-size:16px;font-weight:700}
+:root[data-theme] .btn-sm{min-height:40px;font-size:15px}
+:root[data-theme] :is(.btn-primary,.btn-dark){background:var(--brand);color:var(--on-brand)}
+:root[data-theme] .btn-ghost{background:none;border-color:var(--line)}
+:root[data-theme] .btn-warn{background:var(--amber-soft);color:var(--amber)}
+:root[data-theme] .btn:hover{filter:brightness(.96)}
+:root[data-theme] .icon-btn{width:44px;height:44px;background:var(--sunk);color:var(--ink-2)}
+:root[data-theme] .pill-live{border-color:transparent;font-size:14px}
+:root[data-theme] .pill-live i{background:currentColor;box-shadow:none;animation:none}
+:root[data-theme] .pill-muted{background:var(--sunk);color:var(--ink-2);font-size:13px;letter-spacing:0}
+:root[data-theme] :focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+:root[data-theme] :is(.sync-btn,.fab-main){background:var(--brand);color:var(--on-brand);box-shadow:none}
