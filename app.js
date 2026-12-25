@@ -2650,6 +2650,20 @@
       (rest.length ? '<small>' + rest.join(' · ') + '은 현장웹에서 확인하세요.</small>' : '');
   }
 
+  /* 오늘 챙길 일. 현장웹에서 수주, 종결, 입금을 적으면 다음에 읽을 때 빠집니다 */
+  function mmCare(v) {
+    var care = v.care;
+    if (!care) return '<p>공사 자료를 아직 읽지 못했습니다.</p>';
+    if (!care.count) return '<p>오늘 챙길 일이 없습니다.</p>';
+    if (!care.items) return '<p>' + Object.keys(care.kinds).map(function (k) { return esc(k) + ' <b>' + care.kinds[k] + '건</b>'; }).join(' · ') +
+      '</p><small>이름과 금액은 대표 PC에서만 보입니다.</small>';
+    return care.items.map(function (one) {
+      return '<div class="mm-row"><div><b>' + esc(one.name) + '</b><small>' + esc(one.kind) + ' · ' + one.days + '일째' +
+        (one.won ? ' · ' + one.won.toLocaleString('ko-KR') + '원' : '') + '</small></div><span class="mm-do' + (one.last ? ' last' : '') + '">' + esc(one.act) + '</span></div>';
+    }).join('') + (care.count > care.items.length ? '<small>그 밖 ' + (care.count - care.items.length) + '건이 더 있습니다.</small>' : '') +
+      '<small>고객에게는 아무것도 보내지 않습니다. 현장웹에 수주, 종결, 입금을 적으면 여기서 빠집니다.</small>';
+  }
+
   function viewManmul() {
     if (BK.state !== 'server') return '<section class="mm-panel">만물 현황은 PC의 Jin 서버에 연결하면 표시됩니다.</section>';
     var doc = MM.doc;
@@ -2678,6 +2692,7 @@
       metric('최근 7일 완료', field && !src.field.stale ? field.week : null) +
       metric('봇 읽기 오류', bot ? bot.errors : null) + metric('등록 현장', src.projects.value ? src.projects.value.total : null) +
       '</div></section>' +
+      panel('오늘 챙길 일', block('projects', mmCare), true) +
       panel('공사 진행', block('projects', mmSites), true) +
       panel('카톡봇 연결', bot ? '<b class="' + (bot.guide ? 'mm-warn' : '') + '">' + esc(bot.label) +
         (bot.reason ? ' · ' + esc(bot.reason) : '') + '</b><p>대화방 ' + bot.total + '곳 · 발송 보류 ' + bot.held +

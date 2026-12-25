@@ -135,3 +135,5 @@
 .mm-site>div:not(.j-tape){display:flex;flex-wrap:wrap;align-items:center;gap:0 10px} .mm-site>div>b{flex:1 0 100%;font-size:17px} .mm-site .j-tag{font-style:normal;font-size:14px}
 .mm-panel .j-marks{list-style:none;padding:0}
 :root[data-theme] .mm-panel>small:last-child{margin-top:14px}
+.mm-row .mm-do{flex:0 1 auto;font-weight:700;color:var(--ink)} .mm-row .mm-do.last{color:var(--red)}
+.mm-row>div:first-child>b{display:block}

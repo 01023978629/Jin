@@ -18,6 +18,13 @@ def next_look(kind: str, since: date, told: int, off=()) -> date | None:
     return workday(since + timedelta(days[told]), off) if told < len(days) else None
 
 
+def due(kind: str, since: date, day: date, off=()) -> str:
+    """알린 횟수를 적어 두지 않는 화면용. 볼 때가 안 됐으면 '', 됐으면 '첫' 이나 '마지막'."""
+    if day < next_look(kind, since, 0, off):
+        return ""
+    return "마지막" if day >= next_look(kind, since, len(AFTER[kind]) - 1, off) else "첫"
+
+
 def today(items, day: date, fresh, off=()) -> list[dict]:
     """fresh(item): 원래 자료를 지금 다시 읽어, 아직 그대로면 True. 읽지 못하면 None.
 
