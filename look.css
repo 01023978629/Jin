@@ -68,8 +68,8 @@
 /* 꾸미는 그림: 선은 글자색, 칠은 청록 옅은 색과 줄자 노랑 */
 .j-art{flex:none;width:44px;height:44px;padding:7px;border-radius:14px;background:var(--brand-soft);fill:none;stroke:var(--ink);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .j-art .f{fill:var(--card)} .j-art .t{fill:var(--tape);stroke:light-dark(var(--ink),#1b1a12)}
-.j-face{flex:none;width:52px;height:52px;border-radius:99px;fill:none;stroke-linecap:round;stroke-linejoin:round} .j-face .g{fill:var(--brand-soft)} .j-face .s{fill:#ffe0c2} .j-face .e,.j-face .m{stroke:#1b1a12;stroke-width:2} .j-face .e{stroke-width:2.6} .j-face .r{fill:#ffffff8c}
-.j-face .b{fill:#0b6a54} .j-face .h{fill:var(--tape)} .j-face.c1 .h{fill:#e8683f} .j-face.c1 .b{fill:#33424b} .j-face.c2 .h{fill:#2fa588} .j-face.c2 .b{fill:#b0301a} .j-face.c3 .h{fill:#f4f1e6} .j-face.c3 .b{fill:#7d5a00} .j-face.c4 .h{fill:#5b87c5} .j-face.c4 .b{fill:#14201b}
+.j-face{flex:none;width:52px;height:52px;border-radius:99px;fill:none;stroke:none;stroke-linecap:round;stroke-linejoin:round} .j-face .g{fill:var(--brand-soft)} .j-face .s{fill:#ffe0c2} .j-face .e,.j-face .m{stroke:#1b1a12;stroke-width:2} .j-face .e{stroke-width:2.6} .j-face .r{fill:#ffffff8c}
+.j-face .b{fill:#0b6a54} .j-face .h{fill:var(--tape)} .j-face.c1 .h{fill:#e8683f} .j-face.c1 .b{fill:#33424b} .j-face.c2 .h{fill:#2fa588} .j-face.c2 .b{fill:#b0301a} .j-face.c3 .h{fill:#4a6572} .j-face.c3 .b{fill:#7d5a00} .j-face.c4 .h{fill:#5b87c5} .j-face.c4 .b{fill:#14201b}
 .j-scene{flex:0 1 150px;height:74px;align-self:flex-end;margin-bottom:-20px;fill:none;stroke:var(--ink-2);stroke-width:2;stroke-linecap:round;stroke-linejoin:round} .j-scene .t{fill:var(--tape)} .j-scene .f{fill:var(--card)} .j-scene .b{fill:light-dark(#b9dccf,#235546)} .j-scene .p{fill:light-dark(#4d9b83,#46c7a4)}
 .j-pic{display:flex;align-items:center;gap:14px} .j-pic>div,.j-pic>span{flex:1} .j-empty .j-art{width:72px;height:72px;border-radius:22px;margin-bottom:10px}
 @media(max-width:860px){
@@ -85,7 +85,7 @@
 
 /* 지금 화면의 껍데기(옆 메뉴, 윗줄, 단추, 알약)에 직접 적힌 색을 새 모양으로 바꿉니다. */
 :root[data-theme] body{font-size:17px;background:var(--bg);word-break:keep-all}
-:root[data-theme] .sidebar{background:var(--town) center bottom/100% auto no-repeat var(--side);border-right:0}
+:root[data-theme] .sidebar{background:var(--town) center bottom 124px/100% auto no-repeat var(--side);border-right:0}
 :root[data-theme] .brand-mark{background:var(--tape);color:var(--tape-ink);box-shadow:none}
 :root[data-theme] :is(.brand-text small,.side-usage-top){color:#a9b8b0}
 :root[data-theme] .side-usage{background:#ffffff0f;border-color:transparent}

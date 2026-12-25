@@ -2651,7 +2651,7 @@
       (sites.items ? '<div class="mm-sites">' + sites.items.map(function (s) {
         return '<div class="mm-site">' + (window.jinSiteArt ? window.jinSiteArt(s.name) : '') + '<div><b>' + esc(s.name) + '</b><span>' + esc(s.line) + '</span>' +
           (s.gap ? '<em class="j-tag now">' + esc(s.gap) + '</em>' : '') + '</div>' + (window.jinTape ? window.jinTape(s.steps) : '') +
-          (s.got || s.total ? '<small>받은 돈 <b>' + s.got.toLocaleString('ko-KR') + '원</b>' + (s.total ? ' · 전체 ' + s.total.toLocaleString('ko-KR') + '원' : ' · 전체 금액은 견적이 여러 장이라 확인 필요') + '</small>' : '') + '</div>';
+          (s.got || s.total ? '<small>' + (s.got ? '받은 돈 <b>' + s.got.toLocaleString('ko-KR') + '원</b>' : '아직 받은 돈이 없어요') + (s.total ? ' · 전체 ' + s.total.toLocaleString('ko-KR') + '원' : ' · 전체 금액은 자료로 알 수 없음') + '</small>' : '') + '</div>';
       }).join('') + '</div>' : '<small>현장 이름과 금액은 대표 PC에서만 보입니다.</small>') +
       (rest.length ? '<small>' + rest.join(' · ') + '은 현장웹에서 확인하세요.</small>' : '');
   }
