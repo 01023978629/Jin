@@ -5109,7 +5109,9 @@
     host.setAttribute('data-state', BK.state);
     host.hidden = !found.length || ui.tab === 'settings';
     host.innerHTML = '<div class="sb-text" role="status"><b>' + esc(found.join(' · ')) + '</b></div>' +
-      '<div class="sb-acts"><button class="btn btn-sm" data-act="go" data-tab="settings">설정에서 보기</button></div>';
+      '<div class="sb-acts">' + (/일 전 것/.test(found[0] || '')
+        ? '<button class="btn btn-sm" data-act="sync-now">지금 동기화</button>'
+        : '<button class="btn btn-sm" data-act="go" data-tab="settings">설정에서 보기</button>') + '</div>';
     bkRenderSchedCard();
   }
 

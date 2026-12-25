@@ -125,3 +125,7 @@
 :root[data-theme] .shift-axis-track{color:var(--ink-3)}
 :root[data-theme] .shift-track{background:var(--sunk)}
 @media(max-width:860px){:root[data-theme] .shift-block small{display:none} :root[data-theme] .shift-block em{letter-spacing:-.05em}}
+:root[data-theme] body.mm-active .sched-bar:not([hidden]){display:flex}
+:root[data-theme] .sched-bar{flex-wrap:nowrap;align-items:center;gap:12px}
+:root[data-theme] .sched-bar .sb-acts{flex:none;margin-left:auto}
+:root[data-theme] .sched-bar .btn{background:var(--card);flex:none;width:auto}
