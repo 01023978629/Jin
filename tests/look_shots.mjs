@@ -31,7 +31,7 @@ for (const [size, width, height] of [['pc', 1280, 900], ['phone', 390, 844]]) {
         return {
           wider: document.documentElement.scrollWidth - innerWidth,
           small: [...new Set(shown.filter(e => text(e) && parseFloat(getComputedStyle(e).fontSize) < 13).map(label))].slice(0, 15),
-          cut: [...new Set(shown.filter(e => text(e) && e.scrollWidth > e.clientWidth + 2 && e.clientWidth > 1 && getComputedStyle(e).overflowX !== 'visible').map(label))].slice(0, 15),
+          cut: [...new Set(shown.filter(e => text(e) && e.scrollWidth > e.clientWidth + 2 && e.clientWidth > 1 && getComputedStyle(e).display !== 'inline').map(label))].slice(0, 15),
           pale: [...new Set(shown.filter(e => {
             if (!text(e)) return false;
             // 그라데이션이면 그 안의 모든 색과 견줍니다
