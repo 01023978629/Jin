@@ -102,3 +102,23 @@
 :root[data-theme] .sched-bar{background:var(--amber-soft);border-color:transparent;box-shadow:none}
 :root[data-theme] .sched-bar[hidden]{display:none}
 :root[data-theme] .sched-bar .sb-text b{font-size:16px;color:var(--ink)}
+/* 그림자처럼 번지던 색을 걷고, 뜻이 있는 색만 남깁니다 */
+:root[data-theme] :is(.mm-overview,.org-node.rep,.hero){background:var(--side);border-color:transparent;box-shadow:none}
+:root[data-theme] .org-node:not(.rep,.lead){background:var(--card);border-color:var(--line)}
+:root[data-theme] .org-node.publish .org-role{color:var(--ink-3)}
+:root[data-theme] :is(.org-state.idle,.badge.status.idle,.badge.status.off){background:var(--sunk);color:var(--ink-2)}
+:root[data-theme] .filter.active{background:var(--active-fill);border-color:transparent;color:var(--active-ink)}
+:root[data-theme] .filter.active em{color:inherit}
+:root[data-theme] .bar{background:var(--sunk)}
+:root[data-theme] .side-usage .bar{background:#ffffff2b}
+:root[data-theme] :is(.bar > i,.meter i,.spark-bar){background:var(--brand)}
+:root[data-theme] .side-usage .bar > i{background:var(--tape)}
+:root[data-theme] :is(.meter i.hot,.spark-bar.hot){background:var(--red)}
+:root[data-theme] .side-note{color:#a9b8b0}
+:root[data-theme] .log-btn em{background:var(--tape);color:var(--tape-ink)}
+:root[data-theme] .seg-btn{height:32px;padding:0 10px;color:var(--ink-2)}
+:root[data-theme] .tabbar{background:var(--card);border-top-color:var(--line)}
+/* 윗줄: 팀 수와 자료 날짜는 팀 화면과 옆 메뉴에 있습니다. 자료가 묵으면 한 줄로 알립니다 */
+:root[data-theme] .topbar-pills .pill-live{display:none}
+:root[data-theme] .topbar{align-items:center}
+:root[data-theme] .topbar-lead{flex:1 1 auto}

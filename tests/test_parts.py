@@ -172,7 +172,7 @@ class Troubles(unittest.TestCase):
         start = app.index("function bkTroubles()")
         code = app[start:app.index("function bkRenderSched()", start)]
         code += f"""
-var sched = {{enabled: true}};
+var sched = {{enabled: true}}, MODE = 'live', META = {{generatedAt: new Date().toISOString()}};
 var BK = {{state: 'server', doctor: {{summary: {{warn: 2}}}}, accountUsage: {{accounts: [{{label: '클로드', full: false}}]}}}};
 function bkSchedDoc() {{ return sched; }}
 function accountUsageAtLimit(a) {{ return a.full; }}
@@ -189,6 +189,7 @@ process.stdout.write(JSON.stringify(bkTroubles()));"""
 
     def test_speaks_when_something_is_wrong(self):
         cases = {"BK = {state: 'static'};": "연결되지 않아", "sched.enabled = false;": "꺼져",
+                 "META.generatedAt = new Date(Date.now() - 12.5 * 864e5).toISOString();": "12일 전",
                  "BK.doctorFailed = true;": "읽지 못했어요", "BK.doctor.summary = {fail: 3};": "3가지",
                  "BK.accountUsage.accounts[0].full = true;": "클로드 한도"}
         for setup, word in cases.items():

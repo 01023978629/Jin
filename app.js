@@ -5092,6 +5092,8 @@
     var found = [];
     var sched = bkSchedDoc();
     var checks = (BK.doctor && BK.doctor.summary) || {};
+    var days = MODE === 'live' && META && META.generatedAt ? Math.floor((Date.now() - new Date(META.generatedAt)) / 864e5) : 0;
+    if (days > 1) found.push('화면의 자료가 ' + days + '일 전 것이에요');
     if (sched && !sched.enabled) found.push('자동 동기화가 꺼져 있어요');
     if (BK.doctorFailed) found.push('PC 점검 결과를 읽지 못했어요');
     else if (checks.fail) found.push('PC 점검에서 고칠 것이 ' + checks.fail + '가지 있어요');
