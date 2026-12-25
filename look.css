@@ -1,6 +1,6 @@
 /* Jin 새 모양. styles.css 뒤에 불러오면 예전 화면의 색과 글자도 함께 바뀝니다(같은 변수 이름).
    규칙: 누를 것은 청록 하나, 급한 것은 벽돌색 하나, 진행은 줄자 노랑. 글자는 13px 아래로 쓰지 않습니다. */
-:root{
+:root,:root[data-theme]{
   color-scheme:light;
   --bg:light-dark(#f2f5f3,#0f1512); --card:light-dark(#ffffff,#18201c); --sunk:light-dark(#e8eeea,#222c27);
   --ink:light-dark(#14201b,#eef4f0); --ink-2:light-dark(#3f4d46,#bfcbc4); --ink-3:light-dark(#55625b,#97a59d);
