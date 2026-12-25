@@ -5084,47 +5084,30 @@
     return ' · 정상';
   }
 
+  /* 늘 떠 있던 동기화 · 한도 · 진단 띠는 설정의 '자동 동기화' 카드로 옮겼습니다.
+     여기에는 대표가 볼 일이 생겼을 때만 한 줄로 알립니다. */
+  function bkTroubles() {
+    if (BK.state === 'checking') return [];
+    if (BK.state !== 'server') return ['Jin 서버에 연결되지 않아 자료가 바뀌지 않아요'];
+    var found = [];
+    var sched = bkSchedDoc();
+    var checks = (BK.doctor && BK.doctor.summary) || {};
+    if (sched && !sched.enabled) found.push('자동 동기화가 꺼져 있어요');
+    if (BK.doctorFailed) found.push('PC 점검 결과를 읽지 못했어요');
+    else if (checks.fail) found.push('PC 점검에서 고칠 것이 ' + checks.fail + '가지 있어요');
+    var full = ((BK.accountUsage && BK.accountUsage.accounts) || []).filter(accountUsageAtLimit);
+    if (full.length) found.push(full.map(function (a) { return a.label; }).join(', ') + ' 한도가 거의 찼어요');
+    return found;
+  }
+
   function bkRenderSched() {
     var host = el('sched-bar');
     if (!host) return;
+    var found = bkTroubles();
     host.setAttribute('data-state', BK.state);
-
-    if (BK.state !== 'server') {
-      host.innerHTML = '<div class="sb-lead">' + icon('loop') +
-        '<div class="sb-text"><b>자동 동기화</b><small>' +
-          (BK.state === 'checking' ? '백엔드 연결을 확인하는 중입니다' : 'server.py 를 켜면 30분마다 동기화 · 단계 점검 · PC 진단이 켜집니다') +
-        '</small></div></div>' +
-        '<div class="sb-acts"><button class="btn btn-sm btn-ghost" data-act="doctor-run">' + icon('shield') + 'PC 진단</button></div>';
-      bkRenderSchedCard();
-      return;
-    }
-
-    var s = bkSchedDoc() || {};
-    var stage = bkSchedStage();
-    var nextTxt = s.nextAt ? String(s.nextAt).slice(11, 16) : '—';
-    var stageTxt = stage && stage.n ? (stage.n + '단계 ' + (stage.title || '')) : (stage && stage.allOff ? '직접 지시 모드' : '단계 확인 중');
-    var iv = s.sync_interval_min || 30;
-
-    host.innerHTML =
-      '<div class="sb-lead">' +
-        '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="자동 동기화" data-act="sched-toggle"></button>' +
-        '<div class="sb-text"><b>자동 동기화 <em class="sb-state ' + (s.enabled ? 'on' : 'off') + '">' + (s.enabled ? 'ON' : 'OFF') + '</em></b>' +
-          '<small>' + (s.enabled
-            ? ('다음 ' + nextTxt + ' · ' + iv + '분마다 동기화')
-            : ('자동 사이클 멈춤 · 지금 1회는 됩니다')) +
-            ' · ' + esc(stageTxt) + (stage && stage.nextAt ? ' (다음 ' + esc(stage.nextAt) + ')' : '') +
-          '</small></div>' +
-      '</div>' +
-      '<div class="sb-acts">' +
-        '<label class="sb-int"><span class="sr-only">동기화 주기</span>' +
-          '<select class="sb-select" data-act="sched-interval" aria-label="동기화 주기">' +
-            [15, 30, 60, 120].map(function (m) { return '<option value="' + m + '"' + (iv === m ? ' selected' : '') + '>' + m + '분</option>'; }).join('') +
-          '</select></label>' +
-        '<button class="btn btn-sm btn-ghost" data-act="sched-run">' + icon('play') + '지금 1회</button>' +
-        '<button class="btn btn-sm btn-ghost" data-act="account-usage-open">' + icon('bolt') + '계정 사용량</button>' +
-        '<button class="btn btn-sm btn-ghost" data-act="doctor-run">' + icon('shield') + 'PC 진단<em class="sb-doc">' + bkDoctorBadge() + '</em></button>' +
-      '</div>' +
-      '<div class="sb-usage">' + bkAccountUsageSummary() + '</div>';
+    host.hidden = !found.length || ui.tab === 'settings';
+    host.innerHTML = '<div class="sb-text" role="status"><b>' + esc(found.join(' · ')) + '</b></div>' +
+      '<div class="sb-acts"><button class="btn btn-sm" data-act="go" data-tab="settings">설정에서 보기</button></div>';
     bkRenderSchedCard();
   }
 
@@ -5132,7 +5115,8 @@
     var host = el('sched-card-body');
     if (!host) return;
     if (BK.state !== 'server') {
-      host.innerHTML = '<p class="sq-static">' + icon('cloud') + '<span>server.py 를 켜면 이 카드에서 켜고 끄고, 주기와 다음 실행 · 계정 사용률을 함께 봅니다.</span></p>';
+      host.innerHTML = '<p class="sq-static">' + icon('cloud') + '<span>server.py 를 켜면 이 카드에서 켜고 끄고, 주기와 다음 실행 · 계정 사용률을 함께 봅니다.</span></p>' +
+        '<div class="sc-acts"><button class="btn btn-sm" data-act="doctor-run">' + icon('shield') + 'PC 진단</button></div>';
       return;
     }
     var s = bkSchedDoc() || {};
@@ -5156,6 +5140,8 @@
       '<div class="sc-teams">' + bkAccountUsageSummary() + '</div>' +
       '<div class="sc-acts">' +
         '<button class="btn btn-sm" data-act="sched-run">' + icon('play') + '지금 1회 사이클</button>' +
+        '<button class="btn btn-sm" data-act="account-usage-open">' + icon('bolt') + '계정 사용량</button>' +
+        '<button class="btn btn-sm" data-act="doctor-run">' + icon('shield') + 'PC 진단<em class="sb-doc">' + bkDoctorBadge() + '</em></button>' +
         '<span class="sc-hint">' + icon('shield') + '읽기 · 점검만 합니다. 머지 · 커밋 · PR은 승인 뒤에만.</span>' +
       '</div>';
   }

@@ -145,22 +145,55 @@ class Look(unittest.TestCase):
 
     def test_new_look_uses_no_tiny_text(self):
         import re
-        for name in ("look.css", "look_jin.css"):
-            css = (PARTS / "look" / name).read_text(encoding="utf-8")
-            self.assertEqual([s for s in re.findall(r"font-size:([\d.]+)px", css) if float(s) < 13], [])
+        for name in ("look.css", "styles.css"):
+            css = (PARTS.parent / name).read_text(encoding="utf-8")
+            self.assertEqual([s for s in re.findall(r"font-size:\s*([\d.]+)px", css) if float(s) < 13], [])
             self.assertEqual(css.count("{"), css.count("}"))
 
     @unittest.skipUnless(shutil.which("node"), "node 가 없으면 줄자를 그려 볼 수 없습니다")
     def test_tape_says_what_is_missing(self):
         steps = [{"name": "공정", "done": 5, "of": 5}, {"name": "내역서", "done": 0, "of": 1},
                  {"name": "<b>수금", "done": 2, "of": 5}, {"name": "AS", "done": None, "of": None}]
-        code = (PARTS / "look" / "look.js").read_text(encoding="utf-8")
+        code = (PARTS.parent / "look.js").read_text(encoding="utf-8")
         code += f"\nprocess.stdout.write(jinTape({json.dumps(steps)}));"
         out = subprocess.run(["node", "-"], input=code, capture_output=True, text=True,
                              encoding="utf-8", check=True).stdout
         self.assertIn("공정 됨, 내역서 빠짐, &#60;b&#62;수금 하는 중, AS 아직", out)
         self.assertIn('class="gap">내역서', out)
         self.assertNotIn("<b>", out)
+
+
+@unittest.skipUnless(shutil.which("node"), "node 가 없으면 화면 코드를 돌려 볼 수 없습니다")
+class Troubles(unittest.TestCase):
+    """늘 떠 있던 띠를 접었으므로, 볼 일이 생겼을 때는 꼭 떠야 합니다."""
+
+    def found(self, setup):
+        app = (PARTS.parent / "app.js").read_text(encoding="utf-8")
+        start = app.index("function bkTroubles()")
+        code = app[start:app.index("function bkRenderSched()", start)]
+        code += f"""
+var sched = {{enabled: true}};
+var BK = {{state: 'server', doctor: {{summary: {{warn: 2}}}}, accountUsage: {{accounts: [{{label: '클로드', full: false}}]}}}};
+function bkSchedDoc() {{ return sched; }}
+function accountUsageAtLimit(a) {{ return a.full; }}
+{setup}
+process.stdout.write(JSON.stringify(bkTroubles()));"""
+        out = subprocess.run(["node", "-"], input=code, capture_output=True, text=True,
+                             encoding="utf-8", check=True).stdout
+        return json.loads(out)
+
+    def test_quiet_when_all_is_well(self):
+        self.assertEqual(self.found(""), [])
+        self.assertEqual(self.found("BK = {state: 'checking'};"), [])
+        self.assertEqual(self.found("BK.doctor = null; BK.accountUsage = null; sched = null;"), [])
+
+    def test_speaks_when_something_is_wrong(self):
+        cases = {"BK = {state: 'static'};": "연결되지 않아", "sched.enabled = false;": "꺼져",
+                 "BK.doctorFailed = true;": "읽지 못했어요", "BK.doctor.summary = {fail: 3};": "3가지",
+                 "BK.accountUsage.accounts[0].full = true;": "클로드 한도"}
+        for setup, word in cases.items():
+            self.assertEqual(len(self.found(setup)), 1, setup)
+            self.assertIn(word, self.found(setup)[0])
 
 
 if __name__ == "__main__":

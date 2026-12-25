@@ -7,6 +7,7 @@
 <title>만물인테리어 24시 AI 운영 허브 — 작업 지시 × 팀 체계 v5</title>
 <meta name="description" content="만물인테리어 AI 팀 운영 허브 · 작업 지시 · 24시 교대 · 작업 지시와 승인 · 깃허브 PR과 검사 상태를 한 화면에서 봅니다" />
 <link rel="stylesheet" href="styles.css" />
+<link rel="stylesheet" href="look.css" />
 <script>
 /* v5.6 — 저장된 테마를 화면이 그려지기 전에 먼저 정합니다 (깜박임 방지).
    저장값이 없으면 라이트로 시작하고, 헤더의 해/달 버튼으로 바꿉니다. */
@@ -140,8 +141,8 @@
       </div>
     </header>
 
-    <!-- 자동 동기화 · PC 진단 바 (서버 연결 시 실시간, 정적 모드에선 안내) -->
-    <section class="sched-bar" id="sched-bar" data-state="checking" aria-label="자동 동기화 · PC 진단"></section>
+    <!-- 볼 일이 생겼을 때만 뜨는 한 줄. 동기화 · 한도 · PC 진단은 설정에 있습니다 -->
+    <section class="sched-bar" id="sched-bar" data-state="checking" aria-label="확인할 것" hidden></section>
 
     <main class="view" id="view" tabindex="-1"><!-- JS 렌더 --></main>
   </div>
