@@ -17,7 +17,7 @@
   --g1:#0b3a31; --g2:#0b6a54; --g3:#2a7a45; --side-1:#12463a; --side-2:#0c1f19; --wash-1:light-dark(#cdeae0,#143a2f); --wash-2:light-dark(#fff0c2,#2b2510);
   --go-1:light-dark(#0f7d62,#5cd6b4); --go-2:light-dark(#0a5f4b,#3bb894); --now-1:light-dark(#c23a1f,#ff9b82); --now-2:light-dark(#9c2613,#ff8266);
   --grad-side:linear-gradient(190deg,var(--side-1),var(--side-2) 62%);
-  --grad-hero:radial-gradient(38% 150% at 100% 0,#ffca1c59,transparent 70%),linear-gradient(112deg,var(--g1),var(--g2) 55%,var(--g3));
+  --grad-hero:radial-gradient(30% 110% at 100% -25%,#ffca1c66,transparent 72%),linear-gradient(112deg,var(--g1),var(--g2) 55%,var(--g3));
   --grad-go:linear-gradient(180deg,var(--go-1),var(--go-2)); --grad-now:linear-gradient(135deg,var(--now-1),var(--now-2));
   --grad-page:radial-gradient(900px 460px at 100% 0,var(--wash-1),transparent),radial-gradient(760px 380px at 0 0,var(--wash-2),transparent);
   --grad-tape:linear-gradient(180deg,#ffe384,#ffca1c 42%,#efb000);
@@ -48,7 +48,7 @@
 /* 화면 머리: 제목과 가장 중요한 수 */
 .j-hero{background:var(--grad-hero);color:#fff;border-radius:22px;padding:24px 26px;margin-bottom:20px;display:flex;flex-wrap:wrap;align-items:flex-end;gap:18px 32px}
 .j-hero h1{font-size:2em;line-height:1.12;letter-spacing:-.04em;font-weight:800} .j-hero>div{flex:1 1 220px} .j-hero p{font-size:.94em}
-.j-nums{display:flex;gap:26px} .j-nums div{display:flex;flex-direction:column-reverse} .j-nums dd{font-size:1.75em;line-height:1.1;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.03em} .j-nums dt{font-size:.84em}
+.j-nums{display:flex;gap:26px} .j-nums div{display:flex;flex-direction:column-reverse} .j-nums dd{font-size:1.75em;line-height:1.1;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.03em} .j-nums dt{font-size:.84em;white-space:nowrap}
 .j-hero .j-btn{background:none;color:#fff;box-shadow:inset 0 0 0 1.5px #ffffff8c} .j-hero .j-btn.go{background:#fff;color:#14201b;box-shadow:none}
 
 /* 단추 */
@@ -123,6 +123,7 @@
 :root[data-theme] .sched-bar .sb-text b{font-size:16px;color:var(--ink)}
 /* 그림자처럼 번지던 색을 걷고, 뜻이 있는 색만 남깁니다 */
 :root[data-theme] :is(.mm-overview,.org-node.rep,.hero){background:var(--grad-hero);border-color:transparent;box-shadow:none}
+:root[data-theme] :is(.mm-overview :is(b,small),.org-node.rep :is(.org-role,small,.org-state)){color:#fff}
 :root[data-theme] .org-node:not(.rep,.lead){background:var(--card);border-color:var(--line)}
 :root[data-theme] .org-node.publish .org-role{color:var(--ink-3)}
 :root[data-theme] :is(.org-state.idle,.badge.status.idle,.badge.status.off){background:var(--sunk);color:var(--ink-2)}
