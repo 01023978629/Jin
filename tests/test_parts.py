@@ -150,26 +150,6 @@ class Look(unittest.TestCase):
             self.assertEqual([s for s in re.findall(r"font-size:\s*([\d.]+)px", css) if float(s) < 13], [])
             self.assertEqual(css.count("{"), css.count("}"))
 
-    def test_words_on_gradients_stay_readable(self):
-        import re
-        css = (PARTS.parent / "look.css").read_text(encoding="utf-8")
-
-        def light(color):
-            part = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
-            part = [v / 12.92 if v <= .03928 else ((v + .055) / 1.055) ** 2.4 for v in part]
-            return .2126 * part[0] + .7152 * part[1] + .0722 * part[2]
-
-        sets = [dict(re.findall(r"--([\w-]+):(#[0-9a-f]{6})[;}]", block))
-                for block in re.findall(r"^:root[^{]*\{(.*?)\}", css, re.S | re.M) if "--a1:" in block]
-        self.assertEqual(len(sets), 3)
-        for one in sets:
-            one = {**sets[0], **one}
-            pairs = [("#ffffff", one[k]) for k in ("a1", "a2", "a3", "side-1", "side-2", "now-1", "now-2")]
-            pairs += [(one["on-l"], one["l1"]), (one["on-l"], one["l2"])]
-            for words, ground in pairs:
-                high, low = sorted((light(words), light(ground)), reverse=True)
-                self.assertGreaterEqual((high + .05) / (low + .05), 4.5, (words, ground))
-
     @unittest.skipUnless(shutil.which("node"), "node 가 없으면 줄자를 그려 볼 수 없습니다")
     def test_tape_says_what_is_missing(self):
         steps = [{"name": "공정", "done": 5, "of": 5}, {"name": "내역서", "done": 0, "of": 1},

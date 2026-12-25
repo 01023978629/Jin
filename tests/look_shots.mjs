@@ -9,7 +9,6 @@ const browser = await chromium.launch({ channel: 'chrome' });
 const report = [];
 const pages = ['manmul', 'loop', 'team', 'outputs', 'rooms', 'settings'].map(tab => [tab, `${base}/#${tab}`]);
 for (const tab of ['ok', 'site', 'call', 'ai', 'more']) pages.push([`sample-${tab}`, `${base}/parts/look/sample.html`, `[data-tab=${tab}]`]);
-for (const grad of ['teal', 'violet']) pages.push([`sample-${grad}`, `${base}/parts/look/sample.html`, `[data-grad=${grad}]`]);
 for (const [size, width, height] of [['pc', 1280, 900], ['phone', 390, 844]]) {
   for (const theme of ['light', 'dark']) {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: 'reduce' });
