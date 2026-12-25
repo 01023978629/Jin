@@ -1177,7 +1177,6 @@
     function node(t, cls, role) {
       return '' +
         '<button class="org-node ' + cls + '" data-act="team-open" data-id="' + esc(t.id) + '">' +
-          (window.jinFace ? window.jinFace(S.teams.indexOf(t)) : '') +
           '<span class="org-role">' + esc(role) + '</span>' +
           '<strong>' + esc(t.who) + '</strong>' +
           '<small>' + esc(t.area) + '</small>' +
@@ -2633,12 +2632,7 @@
     if (next) next.focus({ preventScroll: true });
   });
 
-  /* 그림과 줄자는 look.js 가 그립니다. 못 읽었으면 글만 보입니다 */
-  var MM_ART = { '공사 진행': 'home', '카톡봇 연결': 'reply', '업무 바로가기': 'start', '현장 장부와 일정': 'day', '문의와 견적': 'check',
-    '계약과 미수금': 'money', 'AI 직원별 작업': 'team', '홍보 채널별 현황': 'tell' };
-  function art(name) { return window.jinArt && name ? window.jinArt(name) : ''; }
-
-  /* 공사마다 문의부터 수금까지 한 줄. 현장 이름과 금액은 대표 PC 에서만 옵니다 */
+  /* 공사마다 문의부터 수금까지 한 줄. 현장 이름과 금액은 대표 PC 에서만 옵니다. 줄자는 look.js 가 그립니다 */
   function mmSites(v) {
     var sites = v.sites;
     if (!sites) return '<p>공사 자료를 아직 읽지 못했습니다.</p>';
@@ -2649,7 +2643,7 @@
     if (sites.unsure) rest.push('끝났지만 받을 돈을 자료로 알 수 없는 공사 ' + sites.unsure + '곳');
     return '<p>진행 중 <b>' + sites.open + '곳</b>' + (sites.gaps ? ' · 챙길 곳 <b class="mm-warn">' + sites.gaps + '곳</b>' : ' · 빠진 곳 없음') + '</p>' +
       (sites.items ? '<div class="mm-sites">' + sites.items.map(function (s) {
-        return '<div class="mm-site">' + (window.jinSiteArt ? window.jinSiteArt(s.name) : '') + '<div><b>' + esc(s.name) + '</b><span>' + esc(s.line) + '</span>' +
+        return '<div class="mm-site"><div><b>' + esc(s.name) + '</b><span>' + esc(s.line) + '</span>' +
           (s.gap ? '<em class="j-tag now">' + esc(s.gap) + '</em>' : '') + '</div>' + (window.jinTape ? window.jinTape(s.steps) : '') +
           (s.got || s.total ? '<small>' + (s.got ? '받은 돈 <b>' + s.got.toLocaleString('ko-KR') + '원</b>' : '아직 받은 돈이 없어요') + (s.total ? ' · 전체 ' + s.total.toLocaleString('ko-KR') + '원' : ' · 전체 금액은 자료로 알 수 없음') + '</small>' : '') + '</div>';
       }).join('') + '</div>' : '<small>현장 이름과 금액은 대표 PC에서만 보입니다.</small>') +
@@ -2670,7 +2664,7 @@
         (s.stale ? '48시간 경과 · ' : '') + esc(s.at.slice(0, 16).replace('T', ' ')) + ' 기준</small>';
     }
     function panel(title, body, wide) {
-      return '<section class="mm-panel' + (wide ? ' mm-wide' : '') + '"><h2>' + art(MM_ART[title]) + title + '</h2>' + body + '</section>';
+      return '<section class="mm-panel' + (wide ? ' mm-wide' : '') + '"><h2>' + title + '</h2>' + body + '</section>';
     }
     function metric(label, value) {
       return '<div><small>' + label + '</small><strong>' + (value == null ? '—' : value) + '</strong></div>';

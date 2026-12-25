@@ -25,7 +25,7 @@
 3. 확인함과 공사 화면은 `look.css` 의 `j-` 로 시작하는 틀을 씁니다. 진행은 `look.js` 의 `jinTape([{name, done, of}])` 로 그립니다. `done` 이 null 이면 모르는 것입니다.
 4. `tests/look_shots.mjs` 로 화면을 찍어 넘침, 잘림, 흐린 글자를 봅니다.
 
-견본은 `parts/look/sample.html` 입니다(지어낸 자료). 꾸미는 그림은 `look.js` 의 `jinArt`(일의 종류), `jinSiteArt`(공사 이름), `jinFace`(AI 직원), `jinScene`(화면 머리)이고, 뜻은 늘 옆의 글이 말합니다.
+견본은 `parts/look/sample.html` 입니다(지어낸 자료).
 
 규칙: 누를 것은 청록 하나, 급한 것은 벽돌색 하나, 진행은 줄자 노랑. 13px 보다 작은 글자를 쓰지 않습니다. 늘 떠 있는 띠를 두지 않고, 볼 일이 생겼을 때만 한 줄로 알립니다.
 
