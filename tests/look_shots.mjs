@@ -26,7 +26,7 @@ for (const [size, width, height] of [['pc', 1280, 900], ['phone', 390, 844]]) {
         const label = e => `${e.className || e.tagName} "${e.textContent.trim().slice(0, 24)}"`;
         const rgb = c => (c.match(/[\d.]+/g) || []).map(Number);
         const light = ([r, g, b]) => [r, g, b].map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((n, v, i) => n + v * [.2126, .7152, .0722][i], 0);
-        const ground = e => { for (; e; e = e.parentElement) { const s = getComputedStyle(e); if (s.backgroundImage !== 'none') return s.backgroundImage.match(/rgba?\([^)]+\)/g).map(rgb).filter(c => c.length === 3); const c = rgb(s.backgroundColor); if (c.length === 3 || c[3] > .95) return [c]; if (c[3] > 0) return []; } return [[255, 255, 255]]; };
+        const ground = e => { for (; e; e = e.parentElement) { const s = getComputedStyle(e); const stops = s.backgroundImage.includes('gradient') && s.backgroundImage.match(/rgba?\([^)]+\)/g); if (stops) return stops.map(rgb).filter(c => c.length === 3); const c = rgb(s.backgroundColor); if (c.length === 3 || c[3] > .95) return [c]; if (c[3] > 0) return []; } return [[255, 255, 255]]; };
         return {
           wider: document.documentElement.scrollWidth - innerWidth,
           small: [...new Set(shown.filter(e => text(e) && parseFloat(getComputedStyle(e).fontSize) < 13).map(label))].slice(0, 15),
