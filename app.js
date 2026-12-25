@@ -2632,6 +2632,38 @@
     if (next) next.focus({ preventScroll: true });
   });
 
+  /* 공사마다 문의부터 수금까지 한 줄. 현장 이름과 금액은 대표 PC 에서만 옵니다. 줄자는 look.js 가 그립니다 */
+  function mmSites(v) {
+    var sites = v.sites;
+    if (!sites) return '<p>공사 자료를 아직 읽지 못했습니다.</p>';
+    if (!sites.open) return '<p>진행 중인 공사가 없습니다.</p>';
+    var rest = [];
+    if (sites.items && sites.open > sites.items.length) rest.push('그 밖 ' + (sites.open - sites.items.length) + '곳');
+    if (sites.quiet) rest.push('두 달 넘게 소식 없는 상담 ' + sites.quiet + '곳');
+    if (sites.unsure) rest.push('끝났지만 받을 돈을 자료로 알 수 없는 공사 ' + sites.unsure + '곳');
+    return '<p>진행 중 <b>' + sites.open + '곳</b>' + (sites.gaps ? ' · 챙길 곳 <b class="mm-warn">' + sites.gaps + '곳</b>' : ' · 빠진 곳 없음') + '</p>' +
+      (sites.items ? '<div class="mm-sites">' + sites.items.map(function (s) {
+        return '<div class="mm-site"><div><b>' + esc(s.name) + '</b><span>' + esc(s.line) + '</span>' +
+          (s.gap ? '<em class="j-tag now">' + esc(s.gap) + '</em>' : '') + '</div>' + (window.jinTape ? window.jinTape(s.steps) : '') +
+          (s.got || s.total ? '<small>' + (s.got ? '받은 돈 <b>' + s.got.toLocaleString('ko-KR') + '원</b>' : '아직 받은 돈이 없어요') + (s.total ? ' · 전체 ' + s.total.toLocaleString('ko-KR') + '원' : ' · 전체 금액은 자료로 알 수 없음') + '</small>' : '') + '</div>';
+      }).join('') + '</div>' : '<small>현장 이름과 금액은 대표 PC에서만 보입니다.</small>') +
+      (rest.length ? '<small>' + rest.join(' · ') + '은 현장웹에서 확인하세요.</small>' : '');
+  }
+
+  /* 오늘 챙길 일. 현장웹에서 수주, 종결, 입금을 적으면 다음에 읽을 때 빠집니다 */
+  function mmCare(v) {
+    var care = v.care;
+    if (!care) return '<p>공사 자료를 아직 읽지 못했습니다.</p>';
+    if (!care.count) return '<p>오늘 챙길 일이 없습니다.</p>';
+    if (!care.items) return '<p>' + Object.keys(care.kinds).map(function (k) { return esc(k) + ' <b>' + care.kinds[k] + '건</b>'; }).join(' · ') +
+      '</p><small>이름과 금액은 대표 PC에서만 보입니다.</small>';
+    return care.items.map(function (one) {
+      return '<div class="mm-row"><div><b>' + esc(one.name) + '</b><small>' + esc(one.kind) + ' · ' + one.days + '일째' +
+        (one.won ? ' · ' + one.won.toLocaleString('ko-KR') + '원' : '') + '</small></div><span class="mm-do' + (one.last ? ' last' : '') + '">' + esc(one.act) + '</span></div>';
+    }).join('') + (care.count > care.items.length ? '<small>그 밖 ' + (care.count - care.items.length) + '건이 더 있습니다.</small>' : '') +
+      '<small>고객에게는 아무것도 보내지 않습니다. 현장웹에 수주, 종결, 입금을 적으면 여기서 빠집니다.</small>';
+  }
+
   function viewManmul() {
     if (BK.state !== 'server') return '<section class="mm-panel">만물 현황은 PC의 Jin 서버에 연결하면 표시됩니다.</section>';
     var doc = MM.doc;
@@ -2660,6 +2692,8 @@
       metric('최근 7일 완료', field && !src.field.stale ? field.week : null) +
       metric('봇 읽기 오류', bot ? bot.errors : null) + metric('등록 현장', src.projects.value ? src.projects.value.total : null) +
       '</div></section>' +
+      panel('오늘 챙길 일', block('projects', mmCare), true) +
+      panel('공사 진행', block('projects', mmSites), true) +
       panel('카톡봇 연결', bot ? '<b class="' + (bot.guide ? 'mm-warn' : '') + '">' + esc(bot.label) +
         (bot.reason ? ' · ' + esc(bot.reason) : '') + '</b><p>대화방 ' + bot.total + '곳 · 발송 보류 ' + bot.held +
         '건</p><p>' + esc(bot.guide || '읽기 오류가 감지되지 않았습니다.') + '</p><small>복구 후 상단에서 다시 점검하세요.</small>' :
@@ -5084,47 +5118,34 @@
     return ' · 정상';
   }
 
+  /* 늘 떠 있던 동기화 · 한도 · 진단 띠는 설정의 '자동 동기화' 카드로 옮겼습니다.
+     여기에는 대표가 볼 일이 생겼을 때만 한 줄로 알립니다. */
+  function bkTroubles() {
+    if (BK.state === 'checking') return [];
+    if (BK.state !== 'server') return ['Jin 서버에 연결되지 않아 자료가 바뀌지 않아요'];
+    var found = [];
+    var sched = bkSchedDoc();
+    var checks = (BK.doctor && BK.doctor.summary) || {};
+    var days = MODE === 'live' && META && META.generatedAt ? Math.floor((Date.now() - new Date(META.generatedAt)) / 864e5) : 0;
+    if (days > 1 && ui.tab !== 'manmul') found.push('화면의 자료가 ' + days + '일 전 것이에요');
+    if (sched && !sched.enabled) found.push('자동 동기화가 꺼져 있어요');
+    if (BK.doctorFailed) found.push('PC 점검 결과를 읽지 못했어요');
+    else if (checks.fail) found.push('PC 점검에서 고칠 것이 ' + checks.fail + '가지 있어요');
+    var full = ((BK.accountUsage && BK.accountUsage.accounts) || []).filter(accountUsageAtLimit);
+    if (full.length) found.push(full.map(function (a) { return a.label; }).join(', ') + ' 한도가 거의 찼어요');
+    return found;
+  }
+
   function bkRenderSched() {
     var host = el('sched-bar');
     if (!host) return;
+    var found = bkTroubles();
     host.setAttribute('data-state', BK.state);
-
-    if (BK.state !== 'server') {
-      host.innerHTML = '<div class="sb-lead">' + icon('loop') +
-        '<div class="sb-text"><b>자동 동기화</b><small>' +
-          (BK.state === 'checking' ? '백엔드 연결을 확인하는 중입니다' : 'server.py 를 켜면 30분마다 동기화 · 단계 점검 · PC 진단이 켜집니다') +
-        '</small></div></div>' +
-        '<div class="sb-acts"><button class="btn btn-sm btn-ghost" data-act="doctor-run">' + icon('shield') + 'PC 진단</button></div>';
-      bkRenderSchedCard();
-      return;
-    }
-
-    var s = bkSchedDoc() || {};
-    var stage = bkSchedStage();
-    var nextTxt = s.nextAt ? String(s.nextAt).slice(11, 16) : '—';
-    var stageTxt = stage && stage.n ? (stage.n + '단계 ' + (stage.title || '')) : (stage && stage.allOff ? '직접 지시 모드' : '단계 확인 중');
-    var iv = s.sync_interval_min || 30;
-
-    host.innerHTML =
-      '<div class="sb-lead">' +
-        '<button class="switch" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" aria-label="자동 동기화" data-act="sched-toggle"></button>' +
-        '<div class="sb-text"><b>자동 동기화 <em class="sb-state ' + (s.enabled ? 'on' : 'off') + '">' + (s.enabled ? 'ON' : 'OFF') + '</em></b>' +
-          '<small>' + (s.enabled
-            ? ('다음 ' + nextTxt + ' · ' + iv + '분마다 동기화')
-            : ('자동 사이클 멈춤 · 지금 1회는 됩니다')) +
-            ' · ' + esc(stageTxt) + (stage && stage.nextAt ? ' (다음 ' + esc(stage.nextAt) + ')' : '') +
-          '</small></div>' +
-      '</div>' +
-      '<div class="sb-acts">' +
-        '<label class="sb-int"><span class="sr-only">동기화 주기</span>' +
-          '<select class="sb-select" data-act="sched-interval" aria-label="동기화 주기">' +
-            [15, 30, 60, 120].map(function (m) { return '<option value="' + m + '"' + (iv === m ? ' selected' : '') + '>' + m + '분</option>'; }).join('') +
-          '</select></label>' +
-        '<button class="btn btn-sm btn-ghost" data-act="sched-run">' + icon('play') + '지금 1회</button>' +
-        '<button class="btn btn-sm btn-ghost" data-act="account-usage-open">' + icon('bolt') + '계정 사용량</button>' +
-        '<button class="btn btn-sm btn-ghost" data-act="doctor-run">' + icon('shield') + 'PC 진단<em class="sb-doc">' + bkDoctorBadge() + '</em></button>' +
-      '</div>' +
-      '<div class="sb-usage">' + bkAccountUsageSummary() + '</div>';
+    host.hidden = !found.length || ui.tab === 'settings';
+    host.innerHTML = '<div class="sb-text" role="status"><b>' + esc(found.join(' · ')) + '</b></div>' +
+      '<div class="sb-acts">' + (/일 전 것/.test(found[0] || '')
+        ? '<button class="btn btn-sm" data-act="sync-now">지금 동기화</button>'
+        : '<button class="btn btn-sm" data-act="go" data-tab="settings">설정에서 보기</button>') + '</div>';
     bkRenderSchedCard();
   }
 
@@ -5132,7 +5153,8 @@
     var host = el('sched-card-body');
     if (!host) return;
     if (BK.state !== 'server') {
-      host.innerHTML = '<p class="sq-static">' + icon('cloud') + '<span>server.py 를 켜면 이 카드에서 켜고 끄고, 주기와 다음 실행 · 계정 사용률을 함께 봅니다.</span></p>';
+      host.innerHTML = '<p class="sq-static">' + icon('cloud') + '<span>server.py 를 켜면 이 카드에서 켜고 끄고, 주기와 다음 실행 · 계정 사용률을 함께 봅니다.</span></p>' +
+        '<div class="sc-acts"><button class="btn btn-sm" data-act="doctor-run">' + icon('shield') + 'PC 진단</button></div>';
       return;
     }
     var s = bkSchedDoc() || {};
@@ -5156,6 +5178,8 @@
       '<div class="sc-teams">' + bkAccountUsageSummary() + '</div>' +
       '<div class="sc-acts">' +
         '<button class="btn btn-sm" data-act="sched-run">' + icon('play') + '지금 1회 사이클</button>' +
+        '<button class="btn btn-sm" data-act="account-usage-open">' + icon('bolt') + '계정 사용량</button>' +
+        '<button class="btn btn-sm" data-act="doctor-run">' + icon('shield') + 'PC 진단<em class="sb-doc">' + bkDoctorBadge() + '</em></button>' +
         '<span class="sc-hint">' + icon('shield') + '읽기 · 점검만 합니다. 머지 · 커밋 · PR은 승인 뒤에만.</span>' +
       '</div>';
   }
