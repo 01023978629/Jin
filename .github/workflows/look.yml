@@ -32,3 +32,7 @@ jobs:
           name: shots
           path: shots
           retention-days: 7
+      # 사진 파일을 내려받을 수 없는 곳에서도 볼 수 있게 로그에 글자로 남깁니다.
+      - name: 사진을 로그에 남기기
+        if: always()
+        run: for f in shots/*.jpg; do echo "@@ $(basename "$f") $(base64 -w0 "$f")"; done

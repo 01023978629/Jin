@@ -38,7 +38,7 @@ for (const [size, width, height] of [['pc', 1280, 900], ['phone', 390, 844]]) {
           }).map(label))].slice(0, 15)
         };
       });
-      await page.screenshot({ path: `${folder}/${name}-${size}-${theme}.png`, fullPage: size === 'phone' || name !== 'loop' });
+      await page.screenshot({ path: `${folder}/${name}-${size}-${theme}.jpg`, type: 'jpeg', quality: 55 });
       report.push({ name, size, theme, errors, ...seen });
       await page.close();
     }
@@ -48,5 +48,8 @@ for (const [size, width, height] of [['pc', 1280, 900], ['phone', 390, 844]]) {
 await browser.close();
 writeFileSync(`${folder}/report.json`, JSON.stringify(report, null, 1));
 const bad = report.filter(r => r.wider > 0 || r.errors.length);
-for (const r of report) console.log(r.name, r.size, r.theme, '넘침', r.wider, '작은 글자', r.small.length, '잘림', r.cut.length, '흐림', r.pale.length, r.errors.join(' | '));
+for (const r of report) {
+  console.log(`${r.name} ${r.size} ${r.theme}: 넘침 ${r.wider}`, r.errors.join(' | '));
+  for (const [what, list] of [['작은 글자', r.small], ['잘림', r.cut], ['흐림', r.pale]]) if (list.length) console.log(`  ${what}: ${list.join(' / ')}`);
+}
 if (bad.length) { console.error('옆으로 넘치거나 오류가 난 화면', bad.map(r => `${r.name}-${r.size}-${r.theme}`)); process.exit(1); }
