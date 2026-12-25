@@ -1,0 +1,139 @@
+{
+ "savedAt": "2026-12-25T09:00:00+09:00",
+ "projects": [
+  {
+   "name": "가온아파트 욕실",
+   "stage": 2,
+   "received": 2000000,
+   "phases": [
+    "철거",
+    "방수",
+    "타일",
+    "도기",
+    "줄눈"
+   ],
+   "inquiryAt": "2026-11-20"
+  },
+  {
+   "name": "다솜빌라 방수",
+   "stage": 2,
+   "received": 0,
+   "phases": [
+    "바탕 정리",
+    "하도",
+    "중도",
+    "상도",
+    "물 채워 보기"
+   ],
+   "inquiryAt": "2026-12-01"
+  },
+  {
+   "name": "나래마을 창호",
+   "stage": 1,
+   "received": 0,
+   "phases": [],
+   "inquiryAt": "2026-12-22"
+  },
+  {
+   "name": "라온상가 도배",
+   "stage": 3,
+   "received": 1500000,
+   "phases": [],
+   "doneAt": "2026-12-10"
+  }
+ ],
+ "quotes": [
+  {
+   "project": "다솜빌라 방수",
+   "date": "2026-12-03",
+   "vatIncluded": true,
+   "items": [
+    {
+     "qty": 1,
+     "price": 4363636
+    }
+   ]
+  },
+  {
+   "project": "라온상가 도배",
+   "date": "2026-12-11",
+   "stmt": {
+    "total": 1500000
+   }
+  }
+ ],
+ "schedule": [
+  {
+   "project": "가온아파트 욕실",
+   "title": "철거",
+   "date": "2026-12-08",
+   "report": {
+    "progress": "완료"
+   }
+  },
+  {
+   "project": "가온아파트 욕실",
+   "title": "방수",
+   "date": "2026-12-09",
+   "report": {
+    "progress": "완료"
+   }
+  },
+  {
+   "project": "가온아파트 욕실",
+   "title": "타일",
+   "date": "2026-12-14",
+   "report": {
+    "progress": "완료"
+   }
+  },
+  {
+   "project": "가온아파트 욕실",
+   "title": "도기",
+   "date": "2026-12-16",
+   "report": {
+    "progress": "완료"
+   }
+  },
+  {
+   "project": "가온아파트 욕실",
+   "title": "줄눈",
+   "date": "2026-12-18",
+   "report": {
+    "progress": "완료"
+   }
+  },
+  {
+   "project": "다솜빌라 방수",
+   "title": "바탕 정리",
+   "date": "2026-12-21",
+   "report": {
+    "progress": "완료"
+   }
+  },
+  {
+   "project": "다솜빌라 방수",
+   "title": "하도",
+   "date": "2026-12-22",
+   "report": {
+    "progress": "완료"
+   }
+  },
+  {
+   "project": "다솜빌라 방수",
+   "title": "중도",
+   "date": "2026-12-23",
+   "report": {
+    "progress": "완료"
+   }
+  }
+ ],
+ "asLog": [
+  {
+   "project": "라온상가 도배",
+   "date": "2026-12-20",
+   "status": "open"
+  }
+ ],
+ "files": []
+}

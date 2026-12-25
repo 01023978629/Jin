@@ -3,7 +3,7 @@ name: look
 # 화면 모양을 바꾼 PR 에서 진짜 크롬으로 사진을 찍어 봅니다(PC, 휴대폰 너비, 밝게, 어둡게).
 on:
   pull_request:
-    paths: ['*.css', '*.js', 'index.html', 'parts/look/**', 'tests/look_shots.mjs', '.github/workflows/look.yml']
+    paths: ['*.css', '*.js', 'index.html', 'parts/look/**', 'tests/look_*', '.github/workflows/look.yml']
 
 permissions:
   contents: read
@@ -22,6 +22,8 @@ jobs:
       - run: sudo apt-get install -y -q fonts-noto-cjk
       - run: npm install --no-save --no-package-lock playwright-core@1.55.0
       - name: 화면 찍기
+        env:
+          JIN_FIELD_SNAPSHOT: tests/look_sites.json  # 지어낸 공사 네 곳
         run: |
           python server.py --port 8765 --quiet --no-worker &
           for i in $(seq 30); do curl -sf http://127.0.0.1:8765/ > /dev/null && break; sleep 1; done

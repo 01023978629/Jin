@@ -9,6 +9,7 @@ from statistics import median
 
 import kakaobot_status
 import manmul_paths
+import site_line
 
 KST = timezone(timedelta(hours=9))
 CHANNELS = ("만물웹", "블로그", "네이버지도", "네이버클립", "당근", "메타", "카카오맵", "스레드")
@@ -266,7 +267,8 @@ def snapshot(data, names, local=False, *, now=None, bot=None, journal=None, heal
                 result["sources"]["field"].update(at=stamp.isoformat(timespec="minutes"),stale=now-stamp>timedelta(hours=48))
         best = None
         for source, file in (("회사 폴더",folder / "_현장.json"),("Google Drive",Path(cfg["drive"]))):
-            add("projects",file,lambda d: dict(projects(d,today),total=len(rows(d,"projects")),origin=source))
+            add("projects",file,lambda d: dict(projects(d,today),total=len(rows(d,"projects")),origin=source,
+                                              sites=site_line.site_lines(d,today,local)))
             item = result["sources"]["projects"]
             if item.get("value",{}).get("total") and (not best or item["at"] >= best["at"]):
                 best = item
@@ -275,7 +277,8 @@ def snapshot(data, names, local=False, *, now=None, bot=None, journal=None, heal
     else:
         add("field", base and base / "ledger.json", lambda d: field(d, today))
         export = os.environ.get("JIN_FIELD_SNAPSHOT") if bot is None else None
-        add("projects", Path(export) if export else base and base / "app_sites.json",lambda d: projects(d,today))
+        add("projects", Path(export) if export else base and base / "app_sites.json",
+            lambda d: dict(projects(d,today),sites=site_line.site_lines(d,today,local)))
         add("contracts", base and base / "contracts.json", lambda d: contracts(d,today,local))
     add("quotes", base and base / "docs.json",
         lambda d: sum(row.get("kind") == "estimate" for row in rows(d, "docs")))

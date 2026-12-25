@@ -21,10 +21,10 @@
 const $ = id => document.getElementById(id), e = jinEsc;
 const S = (...a) => ['문의', '견적', '공정', '내역서', '수금', 'AS'].map((name, i) => ({ name, done: a[i] ? a[i][0] : null, of: a[i] ? a[i][1] : null }));
 let asks = [
-  { id: 1, now: 1, kind: '시작해도 될까요', who: '자재팀', title: '다솜빌라 방수 자재 주문서 쓰기', due: '오늘 오후 6시까지', said: ['방수 자재 주문서 초안을 쓰려고 해요.', '주문은 하지 않고, 글만 써 둘게요.'], yes: '시작하기', no: '하지 않기', after: '시작하면 자재팀이 초안을 써요.' },
-  { id: 2, now: 1, kind: '맞는지 봐 주세요', who: '경리팀', title: '가온아파트 내역서에 빠진 줄이 있어요', due: '오늘까지', said: ['욕실 줄눈 공사는 끝났는데 내역서에 없어요.', '35만 원을 한 줄 더할까요?'], yes: '더하기', no: '그대로 두기', after: '더하면 내역서 초안만 바뀌고, 고객에게는 가지 않아요.' },
-  { id: 3, kind: '답장이 준비됐어요', who: '고객센터', title: '나래마을 고객님께 보낼 답장', due: '내일까지', said: ['안녕하세요, 만물인테리어예요.', '창문은 금요일 오전에 가서 볼 수 있어요. 오전 10시 괜찮으세요?'], yes: '복사하고 끝내기', no: '다시 쓰게 하기', after: '보내기는 대표님이 카톡에서 직접 하세요.' },
-  { id: 4, kind: '골라 주세요', who: '홍보팀', title: '이번 주 당근에 올릴 글', due: '화요일까지', said: ['욕실 줄눈 하루 공사 이야기로 썼어요.', '사진은 전과 후 한 장씩이에요.'], yes: '이 글로 하기', no: '다른 글 쓰게 하기', after: '올리기는 대표님이 직접 하세요.' }
+  { id: 1, art: 'start', now: 1, kind: '시작해도 될까요', who: '자재팀', title: '다솜빌라 방수 자재 주문서 쓰기', due: '오늘 오후 6시까지', said: ['방수 자재 주문서 초안을 쓰려고 해요.', '주문은 하지 않고, 글만 써 둘게요.'], yes: '시작하기', no: '하지 않기', after: '시작하면 자재팀이 초안을 써요.' },
+  { id: 2, art: 'check', now: 1, kind: '맞는지 봐 주세요', who: '경리팀', title: '가온아파트 내역서에 빠진 줄이 있어요', due: '오늘까지', said: ['욕실 줄눈 공사는 끝났는데 내역서에 없어요.', '35만 원을 한 줄 더할까요?'], yes: '더하기', no: '그대로 두기', after: '더하면 내역서 초안만 바뀌고, 고객에게는 가지 않아요.' },
+  { id: 3, art: 'reply', kind: '답장이 준비됐어요', who: '고객센터', title: '나래마을 고객님께 보낼 답장', due: '내일까지', said: ['안녕하세요, 만물인테리어예요.', '창문은 금요일 오전에 가서 볼 수 있어요. 오전 10시 괜찮으세요?'], yes: '복사하고 끝내기', no: '다시 쓰게 하기', after: '보내기는 대표님이 카톡에서 직접 하세요.' },
+  { id: 4, art: 'tell', kind: '골라 주세요', who: '홍보팀', title: '이번 주 당근에 올릴 글', due: '화요일까지', said: ['욕실 줄눈 하루 공사 이야기로 썼어요.', '사진은 전과 후 한 장씩이에요.'], yes: '이 글로 하기', no: '다른 글 쓰게 하기', after: '올리기는 대표님이 직접 하세요.' }
 ];
 const sites = [
   { name: '가온아파트 욕실', steps: S([1, 1], [1, 1], [5, 5], [0, 1], [200, 350]), line: '지금 내역서: 아직', gap: '돈은 받고 있는데 내역서가 없어요', got: 200, all: 350 },
@@ -43,32 +43,38 @@ const chats = [
   { name: '라온아파트 고객님', tag: ['다시 연락', 'wait'], line: '견적 보고 연락 준다고 하심', ask: '이틀이 지났어요. 안부 글을 써 뒀어요', at: '수요일' },
   { name: '가온아파트 고객님', tag: ['공사하기로 함', 'done'], line: '다음 주 화요일로 정함', ask: '', at: '월요일' }
 ];
-const tabs = [['ok', '확인함'], ['site', '공사'], ['call', '고객센터'], ['ai', 'AI 직원'], ['more', '설정']];
+const tabs = [
+  ['ok', '확인함', '<path d="M3 13v7h18v-7M3 13 6 4h12l3 9h-6l-1 3h-4l-1-3z"/>'],
+  ['site', '공사', '<path d="M3 11 12 4l9 7M6 9v11h12V9M10 20v-6h4v6"/>'],
+  ['call', '고객센터', '<path d="M3 4h18v13H10l-4 4v-4H3zM7 9h10M7 12.5h6"/>'],
+  ['ai', 'AI 직원', '<path d="M5 12a7 7 0 0 1 14 0zM3 12h18M7 12v2a5 5 0 0 0 10 0v-2M12 5v4"/>'],
+  ['more', '설정', '<path d="M3 7h10M17 7h4M3 17h4M11 17h10"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>']
+];
 let tab = 'ok', pick = 1, all = false, big = false, gone = null, timer;
 const won = n => n.toLocaleString('ko-KR') + '만 원';
-const head = (title, extra = '') => `<header class="j-top"><h1>${title}</h1><span class="j-ok">Jin이 잘 돌고 있어요</span><button class="j-btn line" data-do="big" aria-pressed="${big}">${big ? '보통 글자' : '큰 글자'}</button>${extra}</header>`;
+const head = (title, extra = '') => `<header class="j-top"><h1>${title}</h1>${jinScene(tab)}<span class="j-ok">Jin이 잘 돌고 있어요</span><button class="j-btn line" data-do="big" aria-pressed="${big}">${big ? '보통 글자' : '큰 글자'}</button>${extra}</header>`;
 const views = {
   ok() {
-    if (!asks.length) return head('확인함') + '<div class="j-card j-empty"><h2>정하실 일이 없어요</h2><p>새 일이 생기면 여기에 떠요.</p></div>';
+    if (!asks.length) return head('확인함') + `<div class="j-card j-empty">${jinArt('rest')}<h2>정하실 일이 없어요</h2><p>새 일이 생기면 여기에 떠요.</p></div>`;
     const at = Math.max(asks.findIndex(x => x.id === pick), 0), x = asks[at], hot = asks.filter(a => a.now).length;
     return head(`정하실 일 ${asks.length}가지`) + `<div class="j-two ${all ? 'all' : ''}">
-      <div class="j-list">${asks.map(a => `<button class="j-row" data-pick="${a.id}" aria-pressed="${a.id === x.id}">${a.now ? '<span class="j-tag now">급함</span> ' : ''}<small>${e(a.kind)}</small><b>${e(a.title)}</b><small>${e(a.due)}</small></button>`).join('')}</div>
-      <div class="j-pane"><article class="j-card"><p>${x.now ? '<span class="j-tag now">급함</span> ' : ''}<small>${e(x.kind)} · ${e(x.who)}</small></p><h2 style="font-size:1.4em;margin-top:6px">${e(x.title)}</h2><p style="font-weight:700">${e(x.due)}</p>
+      <div class="j-list">${asks.map(a => `<button class="j-row" data-pick="${a.id}" aria-pressed="${a.id === x.id}"><span class="j-pic">${jinArt(a.art)}<span>${a.now ? '<span class="j-tag now">급함</span> ' : ''}<small>${e(a.kind)}</small><b>${e(a.title)}</b><small>${e(a.due)}</small></span></span></button>`).join('')}</div>
+      <div class="j-pane"><article class="j-card"><p class="j-pic">${jinArt(x.art)}<span>${x.now ? '<span class="j-tag now">급함</span> ' : ''}<small>${e(x.kind)} · ${e(x.who)}</small></span></p><h2 style="font-size:1.4em;margin-top:8px">${e(x.title)}</h2><p style="font-weight:700">${e(x.due)}</p>
         <div class="j-said">${x.said.map(s => `<p>${e(s)}</p>`).join('')}</div>
         <div class="j-acts"><button class="j-btn go wide" data-end="yes">${e(x.yes)}</button><button class="j-btn" data-end="no">${e(x.no)}</button><button class="j-btn" data-end="later">나중에</button></div>
         <p class="j-dim" style="margin-top:12px">${e(x.after)}</p></article>
       <div class="j-foot"><button class="j-btn line" data-step="-1">앞 것</button><button class="j-btn line" data-do="all">${at + 1} / ${asks.length} 모두 보기</button><button class="j-btn line" data-step="1">다음 것</button></div></div></div>`;
   },
-  site: () => head('공사') + `<div class="j-stack">${sites.map(s => `<article class="j-card"><h2>${e(s.name)}</h2><p>${e(s.line)}${s.gap ? ` <span class="j-tag now">${e(s.gap)}</span>` : ''}</p>${jinTape(s.steps)}${s.all ? `<p style="margin-top:14px">${s.got ? `받은 돈 <b>${won(s.got)}</b>` : '아직 받은 돈이 없어요'} <span class="j-dim">전체 ${won(s.all)}</span></p>` : ''}</article>`).join('')}</div>`,
+  site: () => head('공사') + `<div class="j-stack">${sites.map(s => `<article class="j-card"><div class="j-pic">${jinSiteArt(s.name)}<div><h2>${e(s.name)}</h2><p>${e(s.line)}${s.gap ? ` <span class="j-tag now">${e(s.gap)}</span>` : ''}</p></div></div>${jinTape(s.steps)}${s.all ? `<p style="margin-top:14px">${s.got ? `받은 돈 <b>${won(s.got)}</b>` : '아직 받은 돈이 없어요'} <span class="j-dim">전체 ${won(s.all)}</span></p>` : ''}</article>`).join('')}</div>`,
   call: () => head('고객센터', '<button class="j-btn go" data-say="견본에서는 새 문의를 적지 않아요">새 문의 적기</button>') + `<div class="j-stack">${chats.map(c => `<article class="j-card"><p><span class="j-tag ${c.tag[1]}">${c.tag[0]}</span> <small>${c.at}</small></p><h2 style="margin-top:6px">${e(c.name)}</h2><p>${e(c.line)}</p>${c.ask ? `<p class="j-dim">${c.tag[1] === 'now' ? '여쭤볼 것: ' : ''}${e(c.ask)}</p><div style="margin-top:14px"><button class="j-btn" data-say="견본이라 답장은 확인함에 하나만 있어요">답장 초안 보기</button></div>` : ''}</article>`).join('')}</div>`,
   ai: () => head('AI 직원') + `<section class="j-card"><h2>이번 주 쓴 양</h2><div class="j-stack" style="margin-top:12px">${limits.map(l => `<div><p><b>${l[0]}</b> ${l[1]}% <span class="j-dim">${l[2]}</span></p><div class="j-bar"><i class="${l[1] > 90 ? 'high' : ''}" style="width:${l[1]}%"></i></div></div>`).join('')}</div></section>
-    <section class="j-card">${people.map(p => `<div class="j-row"><b>${e(p.name)} <small>${e(p.team)}</small></b><p>${e(p.now)}</p><small>다음 일: ${e(p.next)}</small></div>`).join('')}</section>`,
+    <section class="j-card">${people.map((p, n) => `<div class="j-row j-pic">${jinFace(n)}<div><b>${e(p.name)} <small>${e(p.team)}</small></b><p>${e(p.now)}</p><small>다음 일: ${e(p.next)}</small></div></div>`).join('')}</section>`,
   more: () => head('설정') + `<section class="j-card"><h2>고도화 1단계 '잃지 않기'</h2><p class="j-dim">남은 것 2가지: 백업만으로 켜 보기, 현장웹 오류 고치기</p>${jinTape([{ name: '잃지 않기', done: 1, of: 3 }, { name: '실제로 쓰기' }, { name: '한 줄로 잇기' }, { name: '챙기기' }])}</section>
     <section class="j-card">${[['동기화와 PC 점검', '늘 위에 떠 있던 것을 이리 옮겼어요. 문제가 생길 때만 확인함에 떠요.'], ['실행 로그', '프로그램이 한 일을 시간 순서로 봐요.'], ['작업방과 예전 작업 지시', '자주 안 쓰시는 화면은 여기에 모았어요.']].map(m => `<button class="j-row" data-say="견본에서는 열리지 않아요"><b>${m[0]}</b><small>${m[1]}</small></button>`).join('')}</section>`
 };
 function draw() {
   document.body.classList.toggle('big', big);
-  $('nav').innerHTML = '<p class="j-mark">만물 허브</p>' + tabs.map(([id, name]) => `<button class="j-nav" data-tab="${id}" ${id === tab ? 'aria-current="page"' : ''}><span>${name}</span><em>${id === 'ok' && asks.length ? asks.length : ''}</em></button>`).join('');
+  $('nav').innerHTML = '<p class="j-mark">만물 허브</p>' + tabs.map(([id, name, icon]) => `<button class="j-nav" data-tab="${id}" ${id === tab ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${name}</span><em>${id === 'ok' && asks.length ? asks.length : ''}</em></button>`).join('');
   $('main').innerHTML = views[tab]();
 }
 function toast(text, back) { clearTimeout(timer); $('toast').innerHTML = `<span>${e(text)}</span>` + (back ? '<button data-do="back">되돌리기</button>' : ''); $('toast').hidden = false; timer = setTimeout(() => { $('toast').hidden = true; }, 6000); }

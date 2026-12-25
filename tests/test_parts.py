@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 PARTS = Path(__file__).resolve().parent.parent / "parts"
-sys.path[:0] = [str(PARTS), str(PARTS / "look")]
+sys.path[:0] = [str(PARTS), str(PARTS / "look"), str(PARTS.parent / "scripts")]
 
 from care import next_look, today, workday  # noqa: E402
 from chain import chain, said  # noqa: E402
@@ -79,7 +79,7 @@ class KeepCode(unittest.TestCase):
 class Chain(unittest.TestCase):
     def test_says_how_much(self):
         self.assertEqual([said(3, 5), said(0, 5), said(None, 5), said(1, 0), said(6, 5)],
-                         ["5가지 중 3가지만 됨", "아직", "모름", "모름", "모두 됨"])
+                         ["5가지 중 3가지만 됨", "아직", "모름", "하는 중", "모두 됨"])
         got = chain({"문의": (1, 1), "견적": (1, 1), "공정": (3, 5)})
         self.assertEqual((got["line"], got["missing"]), ("지금 공정: 5가지 중 3가지만 됨", []))
         got = chain({"문의": (1, 1), "견적": (1, 1), "공정": (5, 5), "내역서": (0, 1), "수금": (2, 5)})
@@ -156,10 +156,13 @@ class Look(unittest.TestCase):
                  {"name": "<b>수금", "done": 2, "of": 5}, {"name": "AS", "done": None, "of": None}]
         code = (PARTS.parent / "look.js").read_text(encoding="utf-8")
         code += f"\nprocess.stdout.write(jinTape({json.dumps(steps)}));"
+        code += "\nprocess.stdout.write(jinTape([{name:'공정',done:null,of:null},{name:'수금',done:5,of:null}]));"
         out = subprocess.run(["node", "-"], input=code, capture_output=True, text=True,
                              encoding="utf-8", check=True).stdout
         self.assertIn("공정 됨, 내역서 빠짐, &#60;b&#62;수금 하는 중, AS 아직", out)
         self.assertIn('class="gap">내역서', out)
+        self.assertIn("공정 모름, 수금 하는 중", out)
+        self.assertNotIn('class="gap">공정', out)
         self.assertNotIn("<b>", out)
 
 
