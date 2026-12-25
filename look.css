@@ -3,7 +3,7 @@
 :root{
   color-scheme:light;
   --bg:light-dark(#f2f5f3,#0f1512); --card:light-dark(#ffffff,#18201c); --sunk:light-dark(#e8eeea,#222c27);
-  --ink:light-dark(#14201b,#eef4f0); --ink-2:light-dark(#3f4d46,#bfcbc4); --ink-3:light-dark(#5f6d66,#97a59d);
+  --ink:light-dark(#14201b,#eef4f0); --ink-2:light-dark(#3f4d46,#bfcbc4); --ink-3:light-dark(#55625b,#97a59d);
   --line:light-dark(#d6deda,#2d3832); --line-2:var(--sunk);
   --brand:light-dark(#0b6a54,#46c7a4); --brand-deep:light-dark(#084e3e,#7addc1); --brand-soft:light-dark(#dff0ea,#17382f); --brand-ink:var(--brand); --on-brand:light-dark(#ffffff,#06201a);
   --blue:var(--brand); --blue-soft:var(--brand-soft);
@@ -122,3 +122,6 @@
 :root[data-theme] .topbar-pills .pill-live{display:none}
 :root[data-theme] .topbar{align-items:center}
 :root[data-theme] .topbar-lead{flex:1 1 auto}
+:root[data-theme] .shift-axis-track{color:var(--ink-3)}
+:root[data-theme] .shift-track{background:var(--sunk)}
+@media(max-width:860px){:root[data-theme] .shift-block small{display:none} :root[data-theme] .shift-block em{letter-spacing:-.05em}}

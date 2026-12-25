@@ -2509,8 +2509,8 @@ body.log-open{overflow:hidden}
 .theme-btn .th-label{font-style:normal}
 [data-theme="dark"] .theme-btn .th-sun{display:block}
 [data-theme="dark"] .theme-btn .th-moon{display:none}
-[data-theme="dark"] .theme-btn{background:#141e2d;border-color:var(--line);color:var(--ink-2)}
-[data-theme="dark"] .theme-btn:hover{background:#1e2b3d;color:var(--ink)}
+[data-theme="dark"] .theme-btn{background:var(--card);border-color:var(--line);color:var(--ink-2)}
+[data-theme="dark"] .theme-btn:hover{background:var(--sunk);color:var(--ink)}
 
 /* ── 지시 창 : T3 루프 줄 ─────────────────────────────────────────── */
 .order-loop{
@@ -2750,32 +2750,32 @@ body.log-open{overflow:hidden}
     linear-gradient(180deg,#070d16 0%,#050a12 100%);
   border-right-color:#0a1119;
 }
-[data-theme="dark"] .side-usage{background:#101a2b;border-color:#1c2840}
-[data-theme="dark"] .bar{background:#1b2740}
+[data-theme="dark"] .side-usage{background:var(--sunk);border-color:#1c2840}
+[data-theme="dark"] .bar{background:var(--sunk)}
 
 /* 버튼 · 칩 · 배지 */
-[data-theme="dark"] .btn{background:#18222f;border-color:var(--line);color:var(--ink-2)}
-[data-theme="dark"] .btn:hover{background:#22303f}
+[data-theme="dark"] .btn{background:var(--sunk);border-color:var(--line);color:var(--ink-2)}
+[data-theme="dark"] .btn:hover{background:var(--sunk)}
 [data-theme="dark"] .btn-primary{background:var(--brand-btn);border-color:var(--brand-btn);color:#f2fffb;
   box-shadow:0 6px 14px -8px rgba(25,152,127,.9)}
 [data-theme="dark"] .btn-primary:hover{background:var(--brand-btn-hover)}
-[data-theme="dark"] .btn-dark{background:#1d2c42;border-color:#26405c;color:#eaf3ff}
-[data-theme="dark"] .btn-dark:hover{background:#26374f}
-[data-theme="dark"] .btn-ghost{background:#141e2d}
-[data-theme="dark"] .btn-ghost:hover{background:#1e2b3d}
+[data-theme="dark"] .btn-dark{background:var(--sunk);border-color:#26405c;color:#eaf3ff}
+[data-theme="dark"] .btn-dark:hover{background:var(--sunk)}
+[data-theme="dark"] .btn-ghost{background:var(--card)}
+[data-theme="dark"] .btn-ghost:hover{background:var(--sunk)}
 [data-theme="dark"] .btn-warn{background:var(--amber-soft);border-color:#4a3a17;color:var(--amber)}
-[data-theme="dark"] .icon-btn{background:#1a2534}
-[data-theme="dark"] .icon-btn:hover{background:#233043;color:var(--ink)}
-[data-theme="dark"] .pill-muted{background:#1b2637;color:#9aabc0}
+[data-theme="dark"] .icon-btn{background:var(--sunk)}
+[data-theme="dark"] .icon-btn:hover{background:var(--sunk);color:var(--ink)}
+[data-theme="dark"] .pill-muted{background:var(--sunk);color:#9aabc0}
 [data-theme="dark"] .pill-live{border-color:#1f4a38}
 [data-theme="dark"] .pill-live.is-paused{border-color:#4a3a17}
-[data-theme="dark"] .theme-btn{background:#141e2d}
-[data-theme="dark"] .topbar-search{background:#141e2d;border-color:var(--line)}
-[data-theme="dark"] .topbar-search:hover{background:#1e2b3d;border-color:#2b3d55}
-[data-theme="dark"] .topbar-search kbd{background:#1b2637;border-color:var(--line);color:#a8b8cc}
-[data-theme="dark"] .log-btn{background:#141e2d;border-color:var(--line)}
-[data-theme="dark"] .log-btn:hover{background:#1e2b3d;border-color:#2b3d55}
-[data-theme="dark"] .conn{background:#141e2d;border-color:var(--line)}
+[data-theme="dark"] .theme-btn{background:var(--card)}
+[data-theme="dark"] .topbar-search{background:var(--card);border-color:var(--line)}
+[data-theme="dark"] .topbar-search:hover{background:var(--sunk);border-color:#2b3d55}
+[data-theme="dark"] .topbar-search kbd{background:var(--sunk);border-color:var(--line);color:#a8b8cc}
+[data-theme="dark"] .log-btn{background:var(--card);border-color:var(--line)}
+[data-theme="dark"] .log-btn:hover{background:var(--sunk);border-color:#2b3d55}
+[data-theme="dark"] .conn{background:var(--card);border-color:var(--line)}
 [data-theme="dark"] .conn[data-state="server"]{background:var(--green-soft);border-color:#1f4a38}
 [data-theme="dark"] .conn[data-state="static"]{background:var(--amber-soft);border-color:#4a3a17}
 [data-theme="dark"] .sync-btn{background:var(--brand-btn);border-color:var(--brand-btn);color:#f2fffb}
@@ -2807,7 +2807,7 @@ body.log-open{overflow:hidden}
 [data-theme="dark"] .out-type,
 [data-theme="dark"] .loop-badge,
 [data-theme="dark"] .slot,
-[data-theme="dark"] .shift-axis-track{background:#1b2637;color:#9fb0c6;border-color:var(--line)}
+[data-theme="dark"] .shift-axis-track{background:var(--sunk);color:#9fb0c6;border-color:var(--line)}
 
 /* 입력 · 목록 바탕 */
 [data-theme="dark"] .input,
@@ -2866,16 +2866,16 @@ body.log-open{overflow:hidden}
 [data-theme="dark"] .pv,
 [data-theme="dark"] .pv-player,
 [data-theme="dark"] .chk-box,
-[data-theme="dark"] .switch::after{background:#141e2d}
+[data-theme="dark"] .switch::after{background:var(--card)}
 [data-theme="dark"] .datebar{border-color:var(--line)}
 [data-theme="dark"] .cmdk-panel,[data-theme="dark"] .sheet{background:var(--card)}
 [data-theme="dark"] .switch::after{background:#e8eefa;box-shadow:0 1px 3px rgba(0,0,0,.55)}
-[data-theme="dark"] .switch{background:#2b3a4f}
+[data-theme="dark"] .switch{background:var(--sunk)}
 [data-theme="dark"] .switch[aria-checked="true"]{background:var(--brand-btn)}
-[data-theme="dark"] .seg-ctl{background:#1b2637}
-[data-theme="dark"] .meter{background:#1b2637}
-[data-theme="dark"] .pv-prog{background:#1b2637}
-[data-theme="dark"] .t3-rule .t3-box{border-color:#33445c;background:#141e2d}
+[data-theme="dark"] .seg-ctl{background:var(--sunk)}
+[data-theme="dark"] .meter{background:var(--sunk)}
+[data-theme="dark"] .pv-prog{background:var(--sunk)}
+[data-theme="dark"] .t3-rule .t3-box{border-color:#33445c;background:var(--card)}
 
 /* 선택된 칩 — 어두운 바탕에서는 브랜드 남색 계열로 */
 [data-theme="dark"] .date-btn.active,
@@ -2924,7 +2924,7 @@ body.log-open{overflow:hidden}
 [data-theme="dark"] .fp-now,[data-theme="dark"] .fph-top svg{color:#9fc7ff}
 [data-theme="dark"] .pipe-stage.done{background:#0f201b;border-color:#1f4a38}
 [data-theme="dark"] .pipe-stage.done .pipe-top em{background:#123a33;border-color:#1f4a38;color:var(--green)}
-[data-theme="dark"] .pipe-stage.live{background:#101f30;border-color:#1e3a57}
+[data-theme="dark"] .pipe-stage.live{background:var(--sunk);border-color:#1e3a57}
 [data-theme="dark"] .pipe-stage.live .pipe-top em{background:#16263f;border-color:#1e3a57;color:var(--blue)}
 [data-theme="dark"] .pipe-stage.wait{background:#241c0e;border-color:#4a3a17}
 [data-theme="dark"] .pipe-stage.wait .pipe-top em{background:#33270f;border-color:#4a3a17;color:var(--amber)}
@@ -2935,12 +2935,12 @@ body.log-open{overflow:hidden}
 [data-theme="dark"] .mode-btn.on b{color:#8ee8d0}
 [data-theme="dark"] .org-node.lead{border-color:#1f4a38}
 [data-theme="dark"] .org-node.promo{background:#0f201b;border-color:#1c4436}
-[data-theme="dark"] .org-node.field{background:#101f30;border-color:#1e3a57}
+[data-theme="dark"] .org-node.field{background:var(--sunk);border-color:#1e3a57}
 [data-theme="dark"] .org-node.publish{background:#241f16;border-color:#4a3f2a}
 [data-theme="dark"] .org-node.publish .org-role{color:#e0c48d}
 [data-theme="dark"] .sched-bar[data-state="server"]{background:linear-gradient(140deg,#0f1f1c,#111a29 55%)}
 [data-theme="dark"] .sq-res{color:var(--brand-ink)}
-[data-theme="dark"] .run-draft{background:#0f1826;color:var(--ink-2)}
+[data-theme="dark"] .run-draft{background:var(--card);color:var(--ink-2)}
 [data-theme="dark"] .run-checks li,[data-theme="dark"] .pv-rules li,[data-theme="dark"] .pv-counts{border-color:var(--line-2)}
 [data-theme="dark"] .log-kind.shift{background:var(--amber-soft);color:var(--amber)}
 [data-theme="dark"] .out-type.pr{background:var(--violet-soft);color:var(--violet)}
@@ -2953,26 +2953,26 @@ body.log-open{overflow:hidden}
 
 /* 사진 · 미리보기 그림 바탕 */
 [data-theme="dark"] .art,
-[data-theme="dark"] .ba{background:#1a2431}
+[data-theme="dark"] .ba{background:var(--sunk)}
 [data-theme="dark"] .pv-tile.art-tile,
-[data-theme="dark"] .pvh-half{background:#1a2431}
+[data-theme="dark"] .pvh-half{background:var(--sunk)}
 [data-theme="dark"] .pv-reel-frame,
-[data-theme="dark"] .pv-yt-frame{background:#16202c}
+[data-theme="dark"] .pv-yt-frame{background:var(--sunk)}
 [data-theme="dark"] .pv-body{color:#c3cfdf}
 [data-theme="dark"] .pv-th-actions{color:#a8b8cc}
 [data-theme="dark"] .pv-dg-tags span,
-[data-theme="dark"] .pv-km-foot span{background:#1b2637;color:#a8b8cc}
+[data-theme="dark"] .pv-km-foot span{background:var(--sunk);color:#a8b8cc}
 [data-theme="dark"] .pv-tag{background:#33270f;color:#f2c56d}
 [data-theme="dark"] .pv-km-name{background:rgba(17,26,41,.92);color:#dff6ee}
 [data-theme="dark"] .pv-web-cta{background:#10241f;border-color:#1f4a38}
 [data-theme="dark"] .pv-web-cta b{color:var(--brand-ink)}
-[data-theme="dark"] .kakao{background:#243545}
-[data-theme="dark"] .kakao-bubble{background:#0f1826;color:#e6eefa}
+[data-theme="dark"] .kakao{background:var(--sunk)}
+[data-theme="dark"] .kakao-bubble{background:var(--card);color:#e6eefa}
 [data-theme="dark"] .shift-block.night{background:#16233a;border-color:#26374f;color:#a9c6f5}
 [data-theme="dark"] .shift-block.limit{background:#2e2110;border-color:#4a3a17;color:#f2c56d}
-[data-theme="dark"] .shift-pin{background:#0f1826}
+[data-theme="dark"] .shift-pin{background:var(--card)}
 [data-theme="dark"] .shift-pin-track{border-top-color:#24324a}
-[data-theme="dark"] .team-card::before{background:#233042}
+[data-theme="dark"] .team-card::before{background:var(--sunk)}
 [data-theme="dark"] .doc-mark{background:var(--green-soft);color:var(--green)}
 [data-theme="dark"] .t3-step.done{background:linear-gradient(170deg,#0f201b,var(--surface-in) 70%);border-color:#1f4a38}
 [data-theme="dark"] .t3-step.bad{background:linear-gradient(170deg,#2a1615,var(--surface-in) 70%);border-color:#5a2a28}
@@ -2989,10 +2989,10 @@ body.log-open{overflow:hidden}
 [data-theme="dark"] .shift-block.tight{background:#123a33}
 [data-theme="dark"] .order-mode-hint{background:var(--surface-in);border-color:var(--line-2)}
 [data-theme="dark"] .shift-sw.live{background:#1f4a38}
-[data-theme="dark"] .shift-sw.night{background:#26374f}
+[data-theme="dark"] .shift-sw.night{background:var(--sunk)}
 [data-theme="dark"] .shift-sw.limit{background:#4a3a17}
-[data-theme="dark"] .wd-dot{background:#2b3a4f}
-[data-theme="dark"] .lg-dot{background:#2b3a4f}
+[data-theme="dark"] .wd-dot{background:var(--sunk)}
+[data-theme="dark"] .lg-dot{background:var(--sunk)}
 [data-theme="dark"] .wd.future .wd-dot,[data-theme="dark"] .lg-dot.future{background:transparent;border-color:#2b3a4f}
 [data-theme="dark"] .task-chev{color:#4a5b72}
 [data-theme="dark"] .empty-state svg,[data-theme="dark"] .pipe-arrow,[data-theme="dark"] .ho-arrow,
@@ -3013,11 +3013,11 @@ html:not([data-theme="dark"]){--ink-3:#647186}
 [data-theme="dark"] .ch-chip:hover{background:var(--hover)}
 [data-theme="dark"] .pv-cta{background:var(--surface-2);border-color:var(--line);color:var(--ink-2)}
 [data-theme="dark"] .pv-cta:hover{background:var(--hover);border-color:#2b3d55;color:var(--ink)}
-[data-theme="dark"] .sb-team{background:#1b2637;color:#a8b8cc;border-color:var(--line)}
+[data-theme="dark"] .sb-team{background:var(--sunk);color:#a8b8cc;border-color:var(--line)}
 [data-theme="dark"] .sb-team b{color:#c6d3e4}
 [data-theme="dark"] .sb-team.hot{background:var(--amber-soft);color:var(--amber)}
 [data-theme="dark"] .sb-team.hot b{color:var(--amber)}
-[data-theme="dark"] .ph{background:#1a2431;border-color:var(--line)}
+[data-theme="dark"] .ph{background:var(--sunk);border-color:var(--line)}
 [data-theme="dark"] .ph.after .ph-tag{background:rgba(31,157,132,.92)}
 [data-theme="dark"] .ts-at{background:#12302a;color:var(--brand-ink)}
 /* 라이트 보조 눈금 글자 */
