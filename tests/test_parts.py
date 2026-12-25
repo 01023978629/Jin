@@ -173,7 +173,7 @@ class Troubles(unittest.TestCase):
         code = app[start:app.index("function bkRenderSched()", start)]
         code += f"""
 var sched = {{enabled: true}}, MODE = 'live', META = {{generatedAt: new Date().toISOString()}};
-var BK = {{state: 'server', doctor: {{summary: {{warn: 2}}}}, accountUsage: {{accounts: [{{label: '클로드', full: false}}]}}}};
+var ui = {{tab: 'loop'}}, BK = {{state: 'server', doctor: {{summary: {{warn: 2}}}}, accountUsage: {{accounts: [{{label: '클로드', full: false}}]}}}};
 function bkSchedDoc() {{ return sched; }}
 function accountUsageAtLimit(a) {{ return a.full; }}
 {setup}
@@ -185,6 +185,8 @@ process.stdout.write(JSON.stringify(bkTroubles()));"""
     def test_quiet_when_all_is_well(self):
         self.assertEqual(self.found(""), [])
         self.assertEqual(self.found("BK = {state: 'checking'};"), [])
+        old = "META.generatedAt = '2026-01-01T00:00+09:00'; ui.tab = 'manmul';"
+        self.assertEqual(self.found(old), [])                    # 만물 현황은 PC 자료를 바로 읽습니다
         self.assertEqual(self.found("BK.doctor = null; BK.accountUsage = null; sched = null;"), [])
 
     def test_speaks_when_something_is_wrong(self):
