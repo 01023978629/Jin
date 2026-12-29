@@ -1848,8 +1848,6 @@ def run_cycle(reason="auto"):
     normal = fast_mode.normal_interval_sec(normalize_scheduler(load_runtime().get("scheduler")))
     QUIET_CYCLE.on = (reason == "auto" and fast_mode.read(FAST_MODE_FILE)["enabled"]
                       and FULL_CYCLE["at"] is not None and time.monotonic() - FULL_CYCLE["at"] < normal)
-    if not QUIET_CYCLE.on:
-        FULL_CYCLE["at"] = time.monotonic()
     add_log("loop", "24시 루프 사이클 시작 · " + ("자동" if reason == "auto" else "수동"),
             "원천 동기화 + 지금 단계 점검")
     result = {"sync": None, "stage": None}
@@ -1909,6 +1907,10 @@ def run_cycle(reason="auto"):
             result["backup"] = automatic_backup()
         add_log("loop", "24시 루프 사이클 종료", "다음 %s" % (sch["nextAt"][11:16] or "—"),
                 ok=cycle["ok"], ms=cycle["ms"])
+        if not QUIET_CYCLE.on:
+            # 백업 · 기록까지 마친 전체 사이클만 다음 일반 주기의 기준으로 삼습니다.
+            # 자동 백업에 닿기 전에 예외로 끊긴 사이클은 기준을 옮기지 않아 다음 사이클에서 다시 시도합니다.
+            FULL_CYCLE["at"] = time.monotonic()
         return {"ok": cycle["ok"], "cycle": cycle, "stage": result.get("stage"),
                 "scheduler": sch, "backup": result.get("backup"),
                 "sync": ({k: sync_doc.get(k) for k in ("ok", "fallback", "message", "reason")}
