@@ -225,6 +225,12 @@ class ServerFastModeHookTest(unittest.TestCase):
         base = Path(self._tmp.name)
         self._orig = (server.RUNTIME_FILE, server.LOGS_FILE, server.QUEUE_FILE,
                       server.FAST_MODE_FILE, server.jin_backup)
+        # 사이클 상태는 모듈 전체가 함께 쓰므로 시험 사이에 남지 않게 돌려 놓습니다
+        self._full_cycle = server.FULL_CYCLE
+        self._full_at = server.FULL_CYCLE.get("at")
+        self._quiet_on = getattr(server.QUIET_CYCLE, "on", False)
+        server.FULL_CYCLE["at"] = None
+        server.QUIET_CYCLE.on = False
         server.RUNTIME_FILE = base / "runtime-state.json"
         server.LOGS_FILE = base / "server-logs.json"
         server.QUEUE_FILE = base / "command-queue.json"
@@ -241,6 +247,9 @@ class ServerFastModeHookTest(unittest.TestCase):
     def tearDown(self):
         (server.RUNTIME_FILE, server.LOGS_FILE, server.QUEUE_FILE,
          server.FAST_MODE_FILE, server.jin_backup) = self._orig
+        server.FULL_CYCLE = self._full_cycle
+        self._full_cycle["at"] = self._full_at
+        server.QUIET_CYCLE.on = self._quiet_on
         self._tmp.cleanup()
 
     def _next_at(self):
@@ -302,6 +311,46 @@ class ServerFastModeHookTest(unittest.TestCase):
             with patch.object(server, "_begin_sync", return_value=False):
                 server.run_cycle("manual")               # 직접 누른 1회는 늘 백업 · 기록
             self.assertEqual(backup.call_count, 3)
+
+    def test_failed_full_cycle_does_not_hold_back_the_next_backup(self):
+        """전체 사이클이 백업에 닿기 전에 끊겨도 다음 사이클은 다시 전체 사이클로 돕니다."""
+        fast_mode.write(server.FAST_MODE_FILE, {"enabled": True, "interval_sec": 60})
+        backup = unittest.mock.Mock(return_value={"ok": True})
+        clock = unittest.mock.Mock(return_value=1000.0)
+        with patch.object(server, "automatic_backup", backup), patch.object(server, "jin_backup", object()), \
+                patch.object(server.time, "monotonic", clock):
+            self._run_cycle()                                  # 전체 사이클 · 백업 1
+            self.assertEqual(backup.call_count, 1)
+            clock.return_value = 1000.0 + 30 * 60               # 일반 주기 도달, 그런데 시작하자마자 끊김
+            with patch.object(server, "_begin_sync", side_effect=RuntimeError("끊김")):
+                with self.assertRaises(RuntimeError):
+                    server.run_cycle("auto")
+            self.assertEqual(server.FULL_CYCLE["at"], 1000.0)    # 끊긴 사이클은 기준을 옮기지 않습니다
+            clock.return_value = 1000.0 + 30 * 60 + 60          # 1분 뒤: 아직 백업을 못 했으니 다시 전체 사이클
+            self._run_cycle()
+            self.assertEqual(backup.call_count, 2)
+            clock.return_value += 60                             # 이번에는 전체 사이클을 마쳤으니 다음은 조용한 사이클
+            self._run_cycle()
+            self.assertEqual(backup.call_count, 2)
+
+    def test_failure_is_still_logged_during_a_quiet_cycle(self):
+        fast_mode.write(server.FAST_MODE_FILE, {"enabled": True, "interval_sec": 60})
+        clock = unittest.mock.Mock(return_value=1000.0)
+        saved_last = server.SYNC_STATE["last"]
+        self.addCleanup(server.SYNC_STATE.__setitem__, "last", saved_last)
+        with patch.object(server, "automatic_backup", return_value={"ok": True}), \
+                patch.object(server, "jin_backup", object()), patch.object(server.time, "monotonic", clock):
+            self._run_cycle()                                   # 전체 사이클
+            before = len(server.read_json(server.LOGS_FILE, {"logs": []})["logs"])
+            clock.return_value = 1000.0 + 60
+            with patch.object(server, "_begin_sync", return_value=True), \
+                    patch.object(server, "_end_sync"), \
+                    patch.object(server, "do_sync", return_value={"ok": False, "message": "원천 수집 실패", "fallback": False}):
+                server.run_cycle("auto")                        # 사이 사이클(조용) 이지만 동기화는 실패
+            logs = server.read_json(server.LOGS_FILE, {"logs": []})["logs"]   # 새 기록이 앞에 붙습니다
+            new = logs[:len(logs) - before]
+            self.assertEqual([row["ok"] for row in new], [False])   # 성공 기록은 건너뛰고 실패만 남깁니다
+            self.assertIn("사이클 종료", new[0]["message"])
 
     def test_tick_schedules_and_pulls_forward_for_fast_mode(self):
         fast_mode.write(server.FAST_MODE_FILE, {"enabled": True, "interval_sec": 180})
