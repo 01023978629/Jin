@@ -93,6 +93,13 @@ class AllSites(unittest.TestCase):
         doc["schedule"][0]["report"] = "완료"
         self.assertEqual(site_lines(doc, TODAY, True)["items"][0]["got"], 1000)
 
+    def test_missing_or_broken_projects_do_not_crash(self):
+        empty = {"open": 0, "gaps": 0, "quiet": 0, "unsure": 0, "items": []}
+        self.assertEqual(site_lines(made(projects=None), TODAY, True), empty)
+        self.assertEqual(site_lines(made(projects="고장"), TODAY, True), empty)
+        broken = made(projects=["x", None, 3, {"name": "가온", "stage": 2}])
+        self.assertEqual([s["name"] for s in site_lines(broken, TODAY, True)["items"]], ["가온"])
+
     def test_overview_carries_the_lines(self):
         with tempfile.TemporaryDirectory() as folder:
             data = Path(folder) / "data"

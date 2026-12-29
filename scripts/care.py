@@ -13,14 +13,17 @@ def workday(day: date, off=()) -> date:
 
 
 def next_look(kind: str, since: date, told: int, off=()) -> date | None:
-    """told = 지금까지 알린 횟수. 더 볼 날이 없으면 None."""
-    days = AFTER[kind]
-    return workday(since + timedelta(days[told]), off) if told < len(days) else None
+    """told = 지금까지 알린 횟수. 더 볼 날이 없거나 모르는 종류·잘못된 횟수면 None."""
+    days = AFTER.get(kind)
+    if not days or isinstance(told, bool) or not isinstance(told, int) or not 0 <= told < len(days):
+        return None
+    return workday(since + timedelta(days[told]), off)
 
 
 def due(kind: str, since: date, day: date, off=()) -> str:
     """알린 횟수를 적어 두지 않는 화면용. 볼 때가 안 됐으면 '', 됐으면 '첫' 이나 '마지막'."""
-    if day < next_look(kind, since, 0, off):
+    first = next_look(kind, since, 0, off)
+    if first is None or day < first:
         return ""
     return "마지막" if day >= next_look(kind, since, len(AFTER[kind]) - 1, off) else "첫"
 

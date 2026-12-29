@@ -65,7 +65,7 @@
 .j-foot{display:none}
 
 @media(max-width:860px){
-  .j-app{display:block} .j-side{position:fixed;inset:auto 0 0;height:auto;flex-direction:row;gap:2px;padding:6px max(8px,env(safe-area-inset-left)) calc(6px + env(safe-area-inset-bottom));z-index:5} .j-mark{display:none}
+  .j-app{display:block} .j-side{position:fixed;inset:auto 0 0;height:auto;flex-direction:row;gap:2px;padding:6px max(8px,env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));z-index:5} .j-mark{display:none}
   .j-nav{flex:1;flex-direction:column;justify-content:center;gap:0;padding:0 2px;min-height:56px;font-size:14px;position:relative} .j-nav span{flex:none} .j-nav em{position:absolute;top:2px;right:8px;font-size:13px;padding:0 6px}
   .j-main{padding:20px 16px 150px} .j-two{display:block} .j-two>.j-list{display:none} .j-two.all>.j-list{display:block} .j-two.all>.j-pane{display:none}
   .j-marks{font-size:13px;letter-spacing:-.04em}
@@ -93,6 +93,13 @@
 :root[data-theme] .btn-ghost{background:none;border-color:var(--line)}
 :root[data-theme] .btn-warn{background:var(--amber-soft);color:var(--amber)}
 :root[data-theme] .btn:hover{filter:brightness(.96)}
+/* 어두운 화면에서는 brightness(.96)이 거의 안 보여 밝게 하고, 빛깔 단추는 한 톤 밝은 빛깔로 바꿉니다. 테두리 단추에는 옅은 바탕을 깔아 줍니다 */
+:root[data-theme=dark] :is(.btn,.j-btn):hover{filter:brightness(1.25)}
+:root[data-theme] :is(.btn-primary,.btn-dark):hover{background:var(--brand-deep);filter:none}
+:root[data-theme] .btn-ghost:hover{background:var(--sunk)}
+.j-btn.go:hover{background:var(--brand-deep);filter:none}
+.j-btn.line:hover{background:var(--sunk)}
+@media(prefers-color-scheme:dark){:root:not([data-theme]) .j-btn:not(.go):hover{filter:brightness(1.25)}}
 :root[data-theme] .icon-btn{width:44px;height:44px;background:var(--sunk);color:var(--ink-2)}
 :root[data-theme] .pill-live{border-color:transparent;font-size:14px}
 :root[data-theme] .pill-live i{background:currentColor;box-shadow:none;animation:none}
@@ -107,8 +114,10 @@
 :root[data-theme] .org-node:not(.rep,.lead){background:var(--card);border-color:var(--line)}
 :root[data-theme] .org-node.publish .org-role{color:var(--ink-3)}
 :root[data-theme] :is(.org-state.idle,.badge.status.idle,.badge.status.off){background:var(--sunk);color:var(--ink-2)}
-:root[data-theme] .filter.active{background:var(--active-fill);border-color:transparent;color:var(--active-ink)}
-:root[data-theme] .filter.active em{color:inherit}
+:root[data-theme] :is(.filter.active,.pv-tab.active){background:var(--active-fill);border-color:transparent;color:var(--active-ink)}
+:root[data-theme] .pv-tab.active .dot{box-shadow:none}
+:root[data-theme] :is(.filter.active,.pv-tab.active,.t3-round.on) em{color:inherit}
+:root[data-theme] .dot.rep{background:var(--ink)}
 :root[data-theme] .bar{background:var(--sunk)}
 :root[data-theme] .side-usage .bar{background:#ffffff2b}
 :root[data-theme] :is(.bar > i,.meter i,.spark-bar){background:var(--brand)}
@@ -118,6 +127,12 @@
 :root[data-theme] .log-btn em{background:var(--tape);color:var(--tape-ink)}
 :root[data-theme] .seg-btn{height:32px;padding:0 10px;color:var(--ink-2)}
 :root[data-theme] .tabbar{background:var(--card);border-top-color:var(--line)}
+/* 어두운 바탕에서 보이지 않던 짙은 남색 표시선과 알림 상자를 새 색으로 바꿉니다 */
+:root[data-theme=dark] .nowline{background:var(--ink);box-shadow:0 0 0 3px rgba(238,244,240,.12)}
+:root[data-theme=dark] .nowline::before{background:var(--ink)}
+:root[data-theme=dark] .meter-mark{background:var(--ink);opacity:.4}
+:root[data-theme=dark] .toast{background:var(--sunk);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+:root[data-theme] :is(.run-term,.run-diff){background:var(--side);border-color:var(--side);color:#dbe4f3}
 /* 윗줄: 팀 수와 자료 날짜는 팀 화면과 옆 메뉴에 있습니다. 자료가 묵으면 한 줄로 알립니다 */
 :root[data-theme] .topbar-pills .pill-live{display:none}
 :root[data-theme] .topbar{align-items:center}

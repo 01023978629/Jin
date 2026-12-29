@@ -43,7 +43,8 @@ def follow_ups(doc, today, local):
         for row in doc.get(key) or []:
             if isinstance(row, dict):
                 groups[key][text(row.get("project"))].append(row)
-    live = {text(s.get("name")): s for s in doc["projects"] if text(s.get("name")) and not s.get("archived")}
+    projects = doc.get("projects") if isinstance(doc.get("projects"), list) else []
+    live = {text(s.get("name")): s for s in projects if isinstance(s, dict) and text(s.get("name")) and not s.get("archived")}
     stages = {name: s.get("stage") if type(s.get("stage")) is int else 0 for name, s in live.items()}
     out = []
 

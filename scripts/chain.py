@@ -5,6 +5,10 @@ STEPS = ("문의", "견적", "공정", "내역서", "수금", "AS")
 
 def said(done, of, unit="가지") -> str:
     """'다섯 가지 중 세 가지만 됨'. 모르면 모른다고 합니다."""
+    if isinstance(done, bool) or isinstance(of, bool):
+        return "모름"
+    if (isinstance(done, (int, float)) and done < 0) or (isinstance(of, (int, float)) and of < 0):
+        return "모름"
     if done is None or not of:
         return "하는 중" if done else "모름"
     if done >= of:
