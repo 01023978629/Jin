@@ -112,7 +112,10 @@ def site_lines(doc, today, local):
                 groups[key][text(row.get("project"))].append(row)
     sites, quiet, unsure = [], 0, 0
     old = (today - timedelta(days=QUIET_DAYS)).isoformat()
-    for site in doc["projects"]:
+    projects = doc.get("projects") if isinstance(doc.get("projects"), list) else []
+    for site in projects:
+        if not isinstance(site, dict):
+            continue
         name = text(site.get("name"))
         if not name or site.get("archived"):
             continue

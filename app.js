@@ -2655,7 +2655,7 @@
     var care = v.care;
     if (!care) return '<p>공사 자료를 아직 읽지 못했습니다.</p>';
     if (!care.count) return '<p>오늘 챙길 일이 없습니다.</p>';
-    if (!care.items) return '<p>' + Object.keys(care.kinds).map(function (k) { return esc(k) + ' <b>' + care.kinds[k] + '건</b>'; }).join(' · ') +
+    if (!care.items) return '<p>' + Object.keys(care.kinds || {}).map(function (k) { return esc(k) + ' <b>' + care.kinds[k] + '건</b>'; }).join(' · ') +
       '</p><small>이름과 금액은 대표 PC에서만 보입니다.</small>';
     return care.items.map(function (one) {
       return '<div class="mm-row"><div><b>' + esc(one.name) + '</b><small>' + esc(one.kind) + ' · ' + one.days + '일째' +
@@ -5131,8 +5131,8 @@
     if (sched && !sched.enabled) found.push('자동 동기화가 꺼져 있어요');
     if (BK.doctorFailed) found.push('PC 점검 결과를 읽지 못했어요');
     else if (checks.fail) found.push('PC 점검에서 고칠 것이 ' + checks.fail + '가지 있어요');
-    var full = ((BK.accountUsage && BK.accountUsage.accounts) || []).filter(accountUsageAtLimit);
-    if (full.length) found.push(full.map(function (a) { return a.label; }).join(', ') + ' 한도가 거의 찼어요');
+    var full = ((BK.accountUsage && BK.accountUsage.accounts) || []).filter(function (a) { return a && accountUsageAtLimit(a); });
+    if (full.length) found.push(full.map(function (a) { return a.label || '계정'; }).join(', ') + ' 한도가 거의 찼어요');
     return found;
   }
 

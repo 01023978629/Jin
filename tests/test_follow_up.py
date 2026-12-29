@@ -53,6 +53,14 @@ class FollowUp(unittest.TestCase):
         self.assertEqual(look(False, quotes=[{"title": "비밀", "date": "2026-12-14", "items": ITEM}]),
                          {"count": 1, "kinds": {"답 없는 견적": 1}})
 
+    def test_missing_or_broken_projects_do_not_crash(self):
+        self.assertEqual(look(projects=None), {"count": 0, "kinds": {}, "items": []})
+        self.assertEqual(look(projects="고장"), {"count": 0, "kinds": {}, "items": []})
+        self.assertEqual(look(False, projects=None), {"count": 0, "kinds": {}})
+        broken = look(projects=["x", None, {"name": "가온", "stage": 3}],
+                      asLog=[{"project": "가온", "status": "done", "doneAt": "2026-12-17"}])
+        self.assertEqual([i["name"] for i in broken["items"]], ["가온"])
+
 
 if __name__ == "__main__":
     unittest.main()

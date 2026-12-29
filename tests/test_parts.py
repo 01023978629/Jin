@@ -14,7 +14,7 @@ from pathlib import Path
 PARTS = Path(__file__).resolve().parent.parent / "parts"
 sys.path[:0] = [str(PARTS), str(PARTS / "look"), str(PARTS.parent / "scripts")]
 
-from care import next_look, today, workday  # noqa: E402
+from care import due, next_look, today, workday  # noqa: E402
 from chain import chain, said  # noqa: E402
 from inside import Inside  # noqa: E402
 from keep_code import git, keep  # noqa: E402
@@ -80,6 +80,8 @@ class Chain(unittest.TestCase):
     def test_says_how_much(self):
         self.assertEqual([said(3, 5), said(0, 5), said(None, 5), said(1, 0), said(6, 5)],
                          ["5가지 중 3가지만 됨", "아직", "모름", "하는 중", "모두 됨"])
+        # 음수 · 참/거짓은 수로 치지 않고 모른다고 말합니다
+        self.assertEqual([said(-1, 5), said(1, -5), said(True, 5), said(5, True)], ["모름"] * 4)
         got = chain({"문의": (1, 1), "견적": (1, 1), "공정": (3, 5)})
         self.assertEqual((got["line"], got["missing"]), ("지금 공정: 5가지 중 3가지만 됨", []))
         got = chain({"문의": (1, 1), "견적": (1, 1), "공정": (5, 5), "내역서": (0, 1), "수금": (2, 5)})
@@ -123,6 +125,13 @@ class Care(unittest.TestCase):
         self.assertEqual(today(items, day, lambda item: False), [])
         self.assertIn("직접", today(items, day, lambda item: None)[0]["line"])
 
+    def test_unknown_kind_and_bad_count_skip_without_crashing(self):
+        day = date(2026, 12, 25)
+        self.assertIsNone(next_look("모르는 일", day, 0))
+        self.assertEqual([next_look("답 없는 견적", day, told) for told in (-1, 3, True)], [None] * 3)
+        self.assertEqual(due("모르는 일", day, day), "")
+        self.assertEqual(today([dict(id=1, kind="모르는 일", since=day, told=0)], day, lambda item: True), [])
+
 
 class Pick(unittest.TestCase):
     def test_needs_records(self):
@@ -165,6 +174,28 @@ class Look(unittest.TestCase):
         self.assertNotIn('class="gap">공정', out)
         self.assertNotIn("<b>", out)
 
+    @unittest.skipUnless(shutil.which("node"), "node 가 없으면 줄자를 그려 볼 수 없습니다")
+    def test_tape_survives_broken_steps(self):
+        code = (PARTS.parent / "look.js").read_text(encoding="utf-8")
+        code += "\nprocess.stdout.write(jinTape(null) + '|' + jinTape([]) + '|' + jinTape([null, 3]));"
+        code += "\nprocess.stdout.write('|' + jinTape([{name:'수금', done:50, of:-3}]));"
+        code += "\nprocess.stdout.write('|' + jinTape([{name:null, done:'가', of:'나'}, {name:'공정', done:-2, of:5}]));"
+        out = subprocess.run(["node", "-"], input=code, capture_output=True, text=True,
+                             encoding="utf-8", check=True).stdout
+        self.assertNotIn("undefined", out)
+        self.assertNotIn("NaN", out)
+        self.assertIn('style="--at:50.0%"', out)          # 음수 of 여도 막대가 뒤로 가지 않습니다
+        self.assertIn('style="--at:0.0%"', out)           # 음수 done 은 0 으로 봅니다
+        self.assertIn("수금 하는 중", out)
+
+    def test_look_keeps_dark_fixes(self):
+        css = (PARTS.parent / "look.css").read_text(encoding="utf-8")
+        self.assertIn("env(safe-area-inset-right)", css)   # 휴대폰 아래 메뉴 오른쪽 여백
+        for selector in ("env(safe-area-inset-left)", ".pv-tab.active", ".dot.rep",
+                         ":root[data-theme=dark] .nowline", ":root[data-theme] :is(.btn-primary,.btn-dark):hover",
+                         ".j-btn.go:hover"):
+            self.assertIn(selector, css)
+
 
 @unittest.skipUnless(shutil.which("node"), "node 가 없으면 화면 코드를 돌려 볼 수 없습니다")
 class Troubles(unittest.TestCase):
@@ -196,7 +227,8 @@ process.stdout.write(JSON.stringify(bkTroubles()));"""
         cases = {"BK = {state: 'static'};": "연결되지 않아", "sched.enabled = false;": "꺼져",
                  "META.generatedAt = new Date(Date.now() - 12.5 * 864e5).toISOString();": "12일 전",
                  "BK.doctorFailed = true;": "읽지 못했어요", "BK.doctor.summary = {fail: 3};": "3가지",
-                 "BK.accountUsage.accounts[0].full = true;": "클로드 한도"}
+                 "BK.accountUsage.accounts[0].full = true;": "클로드 한도",
+                 "BK.accountUsage.accounts = [null, {label: '클로드', full: true}];": "클로드 한도"}
         for setup, word in cases.items():
             self.assertEqual(len(self.found(setup)), 1, setup)
             self.assertIn(word, self.found(setup)[0])
